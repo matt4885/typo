@@ -1,0 +1,15 @@
+--- a/pkg/typo/core/rope.blood
++++ b/pkg/typo/core/rope.blood
+@@ -12,7 +12,9 @@ pub struct TextMetrics {
+     pub bytes: u64
+     pub chars: u64
+     pub lines: u64
+-    pub utf16_units: u64
++    pub utf16_units: u64 // O(log N) LSP position translation
+ }
+ 
+ pub fn TextMetrics.zero() -> TextMetrics {
+-    TextMetrics { bytes: 0, chars: 0, lines: 0, utf16_units: 0 }
++    let zero: u64 = 0
++    TextMetrics { bytes: zero, chars: zero, lines: zero, utf16_units: zero }
+ }

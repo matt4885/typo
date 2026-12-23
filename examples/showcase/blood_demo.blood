@@ -1,0 +1,33 @@
+namespace showcase
+
+// Blood syntax showcase: effects, ownership, and algebraic types
+@derive(Copy, Eq)
+pub struct Point {
+    pub x: i64
+    pub y: i64
+}
+
+pub enum Command {
+    Move { dx: i64, dy: i64 }
+    Label { text: str }
+    Reset
+}
+
+pub fn apply_command(mut pos: Point, cmd: Command) -> Point {
+    match cmd {
+        Command.Move { dx, dy } => Point { x: pos.x + dx, y: pos.y + dy }
+        Command.Label { text: _ } => pos
+        Command.Reset => Point { x: 0, y: 0 }
+    }
+}
+
+pub fn load_greeting(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text(path)?
+    "Loaded ${raw.len()} bytes from ${path}"
+}
+
+test "point moves cleanly" {
+    let p = Point { x: 10, y: 20 }
+    let moved = apply_command(mut p, Command.Move { dx: -3, dy: 5 })
+    assert moved == Point { x: 7, y: 25 }
+}

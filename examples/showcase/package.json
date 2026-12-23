@@ -1,0 +1,30 @@
+{
+  "name": "typo-showcase",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Multi-language syntax showcase for the typo text editor",
+  "features": [
+    "emacs-keybindings",
+    "helix-floating-pickers",
+    "multi-cursor",
+    "daemon-mode",
+    "native-git-gutter"
+  ],
+  "metrics": {
+    "binarySizeMb": 4.0,
+    "privateRamKb": 920,
+    "startupMs": 3,
+    "zeroDependencies": true
+  },
+  "themes": {
+    "default": "tokyo-night",
+    "available": [
+      "tokyo-night",
+      "catppuccin-mocha",
+      "gruvbox-dark",
+      "rose-pine",
+      "nord",
+      "one-light"
+    ]
+  }
+}

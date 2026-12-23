@@ -1,0 +1,16 @@
+# Example Typo configuration (copy to ~/.config/typo/config.toml or .typo.toml)
+
+[editor]
+theme = "tokyo-night"
+tab_width = 4
+use_tabs = false
+scrolloff = 3
+line_numbers = true
+scroll_lines = 3
+git_gutter = true
+
+[keys]
+"C-c s" = "file.save"
+"C-c t" = "editor.theme"
+"C-c g" = "project.grep"
+"C-c v" = "git.status"
