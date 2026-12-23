@@ -57,6 +57,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })
     out.push(CommandInfo { name: "editor.theme", title: "Select color theme", doc: "Preview and switch editor color themes live", category: "Editor" })
     out.push(CommandInfo { name: "editor.quit-action", title: "Cancel / quit mode", doc: "Dismiss popups/pickers or collapse multi-cursors", category: "Editor" })
-    out.push(CommandInfo { name: "editor.exit", title: "Exit typo", doc: "Close the editor", category: "Editor" })
+    out.push(CommandInfo { name: "editor.exit", title: "Exit / detach client", doc: "Close standalone editor or detach from running daemon", category: "Editor" })
+    out.push(CommandInfo { name: "daemon.shutdown", title: "Kill daemon", doc: "Shut down the background typo daemon and disconnect all clients", category: "Editor" })
     out
 }

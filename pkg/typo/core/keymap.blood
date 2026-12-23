@@ -1,6 +1,6 @@
 namespace typo.core
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, bind.Pack)
 pub struct KeyMods {
     pub ctrl: bool = false
     pub meta: bool = false
@@ -8,7 +8,7 @@ pub struct KeyMods {
     pub super_key: bool = false
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, bind.Pack)
 pub enum KeyCode {
     Char(u32)
     Enter
@@ -26,7 +26,7 @@ pub enum KeyCode {
     PageDown
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, bind.Pack)
 pub struct KeyEvent {
     pub code: KeyCode
     pub mods: KeyMods
@@ -181,6 +181,7 @@ pub fn parse_chord_sequence(spec: str) -> Option<Vec<KeyEvent>> {
     if out.is_empty() { .None } else { .Some(move out) }
 }
 
+@derive(bind.Pack)
 pub struct PrefixHintEntry {
     pub chord: str
     pub title: str

@@ -1,0 +1,187 @@
+namespace typo.server
+
+priv fn first_line_of(frame: typo.proto.ViewFrame) -> str {
+    match frame.layout {
+        typo.proto.LayoutView.Leaf(pv) => {
+            if pv.lines.is_empty() {
+                ""
+            } else {
+                let out = ""
+                for sp in pv.lines[0].spans {
+                    out.push(sp.text)
+                }
+                out
+            }
+        }
+        _ => ""
+    }
+}
+
+test "DaemonHub: auth, independent splits, live broadcast edits, shared kill ring, and client detach" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("shared.blood", "hello\n")?
+        let hub = DaemonHub.new(EditorConfig.default_config(), "secret123")
+
+        // Wrong token is rejected
+        hub.connect_client(99)
+        let bad = hub.handle_event(99, typo.proto.ClientEvent.Auth { token: "wrong" })
+        assert bad.len() == 1
+        match bad[0].msg {
+            typo.proto.ServerMsg.AuthDenied { .. } => assert true
+            _ => assert false
+        }
+        assert hub.client_count() == 0
+
+        // Connect Client 1 and Client 2
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Auth { token: "secret123" })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Auth { token: "secret123" })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 30 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Gui, cols: 120, rows: 40 })
+
+        // Client 1 opens shared.blood, Client 2 opens the same buffer
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("shared.blood"))
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.OpenFile("shared.blood"))
+
+        // Client 1 splits vertically (C-x 3) -> only Client 1 is split!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let split_res = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(51)))
+        assert split_res.len() == 1
+        match split_res[0].msg {
+            typo.proto.ServerMsg.Frame(f) => {
+                match f.layout {
+                    typo.proto.LayoutView.Split { axis: .Vertical, children } => assert children.len() == 2
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Client 1 pastes "blood " -> broadcasts live update to Client 2!
+        let edit_deliveries = hub.handle_event(1, typo.proto.ClientEvent.Paste("blood "))
+        assert edit_deliveries.len() == 2
+        let saw_c2_update = for del in edit_deliveries {
+            if del.client_id == 2 {
+                match del.msg {
+                    typo.proto.ServerMsg.Frame(f) => {
+                        if first_line_of(f).starts_with("blood hello") {
+                            break true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            false
+        }
+        assert saw_c2_update
+
+        // Client 1 kills line (C-k) into shared kill ring; Client 2 yanks (C-y)!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+        let yank_deliveries = hub.handle_event(2, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(121)))
+        let saw_yank = for del in yank_deliveries {
+            if del.client_id == 2 {
+                match del.msg {
+                    typo.proto.ServerMsg.Frame(f) => {
+                        if first_line_of(f).starts_with("blood hello") {
+                            break true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            false
+        }
+        assert saw_yank
+
+        // Client 1 presses C-x C-c -> detaches ONLY Client 1; daemon & Client 2 stay alive!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let detach = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        assert detach.len() == 1
+        assert detach[0].client_id == 1
+        match detach[0].msg {
+            typo.proto.ServerMsg.Shutdown => assert true
+            _ => assert false
+        }
+        assert !hub.stopped
+        assert hub.client_count() == 1
+
+        // Client 2 shuts down daemon cleanly
+        let stop_res = hub.handle_event(2, typo.proto.ClientEvent.ShutdownDaemon)
+        assert hub.stopped
+        assert stop_res.len() == 1
+        match stop_res[0].msg {
+            typo.proto.ServerMsg.Shutdown => assert true
+            _ => assert false
+        }
+    }
+}
+
+test "live loopback TCP daemon serves two concurrent clients and broadcasts edits" {
+    provide { std.sys.MemFs, std.sys.Net.Live, std.tasks.PoolTasks } {
+        std.sys.write_text("live.blood", "start\n")?
+        let port_ch = std.sync.Channel.new<u16>(1)
+        defer std.sync.Channel.release(move port_ch)
+        let port_tx = port_ch.sink()
+        defer std.sync.Sink.release(move port_tx)
+
+        scope {
+            let daemon_task = fork {
+                let ptx = port_tx.share()
+                let _ = try {
+                    run_tcp_daemon(.None, "tok42", "", .Some(move ptx))?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+            }
+            defer std.tasks.Task.join_ok(move daemon_task)
+
+            let port = port_ch.recv()?
+            let c1 = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer std.sys.Net.close_quiet(move c1)
+            let c2 = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer std.sys.Net.close_quiet(move c2)
+
+            let rx1 = std.bytes.Bytes.new()
+            let rx2 = std.bytes.Bytes.new()
+
+            // Auth & Hello both clients
+            send_client_event_fd(c1, typo.proto.ClientEvent.Auth { token: "tok42" })?
+            send_client_event_fd(c2, typo.proto.ClientEvent.Auth { token: "tok42" })?
+            assert recv_server_msg_fd(c1, mut rx1) is .Some(typo.proto.ServerMsg.AuthOk)
+            assert recv_server_msg_fd(c2, mut rx2) is .Some(typo.proto.ServerMsg.AuthOk)
+
+            send_client_event_fd(c1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })?
+            let _ = recv_server_msg_fd(c1, mut rx1)
+            send_client_event_fd(c2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })?
+            let _ = recv_server_msg_fd(c2, mut rx2)
+
+            send_client_event_fd(c1, typo.proto.ClientEvent.OpenFile("live.blood"))?
+            let _ = recv_server_msg_fd(c1, mut rx1)
+            // C2 receives broadcast because a new buffer was opened
+            let _ = recv_server_msg_fd(c2, mut rx2)
+
+            send_client_event_fd(c2, typo.proto.ClientEvent.OpenFile("live.blood"))?
+            let _ = recv_server_msg_fd(c2, mut rx2)
+
+            // C1 edits -> C2 receives live broadcast over TCP!
+            send_client_event_fd(c1, typo.proto.ClientEvent.Paste("LIVE "))?
+            let _ = recv_server_msg_fd(c1, mut rx1)
+            match recv_server_msg_fd(c2, mut rx2) {
+                .Some(typo.proto.ServerMsg.Frame(f)) => {
+                    assert first_line_of(f).starts_with("LIVE start")
+                }
+                _ => assert false
+            }
+
+            // Shutdown daemon cleanly
+            send_client_event_fd(c1, typo.proto.ClientEvent.ShutdownDaemon)?
+            assert recv_server_msg_fd(c1, mut rx1) is .Some(typo.proto.ServerMsg.Shutdown)
+            assert recv_server_msg_fd(c2, mut rx2) is .Some(typo.proto.ServerMsg.Shutdown)
+        }
+    }
+}

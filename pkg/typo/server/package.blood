@@ -1,8 +1,7 @@
 Package {
     name: "typo.server"
     version: "0.1.0"
-    caps: [.Fs, .Env]
-    test_caps: [.Scheduler]
+    caps: [.Fs, .Env, .Net, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "typo.core" }
         Dep { name: "typo.proto" }

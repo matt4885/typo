@@ -80,9 +80,10 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 
 **Goal**: True client/server sessions plus rich visual context in the buffer.
 
-- [ ] **Daemon & Client Transport**:
-  - [ ] `typo --daemon` listening on a Unix domain socket with framed `cbor`/`msgpack` `typo.proto` messages
-  - [ ] `typo attach [FILES...]` connecting TUI clients to a running daemon with independent viewports/pane layouts and shared buffers/kill ring
+- [x] **Daemon & Client Transport**:
+  - [x] Multi-client `DaemonHub` with `@derive(bind.Pack)` length-prefixed binary wire protocol (`typo.proto`) + 128-bit random session token auth
+  - [x] `typo --daemon [--session NAME]` listening on loopback TCP (`127.0.0.1:0` via `std.sys.Net`, writing `$XDG_RUNTIME_DIR/typo/<NAME>.session`), `typo --stop [--session NAME]`
+  - [x] `typo attach [--session NAME] [FILES...]` connecting live TUI clients via `terminal.WakeChannel` wakers with independent pane layouts/viewports, shared buffers/kill ring, and live cross-client frame broadcasts
 - [x] **Syntax Highlighting & Themes**:
   - [x] Multi-language stateful syntax highlighting via Blood's `syntax` package (Blood, Rust, TypeScript/JS, Python, Shell, JSON, C/C++, SQL, Diff) + Markdown (including fenced code block delegation!) & TOML, emitting semantic `SyntaxTone` spans in `ViewFrame` and picker previews
   - [x] Built-in theme palette system (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `rose-pine`, `nord`, `one-light`) configurable via `config.toml` and live-switchable via `C-x t` / `M-x`

@@ -1,6 +1,6 @@
 namespace typo.core
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum SplitAxis {
     Horizontal
     Vertical

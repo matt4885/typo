@@ -9,22 +9,22 @@ pub enum Error {
     OverlappingEdits
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, bind.Pack)
 pub struct BufferId {
     pub raw: u64
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, bind.Pack)
 pub struct PaneId {
     pub raw: u64
 }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, bind.Pack)
 pub struct CommandId {
     pub raw: u64
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub struct Revision {
     pub value: u64
 }
@@ -37,7 +37,7 @@ pub fn Revision.next(r: Revision) -> Revision {
     Revision { value: r.value + 1 }
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub struct TextPos {
     pub line: u64
     pub col: u64

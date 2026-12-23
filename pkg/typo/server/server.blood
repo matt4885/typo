@@ -27,6 +27,22 @@ priv struct SavedView {
     scroll_col: u64
 }
 
+pub struct ClientViewState {
+    pub layout: typo.core.PaneLayout
+    pub pending_keys: Vec<typo.core.KeyEvent>
+    pub cols: u32
+    pub rows: u32
+    pub message: str
+    pub closed: bool
+    priv search: Option<SearchState>
+    priv last_search_query: str
+    priv picker: Option<PickerState>
+    priv prompt: Option<PromptState>
+    priv confirm_exit_pending: bool
+    priv confirm_kill_pending: bool
+    priv theme_before_picker: Option<str>
+}
+
 pub struct Session {
     pub config: EditorConfig
     pub buffers: Vec<typo.core.Buffer>
@@ -39,6 +55,8 @@ pub struct Session {
     pub rev: typo.core.Revision
     pub message: str
     pub closed: bool
+    pub daemon_mode: bool
+    pub shutdown_requested: bool
     pub workspace_root: str
     priv next_buffer_id: u64
     priv search: Option<SearchState>
@@ -73,6 +91,8 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         rev: typo.core.Revision.zero()
         message: "M-x commands  |  C-x menu  |  C-x p f files  |  M-s search/cursors"
         closed: false
+        daemon_mode: false
+        shutdown_requested: false
         workspace_root: "."
         next_buffer_id: 3
         search: .None
@@ -90,6 +110,114 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
 
 pub fn Session.new() -> Session {
     Session.new_with_config(EditorConfig.default_config())
+}
+
+/// Create a fresh independent client view pointing at the most recently opened user buffer.
+pub fn Session.new_client_view(s: Session) -> ClientViewState {
+    let initial_buf = for i: u64 in 0..s.buffers.len() {
+        let idx = s.buffers.len() - 1 - i
+        if s.buffers[idx].name != "*messages*" {
+            break s.buffers[idx].id
+        }
+    } else {
+        typo.core.BufferId { raw: 1 }
+    }
+    ClientViewState {
+        layout: typo.core.PaneLayout.single(initial_buf)
+        pending_keys: []
+        cols: 80
+        rows: 24
+        message: "Attached to typo daemon  |  C-x C-c detaches"
+        closed: false
+        search: .None
+        last_search_query: ""
+        picker: .None
+        prompt: .None
+        confirm_exit_pending: false
+        confirm_kill_pending: false
+        theme_before_picker: .None
+    }
+}
+
+/// Swap a client's per-client view state into/out of `s` in O(1) so multiple attached clients
+/// share buffers, undo trees, kill ring, and config while maintaining independent panes/pickers.
+pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
+    let tmp_layout = std.mem.replace(mut s.layout, typo.core.PaneLayout.single(typo.core.BufferId { raw: 1 }))
+    s.layout = std.mem.replace(mut view.layout, move tmp_layout)
+
+    let tmp_keys = std.mem.take(mut s.pending_keys)
+    s.pending_keys = std.mem.replace(mut view.pending_keys, move tmp_keys)
+
+    let tmp_cols = s.cols
+    s.cols = view.cols
+    view.cols = tmp_cols
+
+    let tmp_rows = s.rows
+    s.rows = view.rows
+    view.rows = tmp_rows
+
+    let tmp_msg = std.mem.replace(mut s.message, "")
+    s.message = std.mem.replace(mut view.message, move tmp_msg)
+
+    let tmp_closed = s.closed
+    s.closed = view.closed
+    view.closed = tmp_closed
+
+    let tmp_search = std.mem.take(mut s.search)
+    s.search = std.mem.replace(mut view.search, move tmp_search)
+
+    let tmp_lsq = std.mem.replace(mut s.last_search_query, "")
+    s.last_search_query = std.mem.replace(mut view.last_search_query, move tmp_lsq)
+
+    let tmp_picker = std.mem.take(mut s.picker)
+    s.picker = std.mem.replace(mut view.picker, move tmp_picker)
+
+    let tmp_prompt = std.mem.take(mut s.prompt)
+    s.prompt = std.mem.replace(mut view.prompt, move tmp_prompt)
+
+    let tmp_ce = s.confirm_exit_pending
+    s.confirm_exit_pending = view.confirm_exit_pending
+    view.confirm_exit_pending = tmp_ce
+
+    let tmp_ck = s.confirm_kill_pending
+    s.confirm_kill_pending = view.confirm_kill_pending
+    view.confirm_kill_pending = tmp_ck
+
+    let tmp_tbp = std.mem.take(mut s.theme_before_picker)
+    s.theme_before_picker = std.mem.replace(mut view.theme_before_picker, move tmp_tbp)
+}
+
+/// Fingerprint of shared workspace state (buffers, buffer revisions, dirty state, and theme)
+/// used by `DaemonHub` to broadcast fresh frames to other attached clients on live edits.
+pub fn Session.shared_fingerprint(s: Session) -> u64 {
+    let acc: u64 = s.buffers.len() * 1315423911
+    for b in s.buffers {
+        if b.name != "*messages*" {
+            acc = acc + b.id.raw * 31 + b.rev.value * 97 + (if b.is_dirty() { 13 } else { 0 })
+        }
+    }
+    acc = acc + s.config.theme.len() * 7 + (if !s.config.theme.is_empty() { s.config.theme.byte(0).to_u64() * 257 } else { 0 })
+    acc
+}
+
+/// Re-validate all panes in the currently active client view after another client edited or
+/// killed a shared buffer.
+pub fn Session.reconcile_active_view(mut s: Session) {
+    let fallback_id = s.buffers[0].id
+    let i: u64 = 0
+    while i < s.layout.panes.len() {
+        let bid = s.layout.panes[i].buffer_id
+        if s.find_buffer_index(bid).is_none() {
+            s.layout.panes[i].buffer_id = fallback_id
+            s.layout.panes[i].selections = typo.core.Selections.single(0)
+            s.layout.panes[i].scroll_line = 0
+            s.layout.panes[i].scroll_col = 0
+        } else {
+            clamp_pane_selections(mut s, i)
+        }
+        i = i + 1
+    }
+    sync_pane_dimensions(mut s)
 }
 
 priv fn log_message(mut s: Session, msg: str) {
@@ -1722,12 +1850,21 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.layout.panes[pidx].selections.collapse_to_primary()
         s.message = "Quit"
     } else if name == "editor.exit" {
+        if s.daemon_mode {
+            // In daemon mode, C-x C-c detaches this client cleanly while keeping buffers warm in the daemon
+            s.closed = true
+            return
+        }
         let dirty_count = count_dirty_buffers(s)
         if dirty_count > 0 && !s.confirm_exit_pending {
             s.confirm_exit_pending = true
             s.message = "Unsaved changes in ${dirty_count} buffer(s) — press C-x C-c again to quit, or C-x s to save all"
             return
         }
+        s.closed = true
+        return
+    } else if name == "daemon.shutdown" {
+        s.shutdown_requested = true
         s.closed = true
         return
     } else {
@@ -1801,12 +1938,31 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
 
 pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<typo.proto.ServerMsg> needs { std.sys.Fs } {
     match move ev {
+        typo.proto.ClientEvent.Auth { token: _ } => {
+            .Some(typo.proto.ServerMsg.AuthOk)
+        }
         typo.proto.ClientEvent.Hello { kind: _, cols, rows } => {
             s.cols = cols
             s.rows = rows
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
             s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.OpenFile(path) => {
+            let _ = try {
+                s.open_file(path)?
+                true
+            } catch {
+                std.sys.IoError { .. } => {
+                    log_message(mut s, "Error opening ${path}")
+                    false
+                }
+                std.Malformed { .. } => {
+                    log_message(mut s, "Invalid UTF-8 in ${path}")
+                    false
+                }
+            }
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
         typo.proto.ClientEvent.Resize { cols, rows } => {
@@ -2054,6 +2210,11 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.closed = true
             .Some(typo.proto.ServerMsg.Shutdown)
         }
+        typo.proto.ClientEvent.ShutdownDaemon => {
+            s.shutdown_requested = true
+            s.closed = true
+            .Some(typo.proto.ServerMsg.Shutdown)
+        }
     }
 }
 
@@ -2068,7 +2229,8 @@ pub fn run_in_process(
         if out is .Some(msg) {
             let is_shutdown = match msg {
                 typo.proto.ServerMsg.Shutdown => true
-                typo.proto.ServerMsg.Frame(_) => false
+                typo.proto.ServerMsg.AuthDenied { .. } => true
+                typo.proto.ServerMsg.AuthOk | typo.proto.ServerMsg.Frame(_) => false
             }
             let _ = tx.try_send(move msg)
             if is_shutdown {

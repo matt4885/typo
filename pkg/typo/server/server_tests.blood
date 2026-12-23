@@ -327,7 +327,7 @@ test "deterministic in-process channel loop round-trips frames and shuts down" {
                     assert frame.cols == 80
                     assert frame.rows == 24
                 }
-                typo.proto.ServerMsg.Shutdown => assert false
+                _ => assert false
             }
 
             assert ev_tx.send(typo.proto.ClientEvent.Paste("hello blood")).is_ok()
@@ -342,7 +342,7 @@ test "deterministic in-process channel loop round-trips frames and shuts down" {
                         _ => assert false
                     }
                 }
-                typo.proto.ServerMsg.Shutdown => assert false
+                _ => assert false
             }
 
             // Buffer is dirty -> first C-x C-c warns, second C-x C-c confirms force quit!
@@ -354,7 +354,7 @@ test "deterministic in-process channel loop round-trips frames and shuts down" {
                 typo.proto.ServerMsg.Frame(frame) => {
                     assert frame.status.message.contains("Unsaved changes")
                 }
-                typo.proto.ServerMsg.Shutdown => assert false
+                _ => assert false
             }
 
             assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))).is_ok()
@@ -363,7 +363,7 @@ test "deterministic in-process channel loop round-trips frames and shuts down" {
             let third = msg_ch.recv()?
             match third {
                 typo.proto.ServerMsg.Shutdown => assert true
-                typo.proto.ServerMsg.Frame(_) => assert false
+                _ => assert false
             }
         }
     }

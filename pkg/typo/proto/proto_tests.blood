@@ -9,3 +9,120 @@ test "key event defaults and equality through core re-use" {
     assert a == b
     assert a.format_label() == "C-x"
 }
+
+test "wire codec round-trips ClientEvent and handles partial frames" {
+    let buf = std.bytes.Bytes.new()
+    encode_client_event(ClientEvent.Hello { kind: .Tui, cols: 140, rows: 42 }, mut buf)
+    encode_client_event(ClientEvent.OpenFile("docs/VISION.md"), mut buf)
+    encode_client_event(ClientEvent.PaneMouse {
+        pane: typo.core.PaneId { raw: 2 }
+        action: .Drag
+        line_in_view: 7
+        col_in_text: 12
+        mods: typo.core.KeyMods { shift: true }
+        clicks: 1u8
+        auto_scroll: -1
+    }, mut buf)
+
+    let raw = buf.view_of()
+    // Partial prefix returns NeedMore
+    match try_decode_client_event(raw[0..3]) {
+        FrameDecode.NeedMore => assert true
+        _ => assert false
+    }
+
+    let off: u64 = 0
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.Hello { kind, cols, rows }, consumed } => {
+            assert kind == .Tui
+            assert cols == 140
+            assert rows == 42
+            off = off + consumed
+        }
+        _ => assert false
+    }
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.OpenFile(p), consumed } => {
+            assert p == "docs/VISION.md"
+            off = off + consumed
+        }
+        _ => assert false
+    }
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text, mods, clicks, auto_scroll }, consumed } => {
+            assert pane == typo.core.PaneId { raw: 2 }
+            assert action == .Drag
+            assert line_in_view == 7
+            assert col_in_text == 12
+            assert mods.shift
+            assert clicks == 1u8
+            assert auto_scroll == -1
+            off = off + consumed
+        }
+        _ => assert false
+    }
+    assert off == raw.len()
+}
+
+test "wire codec round-trips complex ViewFrame with split panes, syntax spans, and picker preview" {
+    let spans: Vec<StyledSpan> = []
+    spans.push(StyledSpan { text: "pub fn ", kind: .Normal, tone: .Keyword })
+    spans.push(StyledSpan { text: "main", kind: .PrimaryCursor, tone: .Function })
+
+    let lines: Vec<VisibleLine> = []
+    lines.push(VisibleLine { line_number: 1, spans: move spans })
+
+    let kids: Vec<LayoutView> = []
+    kids.push(LayoutView.Leaf(PaneView {
+        id: typo.core.PaneId { raw: 1 }
+        active: true
+        buffer_name: "main.blood"
+        dirty: true
+        cursor: typo.core.TextPos { line: 1, col: 8 }
+        selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
+        lines: move lines
+    }))
+
+    let frame = ViewFrame {
+        rev: typo.core.Revision { value: 9 }
+        cols: 120
+        rows: 36
+        show_line_numbers: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: LayoutView.Split { axis: .Vertical, children: move kids }
+        status: StatusModel {
+            buffer_name: "main.blood"
+            dirty: true
+            mode_name: "blood"
+            cursor: typo.core.TextPos { line: 1, col: 8 }
+            selection_count: 1
+            message: "Saved"
+        }
+        prefix_hint: .None
+        picker: .None
+        prompt: .None
+        search_prompt: .None
+    }
+
+    let out = std.bytes.Bytes.new()
+    encode_server_msg(ServerMsg.Frame(move frame), mut out)
+    match try_decode_server_msg(out.view_of()) {
+        FrameDecode.Message { msg: ServerMsg.Frame(f), consumed } => {
+            assert consumed == out.len()
+            assert f.rev.value == 9
+            assert f.theme_name == "tokyo-night"
+            assert f.status.mode_name == "blood"
+            match f.layout {
+                LayoutView.Split { axis, children } => {
+                    assert axis == .Vertical
+                    assert children.len() == 1
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}

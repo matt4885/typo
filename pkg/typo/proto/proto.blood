@@ -1,20 +1,23 @@
 namespace typo.proto
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum ClientKind {
     Tui
     Gui
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum MouseAction {
     Press
     Drag
     Release
 }
 
+@derive(bind.Pack)
 pub enum ClientEvent {
+    Auth { token: str }
     Hello { kind: ClientKind, cols: u32, rows: u32 }
+    OpenFile(str)
     Key(typo.core.KeyEvent)
     Paste(str)
     SelectTab(typo.core.BufferId)
@@ -34,9 +37,10 @@ pub enum ClientEvent {
     DismissOverlay
     Resize { cols: u32, rows: u32 }
     Disconnect
+    ShutdownDaemon
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum SpanKind {
     Normal
     Selection
@@ -46,7 +50,7 @@ pub enum SpanKind {
     InactiveCursor
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum SyntaxTone {
     Plain
     Keyword
@@ -67,17 +71,20 @@ pub enum SyntaxTone {
     Emphasis
 }
 
+@derive(bind.Pack)
 pub struct StyledSpan {
     pub text: str
     pub kind: SpanKind
     pub tone: SyntaxTone
 }
 
+@derive(bind.Pack)
 pub struct VisibleLine {
     pub line_number: u64
     pub spans: Vec<StyledSpan>
 }
 
+@derive(bind.Pack)
 pub struct BufferTab {
     pub id: typo.core.BufferId
     pub name: str
@@ -85,6 +92,7 @@ pub struct BufferTab {
     pub active: bool
 }
 
+@derive(bind.Pack)
 pub struct PaneView {
     pub id: typo.core.PaneId
     pub active: bool
@@ -97,34 +105,40 @@ pub struct PaneView {
     pub lines: Vec<VisibleLine>
 }
 
+@derive(bind.Pack)
 pub enum LayoutView {
     Leaf(PaneView)
     Split { axis: typo.core.SplitAxis, children: Vec<LayoutView> }
 }
 
+@derive(bind.Pack)
 pub struct PrefixHintOverlay {
     pub title: str
     pub trail: str
     pub entries: Vec<typo.core.PrefixHintEntry>
 }
 
+@derive(bind.Pack)
 pub struct PickerRow {
     pub label: str
     pub detail: str
     pub badge: str
 }
 
+@derive(bind.Pack)
 pub struct PreviewLine {
     pub line_number: u64
     pub spans: Vec<StyledSpan>
     pub highlight: bool
 }
 
+@derive(bind.Pack)
 pub struct PickerPreview {
     pub title: str
     pub lines: Vec<PreviewLine>
 }
 
+@derive(bind.Pack)
 pub struct PickerOverlay {
     pub title: str
     pub query: str
@@ -136,17 +150,20 @@ pub struct PickerOverlay {
     pub preview: Option<PickerPreview>
 }
 
+@derive(bind.Pack)
 pub struct PromptOverlay {
     pub label: str
     pub input: str
 }
 
+@derive(bind.Pack)
 pub struct SearchPrompt {
     pub forward: bool
     pub query: str
     pub found: bool
 }
 
+@derive(bind.Pack)
 pub struct StatusModel {
     pub buffer_name: str
     pub dirty: bool
@@ -156,6 +173,7 @@ pub struct StatusModel {
     pub message: str
 }
 
+@derive(bind.Pack)
 pub struct ViewFrame {
     pub rev: typo.core.Revision
     pub cols: u32
@@ -171,7 +189,10 @@ pub struct ViewFrame {
     pub search_prompt: Option<SearchPrompt>
 }
 
+@derive(bind.Pack)
 pub enum ServerMsg {
+    AuthOk
+    AuthDenied { reason: str }
     Frame(ViewFrame)
     Shutdown
 }

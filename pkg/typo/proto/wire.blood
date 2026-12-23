@@ -1,0 +1,90 @@
+namespace typo.proto
+
+pub const MAX_FRAME_BYTES: u64 = 16777216
+
+pub enum FrameDecode<T> {
+    NeedMore
+    Message { msg: T, consumed: u64 }
+    Malformed
+}
+
+/// Encode a `ClientEvent` as `[u32_le payload_len][bind.Pack payload]`.
+pub fn encode_client_event(ev: ClientEvent, mut out: std.bytes.Bytes) {
+    let payload = std.buf.new<u8>()
+    std.buf.reserve(mut payload, 64)
+    ev.pack(mut payload)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_bytes(payload.view_of())
+}
+
+/// Encode a `ServerMsg` as `[u32_le payload_len][bind.Pack payload]`.
+pub fn encode_server_msg(msg: ServerMsg, mut out: std.bytes.Bytes) {
+    let payload = std.buf.new<u8>()
+    std.buf.reserve(mut payload, 256)
+    msg.pack(mut payload)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_bytes(payload.view_of())
+}
+
+priv fn read_u32_le(bytes: [u8]) -> u32 {
+    bytes[0].to_u32()
+        | (bytes[1].to_u32() << 8u32)
+        | (bytes[2].to_u32() << 16u32)
+        | (bytes[3].to_u32() << 24u32)
+}
+
+/// Attempt to decode one length-prefixed `ClientEvent` from the front of `bytes`.
+pub fn try_decode_client_event(bytes: [u8]) -> FrameDecode<ClientEvent> {
+    if bytes.len() < 4 {
+        return .NeedMore
+    }
+    let payload_len = read_u32_le(bytes).to_u64()
+    if payload_len > MAX_FRAME_BYTES {
+        return .Malformed
+    }
+    let total = 4 + payload_len
+    if bytes.len() < total {
+        return .NeedMore
+    }
+    let slice = bytes[4..total]
+    let decoded: Option<ClientEvent> = try {
+        let r = bind.reader_with_limit(slice, MAX_FRAME_BYTES)?
+        let ev = bind.Pack.unpack<ClientEvent>(slice, mut r)?
+        bind.finished(slice, r)?
+        .Some(move ev)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+    match move decoded {
+        .Some(ev) => .Message { msg: move ev, consumed: total }
+        .None => .Malformed
+    }
+}
+
+/// Attempt to decode one length-prefixed `ServerMsg` from the front of `bytes`.
+pub fn try_decode_server_msg(bytes: [u8]) -> FrameDecode<ServerMsg> {
+    if bytes.len() < 4 {
+        return .NeedMore
+    }
+    let payload_len = read_u32_le(bytes).to_u64()
+    if payload_len > MAX_FRAME_BYTES {
+        return .Malformed
+    }
+    let total = 4 + payload_len
+    if bytes.len() < total {
+        return .NeedMore
+    }
+    let slice = bytes[4..total]
+    let decoded: Option<ServerMsg> = try {
+        let r = bind.reader_with_limit(slice, MAX_FRAME_BYTES)?
+        let msg = bind.Pack.unpack<ServerMsg>(slice, mut r)?
+        bind.finished(slice, r)?
+        .Some(move msg)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+    match move decoded {
+        .Some(msg) => .Message { msg: move msg, consumed: total }
+        .None => .Malformed
+    }
+}
