@@ -1,0 +1,39 @@
+namespace typo.core
+
+test "revision increments monotonically" {
+    let r0 = Revision.zero()
+    let r1 = Revision.next(r0)
+    let r2 = Revision.next(r1)
+    assert r0.value == 0
+    assert r1.value == 1
+    assert r2.value == 2
+}
+
+test "selection caret and swap" {
+    let c = Selection.caret(12)
+    assert c.start() == 12
+    assert c.end() == 12
+    assert !c.active
+
+    let sel = Selection { anchor: 10, head: 4, active: true, sticky_col: 0 }
+    assert sel.start() == 4
+    assert sel.end() == 10
+    let swapped = sel.swap()
+    assert swapped.anchor == 4
+    assert swapped.head == 10
+    assert swapped.start() == 4
+    assert swapped.end() == 10
+}
+
+test "property: selection bounds and swap invariants" {
+    verify.property(seed: 1337, trials: 200) { mut t =>
+        let a = t.draw<u64>()
+        let b = t.draw<u64>()
+        let s = Selection { anchor: a, head: b, active: true, sticky_col: 0 }
+        let s2 = s.swap()
+        s.start() <= s.end()
+            && s2.start() == s.start()
+            && s2.end() == s.end()
+            && s2.swap() == s
+    }
+}

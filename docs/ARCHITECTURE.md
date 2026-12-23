@@ -98,19 +98,19 @@ Organizing `typo` as a Blood workspace (`workspace.blood`) enforces clean depend
 ```text
 typo/
 ├── workspace.blood
+├── package.lock            # Pinned Blood first-party packages (tui, terminal, verify, ...)
 ├── docs/                   # Design documentation
-├── packages/
-│   ├── typo_core/          # Pure, zero-IO data structures & editing math
+├── pkg/typo/
+│   ├── core/               # `typo.core` (caps: []) — Pure, zero-IO data structures & editing math
 │   │                       # (Rope, Selections, UndoTree, Buffer, KeymapTrie, KillRing)
-│   ├── typo_proto/         # Shared ClientEvent / ServerMsg / ViewFrame types & codecs
-│   ├── typo_std/           # The "Strong Standard Library" for extending Typo
+│   ├── proto/              # `typo.proto` (caps: []) — Shared ClientEvent / ServerMsg / ViewFrame types
+│   ├── std/                # `typo.std` (caps: []) — Strong Standard Library for extending Typo
 │   │                       # (Command, Context, Motion, TextObject, Mode, Hook, Picker API)
-│   ├── typo_server/        # Stateful server engine + async services
+│   ├── server/             # `typo.server` — Stateful server engine + async services
 │   │                       # (walk, watch, fuzzy, tree_sitter, git, diff, jsonrpc/LSP)
-│   ├── typo_tui/           # Terminal frontend built on Blood's pkg/tui + pkg/terminal
-│   ├── typo_ui/            # (v0.5+) Native GUI frontend built on Blood's pkg/ui + pkg/ui.app
-│   └── typo_app/           # Default `typo` binary (CLI, config.toml loader, default modes)
-└── tests/                  # Integration & deterministic simulation suites
+│   ├── tui/                # `typo.tui` — Terminal frontend built on Blood's pkg/tui + pkg/terminal
+│   └── ui/                 # (v0.5+) `typo.ui` — Native GUI frontend built on Blood's pkg/ui + pkg/ui.app
+└── app/typo/               # `typo` binary (entry: `typo.main`, CLI, config.toml loader, default modes)
 ```
 
 ### First-Party Blood Packages Leveraged

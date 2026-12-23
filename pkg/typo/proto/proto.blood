@@ -1,0 +1,74 @@
+namespace typo.proto
+
+@derive(Copy, Eq)
+pub enum ClientKind {
+    Tui
+    Gui
+}
+
+@derive(Copy, Eq, Hash)
+pub struct KeyMods {
+    pub ctrl: bool = false
+    pub meta: bool = false
+    pub shift: bool = false
+    pub super_key: bool = false
+}
+
+@derive(Copy, Eq, Hash)
+pub enum KeyCode {
+    Char(u32)
+    Enter
+    Backspace
+    Delete
+    Tab
+    Escape
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    PageUp
+    PageDown
+}
+
+@derive(Copy, Eq, Hash)
+pub struct KeyEvent {
+    pub code: KeyCode
+    pub mods: KeyMods
+}
+
+pub enum ClientEvent {
+    Hello { kind: ClientKind, cols: u32, rows: u32 }
+    Key(KeyEvent)
+    Paste(str)
+    Resize { cols: u32, rows: u32 }
+    Disconnect
+}
+
+pub struct VisibleLine {
+    pub line_number: u64
+    pub text: str
+}
+
+pub struct StatusModel {
+    pub buffer_name: str
+    pub dirty: bool
+    pub mode_name: str
+    pub cursor: typo.core.TextPos
+    pub selection_count: u64
+    pub message: str
+}
+
+pub struct ViewFrame {
+    pub rev: typo.core.Revision
+    pub cols: u32
+    pub rows: u32
+    pub lines: Vec<VisibleLine>
+    pub status: StatusModel
+}
+
+pub enum ServerMsg {
+    Frame(ViewFrame)
+    Shutdown
+}

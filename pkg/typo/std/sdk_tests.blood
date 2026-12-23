@@ -1,0 +1,14 @@
+namespace typo.std
+
+test "command metadata holds identity and labels" {
+    let meta = CommandMeta {
+        id: typo.core.CommandId { raw: 1 }
+        name: "file.find"
+        title: "Find file"
+        doc: "Open a file with floating preview picker"
+        category: "File"
+        interactive: true
+    }
+    assert meta.name == "file.find"
+    assert meta.interactive
+}

@@ -1,0 +1,113 @@
+namespace typo.server
+
+pub struct Session {
+    pub rev: typo.core.Revision
+    pub cols: u32
+    pub rows: u32
+    pub buffer_name: str
+    pub buffer_text: str
+    pub dirty: bool
+    pub message: str
+    pub closed: bool
+}
+
+pub fn Session.new() -> Session {
+    Session {
+        rev: typo.core.Revision.zero()
+        cols: 80
+        rows: 24
+        buffer_name: "*scratch*"
+        buffer_text: ""
+        dirty: false
+        message: "Welcome to typo"
+        closed: false
+    }
+}
+
+pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    s.buffer_name = path.clone()
+    s.buffer_text = move text
+    s.dirty = false
+    s.rev = typo.core.Revision.next(s.rev)
+    s.message = "Opened $path"
+}
+
+pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
+    let raw_lines = s.buffer_text.lines()
+    let lines: Vec<typo.proto.VisibleLine> = []
+    let line_no: u64 = 1
+    for line in move raw_lines {
+        lines.push(typo.proto.VisibleLine { line_number: line_no, text: move line })
+        line_no = line_no + 1
+    }
+    if lines.is_empty() {
+        lines.push(typo.proto.VisibleLine { line_number: 1, text: "" })
+    }
+    typo.proto.ViewFrame {
+        rev: s.rev
+        cols: s.cols
+        rows: s.rows
+        lines: move lines
+        status: typo.proto.StatusModel {
+            buffer_name: s.buffer_name.clone()
+            dirty: s.dirty
+            mode_name: "fundamental"
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: s.message.clone()
+        }
+    }
+}
+
+pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<typo.proto.ServerMsg> {
+    match move ev {
+        typo.proto.ClientEvent.Hello { kind: _, cols, rows } => {
+            s.cols = cols
+            s.rows = rows
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.Resize { cols, rows } => {
+            s.cols = cols
+            s.rows = rows
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.Key(_) => {
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.Paste(text) => {
+            s.buffer_text.push(text)
+            s.dirty = true
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.Disconnect => {
+            s.closed = true
+            .Some(typo.proto.ServerMsg.Shutdown)
+        }
+    }
+}
+
+pub fn run_in_process(
+    mut s: Session,
+    rx: std.sync.Channel<typo.proto.ClientEvent>,
+    tx: std.sync.Sink<typo.proto.ServerMsg>,
+) {
+    loop {
+        let ev = try { rx.recv()? } catch { std.sync.ChannelClosed => { break } }
+        let out = s.step(move ev)
+        if out is .Some(msg) {
+            let is_shutdown = match msg {
+                typo.proto.ServerMsg.Shutdown => true
+                typo.proto.ServerMsg.Frame(_) => false
+            }
+            let _ = tx.try_send(move msg)
+            if is_shutdown {
+                break
+            }
+        }
+    }
+}

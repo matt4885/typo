@@ -1,5 +1,0 @@
-Package {
-    name: "typo"
-    version: "0.1.0"
-    entry: "typo.main"
-}

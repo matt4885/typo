@@ -1,0 +1,64 @@
+namespace typo.core
+
+@derive(Copy, Eq, Hash)
+pub struct BufferId {
+    pub raw: u64
+}
+
+@derive(Copy, Eq, Hash)
+pub struct PaneId {
+    pub raw: u64
+}
+
+@derive(Copy, Eq, Hash)
+pub struct CommandId {
+    pub raw: u64
+}
+
+@derive(Copy, Eq)
+pub struct Revision {
+    pub value: u64
+}
+
+pub fn Revision.zero() -> Revision {
+    Revision { value: 0 }
+}
+
+pub fn Revision.next(r: Revision) -> Revision {
+    Revision { value: r.value + 1 }
+}
+
+@derive(Copy, Eq)
+pub struct TextPos {
+    pub line: u64
+    pub col: u64
+}
+
+@derive(Copy, Eq)
+pub struct Selection {
+    pub anchor: u64
+    pub head: u64
+    pub active: bool
+    pub sticky_col: u32
+}
+
+pub fn Selection.caret(offset: u64) -> Selection {
+    Selection { anchor: offset, head: offset, active: false, sticky_col: 0 }
+}
+
+pub fn Selection.start(s: Selection) -> u64 {
+    if s.anchor <= s.head { s.anchor } else { s.head }
+}
+
+pub fn Selection.end(s: Selection) -> u64 {
+    if s.anchor >= s.head { s.anchor } else { s.head }
+}
+
+pub fn Selection.swap(s: Selection) -> Selection {
+    Selection {
+        anchor: s.head
+        head: s.anchor
+        active: s.active
+        sticky_col: s.sticky_col
+    }
+}

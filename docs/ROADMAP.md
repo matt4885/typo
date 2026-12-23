@@ -4,19 +4,19 @@ The roadmap is structured so that **`typo` becomes usable for editing its own Bl
 
 ---
 
-## Milestone 0 — Workspace & Foundation
+## Milestone 0 — Workspace & Foundation (Completed)
 
 **Goal**: Set up the Blood workspace and establish strict CI/testing habits.
 
 - Convert single-package scaffold into a Blood workspace (`workspace.blood`) with initial members:
-  - `packages/typo_core`
-  - `packages/typo_proto`
-  - `packages/typo_std`
-  - `packages/typo_server`
-  - `packages/typo_tui`
-  - `packages/typo_app`
-- Add `tui` / `terminal` dependencies via `blood pkg add` and verify `blood check` & `blood test`.
-- Establish baseline test helpers: deterministic server harness (`MemFs` + `Tasks.Deterministic`) and `tui.TestApp` frame snapshot helpers.
+  - `pkg/typo/core` (`typo.core`, `caps: []`)
+  - `pkg/typo/proto` (`typo.proto`, `caps: []`)
+  - `pkg/typo/std` (`typo.std`, `caps: []`)
+  - `pkg/typo/server` (`typo.server`)
+  - `pkg/typo/tui` (`typo.tui`)
+  - `app/typo` (`typo`, entry `typo.main`)
+- Add and lock `tui`, `terminal`, and `verify` dependencies (`package.lock`) and verify `blood check`, `blood test`, and `blood run typo.main`.
+- Establish baseline test helpers: deterministic server harness (`MemFs` + `Tasks.Deterministic` + in-process `Channel`), `verify.property` tests, and `tui.TestApp` frame snapshot tests.
 
 ---
 

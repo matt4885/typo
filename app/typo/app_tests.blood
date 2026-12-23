@@ -1,0 +1,10 @@
+namespace typo
+
+test "app wires server session to tui statusline" {
+    let session = typo.server.Session.new()
+    let frame = session.snapshot()
+    let status = typo.tui.status_line_text(frame.status)
+    assert status.contains("*scratch*")
+    assert status.contains("[fundamental]")
+    assert banner().contains("typo")
+}

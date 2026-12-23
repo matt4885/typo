@@ -1,0 +1,12 @@
+Package {
+    name: "typo"
+    version: "0.1.0"
+    entry: "typo.main"
+    deps: [
+        Dep { name: "typo.core" }
+        Dep { name: "typo.proto" }
+        Dep { name: "typo.std" }
+        Dep { name: "typo.server" }
+        Dep { name: "typo.tui", caps: [.Env, .Tty, .Stdio], allow_ffi: true }
+    ]
+}

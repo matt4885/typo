@@ -1,0 +1,59 @@
+namespace typo.tui
+
+test "TestApp renders ViewFrame lines and statusline" {
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine { line_number: 1, text: "namespace demo" })
+    lines.push(typo.proto.VisibleLine { line_number: 2, text: "pub fn main() {}" })
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 60
+        rows: 5
+        lines: move lines
+        status: typo.proto.StatusModel {
+            buffer_name: "demo.blood"
+            dirty: true
+            mode_name: "blood"
+            cursor: typo.core.TextPos { line: 2, col: 5 }
+            selection_count: 1
+            message: "Saved"
+        }
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(60, 5)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.contains("namespace demo")
+    assert app.contains("pub fn main() {}")
+    assert app.row(4).contains("demo.blood *")
+    assert app.row(4).contains("[blood]")
+    assert app.row(4).contains("2:5")
+}
+
+test "TestApp sanitizes untrusted escape sequences in buffer text" {
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine { line_number: 1, text: "safe\x1b[31mtext" })
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 40
+        rows: 3
+        lines: move lines
+        status: typo.proto.StatusModel {
+            buffer_name: "*scratch*"
+            dirty: false
+            mode_name: "fundamental"
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(40, 3)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.contains("safe")
+    assert !app.row(0).contains("\x1b")
+}

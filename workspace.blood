@@ -1,0 +1,10 @@
+Workspace {
+    members: [
+        "pkg/typo/core",
+        "pkg/typo/proto",
+        "pkg/typo/std",
+        "pkg/typo/server",
+        "pkg/typo/tui",
+        "app/typo",
+    ]
+}

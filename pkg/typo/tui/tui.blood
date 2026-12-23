@@ -1,0 +1,36 @@
+namespace typo.tui
+
+@derive(Copy, Eq)
+pub enum UiMsg {
+    Noop
+}
+
+pub fn status_line_text(status: typo.proto.StatusModel) -> str {
+    let dirty_mark = if status.dirty { " *" } else { "" }
+    "${status.buffer_name}${dirty_mark}  [${status.mode_name}]  ${status.cursor.line}:${status.cursor.col}  ${status.message}"
+}
+
+pub fn draw_frame<Msg>(frame: typo.proto.ViewFrame, mut v: tui.View<Msg>) {
+    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+        v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+            for line in frame.lines {
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                    v.text(
+                        "${line.line_number}",
+                        tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: true },
+                    )
+                    v.text_untrusted(
+                        line.text,
+                        tui.TextOptions { width: .Fill },
+                    )
+                }
+            }
+        }
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+            v.text_untrusted(
+                status_line_text(frame.status),
+                tui.TextOptions { width: .Fill, reverse: true },
+            )
+        }
+    }
+}

@@ -1,0 +1,66 @@
+namespace typo.server
+
+test "deterministic MemFs file open updates buffer and revision" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood", "namespace demo\npub fn hi() -> u64 { 42 }\n")?
+        let session = Session.new()
+        assert session.rev.value == 0
+        session.open_file("demo.blood")?
+        assert session.rev.value == 1
+        assert !session.dirty
+        let frame = session.snapshot()
+        assert frame.status.buffer_name == "demo.blood"
+        assert frame.lines.len() == 2
+        assert frame.lines[0].text == "namespace demo"
+        assert frame.lines[1].text == "pub fn hi() -> u64 { 42 }"
+    }
+}
+
+test "deterministic in-process channel loop round-trips frames and shuts down" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let ev_ch = std.sync.Channel.new<typo.proto.ClientEvent>(8)
+        defer std.sync.Channel.release(move ev_ch)
+        let msg_ch = std.sync.Channel.new<typo.proto.ServerMsg>(8)
+        defer std.sync.Channel.release(move msg_ch)
+        let msg_tx = msg_ch.sink()
+        defer std.sync.Sink.release(move msg_tx)
+
+        scope {
+            let server_task = fork {
+                let session = Session.new()
+                run_in_process(mut session, ev_ch, msg_tx)
+            }
+            defer std.tasks.Task.join_ok(move server_task)
+            let ev_tx = ev_ch.sink()
+            defer std.sync.Sink.release(move ev_tx)
+
+            assert ev_tx.send(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 }).is_ok()
+            let first = msg_ch.recv()?
+            match first {
+                typo.proto.ServerMsg.Frame(frame) => {
+                    assert frame.rev.value == 1
+                    assert frame.cols == 80
+                    assert frame.rows == 24
+                }
+                typo.proto.ServerMsg.Shutdown => assert false
+            }
+
+            assert ev_tx.send(typo.proto.ClientEvent.Paste("hello blood")).is_ok()
+            let second = msg_ch.recv()?
+            match second {
+                typo.proto.ServerMsg.Frame(frame) => {
+                    assert frame.status.dirty
+                    assert frame.lines[0].text == "hello blood"
+                }
+                typo.proto.ServerMsg.Shutdown => assert false
+            }
+
+            assert ev_tx.send(typo.proto.ClientEvent.Disconnect).is_ok()
+            let third = msg_ch.recv()?
+            match third {
+                typo.proto.ServerMsg.Shutdown => assert true
+                typo.proto.ServerMsg.Frame(_) => assert false
+            }
+        }
+    }
+}

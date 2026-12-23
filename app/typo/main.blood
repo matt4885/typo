@@ -1,0 +1,12 @@
+namespace typo
+
+pub fn banner() -> str {
+    "typo 0.1.0 (Milestone 0 workspace ready)\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let session = typo.server.Session.new()
+    let frame = session.snapshot()
+    let status = typo.tui.status_line_text(frame.status)
+    std.sys.Stdio.write_out("${banner()}${status}\n")?
+}
