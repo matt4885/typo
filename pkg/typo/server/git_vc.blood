@@ -1,0 +1,271 @@
+namespace typo.server
+
+pub struct GitBufferDiff {
+    pub marks: Vec<typo.proto.GutterMark>
+    pub hunks: Vec<u64>
+    pub rev: u64
+}
+
+pub struct GitChangedFile {
+    pub path: str
+    pub xy: str
+    pub unified_diff: str
+}
+
+pub struct GitContext {
+    pub branch: str
+    pub repo_root: str
+    pub loaded: bool
+    priv head_blobs: Map<str, Vec<u8>>
+    priv diff_cache: Map<u64, GitBufferDiff>
+}
+
+pub fn GitContext.new() -> GitContext {
+    GitContext {
+        branch: ""
+        repo_root: ""
+        loaded: false
+        head_blobs: Map.new<str, Vec<u8>>()
+        diff_cache: Map.new<u64, GitBufferDiff>()
+    }
+}
+
+/// Compute per-line Git gutter markers (`Added`, `Modified`, `Deleted`) and 0-based hunk start lines
+/// by diffing `base_bytes` (HEAD) against `current_bytes` (live buffer).
+pub fn compute_gutter_diff(base_bytes: [u8], current_bytes: [u8], line_count: u64, rev: u64) -> GitBufferDiff {
+    let lc = if line_count == 0 { 1 } else { line_count }
+    let marks: Vec<typo.proto.GutterMark> = []
+    let i: u64 = 0
+    while i < lc {
+        marks.push(.None)
+        i = i + 1
+    }
+    let hunks: Vec<u64> = []
+    let edits = diff.diff_lines(base_bytes, current_bytes)
+    let n = edits.len()
+    let idx: u64 = 0
+    while idx < n {
+        let e = edits[idx]
+        match e.op {
+            diff.EditOp.Equal => {
+                idx = idx + 1
+            }
+            diff.EditOp.Delete => {
+                // Delete immediately followed by Insert -> Modified lines
+                if idx + 1 < n && edits[idx + 1].op == .Insert {
+                    let ins = edits[idx + 1]
+                    if ins.b_start < lc {
+                        hunks.push(ins.b_start)
+                    }
+                    let k: u64 = 0
+                    while k < ins.b_len && ins.b_start + k < lc {
+                        let _ = std.Vec.replace(mut marks, ins.b_start + k, typo.proto.GutterMark.Modified) ?? .None
+                        k = k + 1
+                    }
+                    idx = idx + 2
+                } else {
+                    let target = if e.b_start < lc { e.b_start } else { lc - 1 }
+                    hunks.push(target)
+                    let _ = std.Vec.replace(mut marks, target, typo.proto.GutterMark.Deleted) ?? .None
+                    idx = idx + 1
+                }
+            }
+            diff.EditOp.Insert => {
+                if e.b_start < lc {
+                    hunks.push(e.b_start)
+                }
+                let k: u64 = 0
+                while k < e.b_len && e.b_start + k < lc {
+                    let _ = std.Vec.replace(mut marks, e.b_start + k, typo.proto.GutterMark.Added) ?? .None
+                    k = k + 1
+                }
+                idx = idx + 1
+            }
+        }
+    }
+    GitBufferDiff { marks: move marks, hunks: move hunks, rev: rev }
+}
+
+pub fn format_buffer_unified_diff(path: str, base_bytes: [u8], current_bytes: [u8]) -> str {
+    let raw = diff.format_unified(base_bytes, current_bytes, "a/${path}", "b/${path}", 3)
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    if text.is_empty() {
+        "No differences against HEAD for ${path}\n"
+    } else {
+        text
+    }
+}
+
+priv fn rel_path_in_repo(repo_root: str, file_path: str) -> str {
+    let norm = std.path.normalize(file_path)
+    let stripped = if norm.starts_with("./") { norm.strip_prefix("./") ?? norm } else { norm }
+    if !repo_root.is_empty() && stripped.starts_with(repo_root) {
+        let rest = stripped.strip_prefix(repo_root) ?? stripped
+        if rest.starts_with("/") {
+            return rest.strip_prefix("/") ?? rest
+        }
+        return rest
+    }
+    stripped
+}
+
+priv fn discover_repo_fallible(root: str) -> Option<git.Repo> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(git.discover(root)?)
+}
+
+priv fn discover_repo(root: str) -> Option<git.Repo> needs { std.sys.Fs } {
+    discover_repo_fallible(root) ?? .None
+}
+
+priv fn read_head_blob_fallible(repo: git.Repo, rel_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let head_oid = match git.refs.resolve_head(repo)? {
+        .Some(oid) => oid
+        .None => return .None
+    }
+    let store = git.object.Store.open(repo)?
+    let tree_oid = store.peel_to_tree(head_oid)?
+    let entry = store.read_tree_path(tree_oid, rel_path)?
+    .Some(store.read_blob(entry.oid)?)
+}
+
+priv fn read_head_blob_from_repo(repo: git.Repo, rel_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    read_head_blob_fallible(repo, rel_path) ?? .None
+}
+
+pub fn GitContext.refresh(mut gc: GitContext, workspace_root: str) needs { std.sys.Fs } {
+    gc.head_blobs = Map.new<str, Vec<u8>>()
+    gc.diff_cache = Map.new<u64, GitBufferDiff>()
+    gc.loaded = true
+    match discover_repo(workspace_root) {
+        .None => {
+            gc.branch = ""
+            gc.repo_root = ""
+        }
+        .Some(repo) => {
+            gc.repo_root = repo.root.clone()
+            let br_opt: Option<str> = git.refs.head_branch(repo) ?? .None
+            gc.branch = match move br_opt {
+                .Some(b) => b
+                .None => "HEAD"
+            }
+        }
+    }
+}
+
+pub fn GitContext.ensure_loaded(mut gc: GitContext, workspace_root: str) needs { std.sys.Fs } {
+    if !gc.loaded {
+        gc.refresh(workspace_root)
+    }
+}
+
+/// Look up (and cache) the HEAD blob for `file_path`. Returns empty bytes for untracked/new files
+/// when inside a repo, or `.None` when outside any Git repository.
+pub fn GitContext.head_blob_for(mut gc: GitContext, workspace_root: str, file_path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return .None
+    }
+    let rel = rel_path_in_repo(gc.repo_root, file_path)
+    if gc.head_blobs.get_cloned(rel) is .Some(cached) {
+        return .Some(move cached)
+    }
+    let loaded_blob: Vec<u8> = match discover_repo(workspace_root) {
+        .Some(repo) => read_head_blob_from_repo(repo, rel) ?? []
+        .None => []
+    }
+    let copy: Vec<u8> = []
+    for b in loaded_blob {
+        copy.push(b)
+    }
+    gc.head_blobs.insert(rel, move loaded_blob)
+    .Some(move copy)
+}
+
+pub fn GitContext.cached_mark_at(gc: GitContext, buffer_id: u64, line_idx: u64) -> typo.proto.GutterMark {
+    if gc.diff_cache.get_view(buffer_id) is .Some(d) {
+        if line_idx < d.marks.len() {
+            return d.marks[line_idx]
+        }
+    }
+    .None
+}
+
+/// Update and return cached `GitBufferDiff` for `buf` (recomputed only when `buf.rev` changes).
+pub fn GitContext.buffer_diff(
+    mut gc: GitContext,
+    workspace_root: str,
+    buf: typo.core.Buffer,
+) -> Option<GitBufferDiff> needs { std.sys.Fs } {
+    let path = match buf.path {
+        .Some(p) => p.clone()
+        .None => return .None
+    }
+    if gc.diff_cache.get_view(buf.id.raw) is .Some(cached) {
+        if cached.rev == buf.rev.value {
+            let marks: Vec<typo.proto.GutterMark> = []
+            for m in cached.marks { marks.push(m) }
+            let hunks: Vec<u64> = []
+            for h in cached.hunks { hunks.push(h) }
+            return .Some(GitBufferDiff { marks: move marks, hunks: move hunks, rev: cached.rev })
+        }
+    }
+    let base = match gc.head_blob_for(workspace_root, path) {
+        .Some(b) => b
+        .None => return .None
+    }
+    let cur_bytes = std.bytes.of_str(buf.rope.to_str())
+    let computed = compute_gutter_diff(base.view_of(), cur_bytes.view_of(), buf.rope.line_count(), buf.rev.value)
+    let marks_copy: Vec<typo.proto.GutterMark> = []
+    for m in computed.marks { marks_copy.push(m) }
+    let hunks_copy: Vec<u64> = []
+    for h in computed.hunks { hunks_copy.push(h) }
+    gc.diff_cache.insert(buf.id.raw, move computed)
+    .Some(GitBufferDiff { marks: move marks_copy, hunks: move hunks_copy, rev: buf.rev.value })
+}
+
+/// List changed/untracked files in the Git repository along with live unified diffs against HEAD
+/// (incorporating unsaved open buffer contents when a changed file is open in the editor!).
+pub fn GitContext.list_changed_files(
+    mut gc: GitContext,
+    workspace_root: str,
+    open_buffers: Vec<typo.core.Buffer>,
+) -> Vec<GitChangedFile> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let out: Vec<GitChangedFile> = []
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return out
+    }
+    let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default()) ?? []
+    for entry in entries {
+        let rel = entry.path.clone()
+        let base = gc.head_blob_for(workspace_root, rel) ?? []
+        let open_live: Option<Vec<u8>> = for b in open_buffers {
+            if b.path is .Some(bp) {
+                if rel_path_in_repo(gc.repo_root, bp) == rel {
+                    break .Some(std.bytes.of_str(b.rope.to_str()))
+                }
+            }
+        } else {
+            .None
+        }
+        let cur_bytes: Vec<u8> = match move open_live {
+            .Some(v) => v
+            .None => {
+                let disk_path = if workspace_root == "." || workspace_root.is_empty() {
+                    rel.clone()
+                } else {
+                    std.path.join(workspace_root, rel)
+                }
+                std.sys.Fs.read(disk_path) ?? []
+            }
+        }
+        let udiff = format_buffer_unified_diff(rel, base.view_of(), cur_bytes.view_of())
+        out.push(GitChangedFile {
+            path: move rel
+            xy: entry.xy()
+            unified_diff: move udiff
+        })
+    }
+    out
+}

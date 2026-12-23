@@ -88,9 +88,9 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Multi-language stateful syntax highlighting via Blood's `syntax` package (Blood, Rust, TypeScript/JS, Python, Shell, JSON, C/C++, SQL, Diff) + Markdown (including fenced code block delegation!) & TOML, emitting semantic `SyntaxTone` spans in `ViewFrame` and picker previews
   - [x] Built-in theme palette system (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `rose-pine`, `nord`, `one-light`) configurable via `config.toml` and live-switchable via `C-x t` / `M-x`
   - [ ] Optional `tree_sitter` AST structural motions / text objects (expand selection to AST node, jump to function/struct)
-- [ ] **Git & File Watching**:
-  - [ ] `git` + `diff` integration for live gutter signs (`+`, `~`, `-`), statusline branch, and `C-x v` menu (changed files picker with diff preview, next/prev hunk)
-  - [ ] `watch` integration for detecting external file changes cleanly
+- [x] **Git Integration & `C-x v` Menu**:
+  - [x] Native `git` + `diff` integration (zero shelling out!) for live colored gutter signs (`▎` Added/Modified, `▁` Deleted), statusline Git branch (`[git:main]`), and `C-x v` menu (`C-x v s` changed files picker with syntax-highlighted unified diff preview, `C-x v d` buffer diff, `C-x v ]` / `C-x v [` next/prev hunk, `C-x v r` refresh)
+  - [ ] Optional `watch` integration for detecting external file changes cleanly
 
 ---
 

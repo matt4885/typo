@@ -58,6 +58,7 @@ pub struct Session {
     pub daemon_mode: bool
     pub shutdown_requested: bool
     pub workspace_root: str
+    pub git_ctx: GitContext
     priv next_buffer_id: u64
     priv search: Option<SearchState>
     priv last_search_query: str
@@ -94,6 +95,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         daemon_mode: false
         shutdown_requested: false
         workspace_root: "."
+        git_ctx: GitContext.new()
         next_buffer_id: 3
         search: .None
         last_search_query: ""
@@ -372,6 +374,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     s.confirm_kill_pending = false
     sync_pane_dimensions(mut s)
     ensure_cursor_visible(mut s)
+    refresh_visible_git_diffs(mut s)
     s.rev = typo.core.Revision.next(s.rev)
 }
 
@@ -417,6 +420,7 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
     }
     if ok {
         s.buffers[bidx].mark_saved()
+        let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
         log_message(mut s, "Wrote ${target} (${byte_count} bytes)")
     } else {
         log_message(mut s, "Failed to save ${target}")
@@ -544,12 +548,27 @@ priv fn compute_gutter_digits(line_count: u64) -> u64 {
     if d < 4 { 4 } else { d }
 }
 
+priv fn refresh_visible_git_diffs(mut s: Session) needs { std.sys.Fs } {
+    s.git_ctx.ensure_loaded(s.workspace_root)
+    if s.git_ctx.repo_root.is_empty() {
+        return
+    }
+    let i: u64 = 0
+    while i < s.layout.panes.len() {
+        let bid = s.layout.panes[i].buffer_id
+        if s.find_buffer_index(bid) is .Some(bidx) {
+            let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+        }
+        i = i + 1
+    }
+}
+
 priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
     let total = s.layout.panes[pidx].last_cols
     let gutter: u64 = if s.config.line_numbers {
-        compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1
+        compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 2
     } else {
-        0
+        1
     }
     if total > gutter + 1 { total - gutter } else { 1 }
 }
@@ -681,6 +700,7 @@ priv fn build_visible_line_for(
     is_active_pane: bool,
     search: Option<SearchState>,
     line_idx: u64,
+    gutter: typo.proto.GutterMark,
     tones: Vec<ToneSpan>,
     tab_width: u64,
     max_cols: u64,
@@ -741,7 +761,7 @@ priv fn build_visible_line_for(
         push_styled_piece(mut spans, " ", eol_kind, .Plain)
     }
 
-    typo.proto.VisibleLine { line_number: line_idx + 1, spans: move spans }
+    typo.proto.VisibleLine { line_number: line_idx + 1, gutter: gutter, spans: move spans }
 }
 
 priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.PaneView {
@@ -773,12 +793,14 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         let line_idx = pane.scroll_line + row
         let ltxt = buf.rope.line_str(line_idx) ?? ""
         hl.step_line(ltxt, true, mut tones)
+        let gutter = s.git_ctx.cached_mark_at(buf.id.raw, line_idx)
         lines.push(build_visible_line_for(
             buf,
             pane,
             is_active,
             s.search,
             line_idx,
+            gutter,
             tones,
             s.config.tab_width,
             max_cols,
@@ -917,6 +939,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
             buffer_name: active_buf.name.clone()
             dirty: active_buf.is_dirty()
             mode_name: mode_label
+            git_branch: s.git_ctx.branch.clone()
             cursor: typo.core.TextPos { line: line_0 + 1, col: disp_col + 1 }
             selection_count: active_pane.selections.len()
             message: s.message.clone()
@@ -1118,6 +1141,135 @@ priv fn open_kill_ring_picker(mut s: Session) {
     s.picker = .Some(move p)
 }
 
+priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
+    let changed = s.git_ctx.list_changed_files(s.workspace_root, s.buffers)
+    if changed.is_empty() {
+        s.message = if s.git_ctx.repo_root.is_empty() {
+            "Not inside a Git repository"
+        } else {
+            "Git working tree clean (${s.git_ctx.branch})"
+        }
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    for item in move changed {
+        let target = if s.workspace_root == "." || s.workspace_root.is_empty() {
+            item.path.clone()
+        } else {
+            std.path.join(s.workspace_root, item.path)
+        }
+        cands.push(PickerCandidate {
+            label: item.path.clone()
+            detail: ""
+            badge: item.xy.clone()
+            search_text: "${item.xy} ${item.path}"
+            target_path: .Some(move target)
+            target_buffer: .None
+            target_line: 0
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .Some(move item.unified_diff)
+        })
+    }
+    let p = PickerState {
+        kind: .GitStatus
+        title: "Git Changed Files (${s.git_ctx.branch}) — C-x v s"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+priv fn open_git_buffer_diff(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file path to diff"
+            return
+        }
+    }
+    let base = match s.git_ctx.head_blob_for(s.workspace_root, path) {
+        .Some(b) => b
+        .None => {
+            s.message = "Not inside a Git repository"
+            return
+        }
+    }
+    let cur_bytes = std.bytes.of_str(s.buffers[bidx].rope.to_str())
+    let diff_text = format_buffer_unified_diff(path, base.view_of(), cur_bytes.view_of())
+    let diff_name = "*diff: ${path}*"
+
+    let existing_idx: Option<u64> = for i: u64 in 0..s.buffers.len() {
+        if s.buffers[i].name == diff_name {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let target_id = match existing_idx {
+        .Some(idx) => {
+            let bid = s.buffers[idx].id
+            s.buffers[idx] = typo.core.Buffer.new_readonly(bid, diff_name, diff_text)
+            bid
+        }
+        .None => {
+            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            s.buffers.push(typo.core.Buffer.new_readonly(new_id, diff_name, diff_text))
+            new_id
+        }
+    }
+    switch_active_pane_to_buffer(mut s, target_id)
+    let pidx = s.layout.active_index()
+    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+    s.layout.panes[pidx].scroll_line = 0
+    sync_pane_dimensions(mut s)
+    s.message = "Diff vs HEAD: ${path}"
+}
+
+priv fn jump_git_hunk(mut s: Session, forward: bool) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let diff_opt = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+    let hunks = match move diff_opt {
+        .Some(d) => d.hunks
+        .None => {
+            s.message = "No Git diff for current buffer"
+            return
+        }
+    }
+    if hunks.is_empty() {
+        s.message = "No changes vs HEAD in this buffer"
+        return
+    }
+    let cur_line = s.buffers[bidx].rope.byte_to_line(s.layout.panes[pidx].selections.primary_sel().head) ?? 0
+    let target_line: u64 = if forward {
+        for h in hunks {
+            if h > cur_line {
+                break h
+            }
+        } else {
+            hunks[0]
+        }
+    } else {
+        let best: Option<u64> = .None
+        for h in hunks {
+            if h < cur_line {
+                best = .Some(h)
+            }
+        }
+        best ?? hunks[hunks.len() - 1]
+    }
+    let _ = jump_active_pane_to_line(mut s, target_line + 1)
+    s.message = "Git hunk (line ${target_line + 1})"
+}
+
 priv fn open_theme_picker(mut s: Session) {
     let themes = ["tokyo-night", "catppuccin-mocha", "gruvbox-dark", "rose-pine", "nord", "one-light"]
     let descriptions = [
@@ -1223,6 +1375,7 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
                 let sels = s.layout.panes[pidx].selections.clone_sels()
                 s.layout.panes[pidx].selections = s.buffers[bidx].yank(sels, entries[kidx]) ?? sels
                 clamp_sibling_panes(mut s, bid, active_pid)
+                refresh_visible_git_diffs(mut s)
                 ensure_cursor_visible(mut s)
             }
             return
@@ -1621,6 +1774,27 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "editor.theme" {
         open_theme_picker(mut s)
         return
+    } else if name == "git.status" {
+        open_git_status_picker(mut s)
+        return
+    } else if name == "git.diff" {
+        open_git_buffer_diff(mut s)
+        return
+    } else if name == "git.next-hunk" {
+        jump_git_hunk(mut s, true)
+        return
+    } else if name == "git.prev-hunk" {
+        jump_git_hunk(mut s, false)
+        return
+    } else if name == "git.refresh" {
+        s.git_ctx.refresh(s.workspace_root)
+        refresh_visible_git_diffs(mut s)
+        s.message = if s.git_ctx.branch.is_empty() {
+            "Not in a Git repository"
+        } else {
+            "Refreshed Git (${s.git_ctx.branch})"
+        }
+        return
     } else if name == "buffer.switch" {
         open_buffer_picker(mut s)
         return
@@ -1873,6 +2047,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
 
     if mutated_buffer {
         clamp_sibling_panes(mut s, active_bid, active_pid)
+        refresh_visible_git_diffs(mut s)
     }
     ensure_cursor_visible(mut s)
 }
@@ -1926,6 +2101,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     let sels = s.layout.panes[pidx].selections.clone_sels()
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
                     clamp_sibling_panes(mut s, bid, active_pid)
+                    refresh_visible_git_diffs(mut s)
                     s.message = ""
                     ensure_cursor_visible(mut s)
                     return
@@ -1946,6 +2122,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.rows = rows
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
+            refresh_visible_git_diffs(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
@@ -2007,6 +2184,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 let sels = s.layout.panes[pidx].selections.clone_sels()
                 s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
                 clamp_sibling_panes(mut s, bid, active_pid)
+                refresh_visible_git_diffs(mut s)
                 ensure_cursor_visible(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)

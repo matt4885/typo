@@ -70,7 +70,7 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
     spans.push(StyledSpan { text: "main", kind: .PrimaryCursor, tone: .Function })
 
     let lines: Vec<VisibleLine> = []
-    lines.push(VisibleLine { line_number: 1, spans: move spans })
+    lines.push(VisibleLine { line_number: 1, gutter: .Added, spans: move spans })
 
     let kids: Vec<LayoutView> = []
     kids.push(LayoutView.Leaf(PaneView {
@@ -97,6 +97,7 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
             buffer_name: "main.blood"
             dirty: true
             mode_name: "blood"
+            git_branch: "main"
             cursor: typo.core.TextPos { line: 1, col: 8 }
             selection_count: 1
             message: "Saved"

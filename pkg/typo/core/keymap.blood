@@ -410,6 +410,14 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cxp.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "project.grep", title: "Project grep" })
     cxp.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
 
+    // Nested C-x v Git submenu
+    let cxv = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cxv.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "git.status", title: "Changed files" })
+    cxv.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "git.diff", title: "Buffer diff" })
+    cxv.insert(KeyEvent.char_key(93), KeyBinding.Command { name: "git.next-hunk", title: "Next hunk" })
+    cxv.insert(KeyEvent.char_key(91), KeyBinding.Command { name: "git.prev-hunk", title: "Previous hunk" })
+    cxv.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "git.refresh", title: "Refresh Git" })
+
     // C-x global prefix
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cx.insert(KeyEvent.ctrl(102), KeyBinding.Command { name: "file.find", title: "Find file" })
@@ -423,6 +431,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.char_key(49), KeyBinding.Command { name: "window.only", title: "Only this pane" })
     cx.insert(KeyEvent.char_key(111), KeyBinding.Command { name: "window.other", title: "Other pane" })
     cx.insert(KeyEvent.char_key(112), KeyBinding.Prefix { title: "Project", children: move cxp })
+    cx.insert(KeyEvent.char_key(118), KeyBinding.Prefix { title: "Git", children: move cxv })
     cx.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
     cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })

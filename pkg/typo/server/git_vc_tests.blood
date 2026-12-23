@@ -1,0 +1,60 @@
+namespace typo.server
+
+test "compute_gutter_diff classifies Added, Modified, Deleted lines and hunks" {
+    let base = std.bytes.of_str("line1\nline2\nline3\nline4\nline5\n")
+    // Modify line2, insert a new line after line3, delete line5
+    let cur = std.bytes.of_str("line1\nline2_mod\nline3\nadded_line\nline4\n")
+    let res = compute_gutter_diff(base.view_of(), cur.view_of(), 6, 1)
+
+    assert res.marks[0] == .None
+    assert res.marks[1] == .Modified
+    assert res.marks[2] == .None
+    assert res.marks[3] == .Added
+    assert res.marks[4] == .None
+    assert res.marks[5] == .Deleted
+    assert res.hunks.len() == 3
+    assert res.hunks[0] == 1
+    assert res.hunks[1] == 3
+    assert res.hunks[2] == 5
+
+    let udiff = format_buffer_unified_diff("demo.blood", base.view_of(), cur.view_of())
+    assert udiff.contains("-line2")
+    assert udiff.contains("+line2_mod")
+    assert udiff.contains("+added_line")
+}
+
+test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ hunk jumps, and C-x v d diff buffer" {
+    provide { std.sys.Host } {
+        let session = Session.new()
+        session.open_file("docs/README.md")?
+        let snap0 = session.snapshot()
+        assert !snap0.status.git_branch.is_empty()
+
+        // Edit line 1 in memory (without saving to disk!) -> live Modified gutter mark appears!
+        let _ = session.step(typo.proto.ClientEvent.Paste("EDITED "))
+        let snap1 = session.snapshot()
+        match snap1.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines[0].gutter == .Modified || pv.lines[0].gutter == .Added
+            }
+            _ => assert false
+        }
+
+        // Jump to bottom of buffer, then C-x v ] wraps back to hunk at line 1!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(62)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(118)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(93)))
+        assert session.snapshot().status.cursor.line == 1
+
+        // C-x v d opens a read-only syntax-highlighted *diff: docs/README.md* buffer!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(118)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(100)))
+        let diff_snap = session.snapshot()
+        assert diff_snap.status.buffer_name == "*diff: docs/README.md*"
+        assert diff_snap.status.mode_name == "read-only"
+        let diff_text = session.buffers[session.active_buffer_index()].rope.to_str()
+        assert diff_text.contains("+EDITED ")
+    }
+}

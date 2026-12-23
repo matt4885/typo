@@ -33,6 +33,9 @@ priv fn file_extension(path: str) -> str {
 
 /// Detect major-mode name and syntax highlighter from a file path or buffer name.
 pub fn detect_language(path: str) -> LangInfo {
+    if path.starts_with("*diff:") || path.ends_with(".diff") || path.ends_with(".patch") {
+        return LangInfo { mode_name: "diff", lang: .Code(.Diff), syntax_key: "diff" }
+    }
     let ext = file_extension(path)
     if ext == "md" || ext == "markdown" {
         return LangInfo { mode_name: "markdown", lang: .Markdown, syntax_key: "" }

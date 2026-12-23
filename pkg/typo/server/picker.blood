@@ -26,6 +26,7 @@ pub enum PickerKind {
     BufferOccur
     KillRing
     Themes
+    GitStatus
 }
 
 pub struct PickerCandidate {
@@ -404,7 +405,13 @@ pub fn build_picker_overlay(
     let preview: Option<typo.proto.PickerPreview> = if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
         if cand.preview_text is .Some(pt) {
-            let preview_title = if cand.target_theme.is_some() { "${cand.label} — preview.blood" } else { cand.label.clone() }
+            let preview_title = if cand.target_theme.is_some() {
+                "${cand.label} — preview.blood"
+            } else if p.kind == .GitStatus {
+                "${cand.label}.diff"
+            } else {
+                cand.label.clone()
+            }
             .Some(build_text_preview(preview_title, pt, cand.target_line, vis, tab_width))
         } else if cand.target_buffer is .Some(bid) {
             let found_text: Option<(str, str)> = for b in buffers {
