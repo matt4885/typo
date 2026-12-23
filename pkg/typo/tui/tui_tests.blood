@@ -285,6 +285,25 @@ test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
         .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(62)
         _ => assert false
     }
+
+    // Standalone Kitty modifier/functional keys (Right Shift 57447, Left Shift 57441, CapsLock 57358, F1)
+    // must be ignored rather than inserted as Private Use Area characters
+    assert translate_event(
+        terminal.Event.Key { code: 57447u32, mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    ).is_none()
+    assert translate_event(
+        terminal.Event.Key { code: 57441u32, mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    ).is_none()
+    assert translate_event(
+        terminal.Event.Key { code: 57358u32, mods: 0u8, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    ).is_none()
+    assert translate_event(
+        terminal.Event.Key { code: terminal.KEY_F1, mods: 0u8, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    ).is_none()
 }
 
 test "first-class mouse: TestApp tab click, picker row double-click, backdrop dismiss, and split pane hit-testing" {

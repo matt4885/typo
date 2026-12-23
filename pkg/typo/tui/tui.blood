@@ -586,6 +586,14 @@ priv fn is_already_shifted_symbol(code: u32) -> bool {
     code == 60u32 || code == 62u32 || code == 95u32 || code == 63u32 || code == 58u32 || code == 43u32
 }
 
+priv fn is_kitty_functional_or_control(code: u32) -> bool {
+    // Reject C0/C1 control codes, UTF-16 surrogates, and Kitty's Private Use Area
+    // functional/modifier block (0xE000..=0xF8FF, e.g. Left/Right Shift, Ctrl, Alt, Super, F1..F35)
+    code < 32u32
+        || (code >= 127u32 && code <= 159u32)
+        || (code >= 55296u32 && code <= 63743u32)
+}
+
 /// Translate non-mouse `pkg/terminal` input events (keys, paste, resize) into `typo.proto.ClientEvent`.
 pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.ClientEvent> {
     match ev {
@@ -646,7 +654,10 @@ pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.Client
             if code == 0u32 {
                 return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
             }
-            if code > 0u32 && code < 1114112u32 {
+            if is_kitty_functional_or_control(code) {
+                return .None
+            }
+            if code < 1114112u32 {
                 let norm = code
                 let norm_shift = shift
                 if shift {
