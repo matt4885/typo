@@ -1,0 +1,390 @@
+namespace typo.server
+
+@derive(Copy, Eq)
+pub enum HighlightLang {
+    Plain
+    Code(syntax.Lang)
+    Markdown
+    Toml
+}
+
+@derive(Copy, Eq)
+pub struct ToneSpan {
+    pub start: u64
+    pub end: u64
+    pub tone: typo.proto.SyntaxTone
+}
+
+pub struct LangInfo {
+    pub mode_name: str
+    pub lang: HighlightLang
+    pub syntax_key: str
+}
+
+priv fn file_extension(path: str) -> str {
+    let parts = path.split("/")
+    let base = if parts.is_empty() { path } else { parts[parts.len() - 1] }
+    let dots = base.split(".")
+    if dots.len() <= 1 {
+        return ""
+    }
+    dots[dots.len() - 1].clone()
+}
+
+/// Detect major-mode name and syntax highlighter from a file path or buffer name.
+pub fn detect_language(path: str) -> LangInfo {
+    let ext = file_extension(path)
+    if ext == "md" || ext == "markdown" {
+        return LangInfo { mode_name: "markdown", lang: .Markdown, syntax_key: "" }
+    }
+    if ext == "toml" || path.ends_with("package.lock") {
+        return LangInfo { mode_name: "toml", lang: .Toml, syntax_key: "" }
+    }
+    if ext == "blood" {
+        return LangInfo { mode_name: "blood", lang: .Code(.Blood), syntax_key: "blood" }
+    }
+    if ext == "rs" {
+        return LangInfo { mode_name: "rust", lang: .Code(.Rust), syntax_key: "rust" }
+    }
+    if ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts" {
+        return LangInfo { mode_name: "typescript", lang: .Code(.WebScript), syntax_key: "ts" }
+    }
+    if ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs" {
+        return LangInfo { mode_name: "javascript", lang: .Code(.WebScript), syntax_key: "js" }
+    }
+    if ext == "py" || ext == "pyi" {
+        return LangInfo { mode_name: "python", lang: .Code(.Python), syntax_key: "python" }
+    }
+    if ext == "sh" || ext == "bash" || ext == "zsh" || ext == "fish" {
+        return LangInfo { mode_name: "shell", lang: .Code(.Shell), syntax_key: "sh" }
+    }
+    if ext == "json" || ext == "jsonc" || ext == "json5" {
+        return LangInfo { mode_name: "json", lang: .Code(.Json), syntax_key: "json" }
+    }
+    if ext == "c" || ext == "h" || ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "m" || ext == "mm" {
+        return LangInfo { mode_name: "c/c++", lang: .Code(.C), syntax_key: "c" }
+    }
+    if ext == "sql" {
+        return LangInfo { mode_name: "sql", lang: .Code(.Sql), syntax_key: "sql" }
+    }
+    if ext == "diff" || ext == "patch" {
+        return LangInfo { mode_name: "diff", lang: .Code(.Diff), syntax_key: "diff" }
+    }
+    let syn_lang = syntax.lang_from_name(ext)
+    if syn_lang != .Plain {
+        return LangInfo { mode_name: ext.clone(), lang: .Code(syn_lang), syntax_key: ext }
+    }
+    LangInfo { mode_name: "fundamental", lang: .Plain, syntax_key: "" }
+}
+
+priv fn map_syntax_tone(t: syntax.Tone) -> typo.proto.SyntaxTone {
+    match t {
+        syntax.Tone.Plain | syntax.Tone.Space | syntax.Tone.Variable => .Plain
+        syntax.Tone.Keyword => .Keyword
+        syntax.Tone.StringLit => .StringLit
+        syntax.Tone.Comment => .Comment
+        syntax.Tone.Number => .Number
+        syntax.Tone.Type => .Type
+        syntax.Tone.Function => .Function
+        syntax.Tone.Property => .Property
+        syntax.Tone.Parameter => .Parameter
+        syntax.Tone.Constant => .Constant
+        syntax.Tone.Operator => .Operator
+        syntax.Tone.Punctuation => .Punctuation
+        syntax.Tone.Addition => .Addition
+        syntax.Tone.Deletion => .Deletion
+        syntax.Tone.Info => .Info
+    }
+}
+
+priv fn lex_toml_line(line: str, mut out: Vec<ToneSpan>) {
+    let n = line.len()
+    let i: u64 = 0
+    // Skip leading whitespace
+    while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) {
+        i = i + 1
+    }
+    if i >= n {
+        return
+    }
+    let b0 = line.byte(i)
+    if b0 == 35u8 {
+        // '#' comment
+        out.push(ToneSpan { start: i, end: n, tone: .Comment })
+        return
+    }
+    if b0 == 91u8 {
+        // '[' table header
+        let comment_at: Option<u64> = for k: u64 in i..n {
+            if line.byte(k) == 35u8 { break .Some(k) }
+        } else {
+            .None
+        }
+        match comment_at {
+            .Some(cpos) => {
+                out.push(ToneSpan { start: i, end: cpos, tone: .Heading })
+                out.push(ToneSpan { start: cpos, end: n, tone: .Comment })
+            }
+            .None => out.push(ToneSpan { start: i, end: n, tone: .Heading })
+        }
+        return
+    }
+
+    // Look for `key = value`
+    let eq_pos: Option<u64> = for k: u64 in i..n {
+        let b = line.byte(k)
+        if b == 61u8 { break .Some(k) }
+        if b == 35u8 { break .None }
+    } else {
+        .None
+    }
+    let val_start = match eq_pos {
+        .Some(eq) => {
+            out.push(ToneSpan { start: i, end: eq, tone: .Property })
+            out.push(ToneSpan { start: eq, end: eq + 1, tone: .Operator })
+            eq + 1
+        }
+        .None => i
+    }
+
+    let p = val_start
+    while p < n {
+        let b = line.byte(p)
+        if b == 35u8 {
+            out.push(ToneSpan { start: p, end: n, tone: .Comment })
+            return
+        }
+        if b == 34u8 || b == 39u8 {
+            let q = b
+            let start = p
+            p = p + 1
+            while p < n {
+                let c = line.byte(p)
+                if q == 34u8 && c == 92u8 && p + 1 < n {
+                    p = p + 2
+                } else if c == q {
+                    p = p + 1
+                    break
+                } else {
+                    p = p + 1
+                }
+            }
+            out.push(ToneSpan { start: start, end: p, tone: .StringLit })
+        } else if (b >= 48u8 && b <= 57u8) || (b == 45u8 && p + 1 < n && line.byte(p + 1) >= 48u8 && line.byte(p + 1) <= 57u8) {
+            let start = p
+            p = p + 1
+            while p < n {
+                let c = line.byte(p)
+                if (c >= 48u8 && c <= 57u8) || c == 46u8 || c == 95u8 {
+                    p = p + 1
+                } else {
+                    break
+                }
+            }
+            out.push(ToneSpan { start: start, end: p, tone: .Number })
+        } else if b >= 97u8 && b <= 122u8 {
+            let start = p
+            while p < n && line.byte(p) >= 97u8 && line.byte(p) <= 122u8 {
+                p = p + 1
+            }
+            let word: view str = line[start..p]
+            if word == "true" || word == "false" {
+                out.push(ToneSpan { start: start, end: p, tone: .Constant })
+            }
+        } else if b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8 || b == 44u8 {
+            out.push(ToneSpan { start: p, end: p + 1, tone: .Punctuation })
+            p = p + 1
+        } else {
+            p = p + 1
+        }
+    }
+}
+
+priv fn lex_markdown_inline(line: str, from: u64, mut out: Vec<ToneSpan>) {
+    let n = line.len()
+    let p = from
+    while p < n {
+        let b = line.byte(p)
+        if b == 96u8 {
+            // `inline code`
+            let start = p
+            p = p + 1
+            while p < n && line.byte(p) != 96u8 {
+                p = p + 1
+            }
+            if p < n { p = p + 1 }
+            out.push(ToneSpan { start: start, end: p, tone: .StringLit })
+        } else if b == 42u8 && p + 1 < n && line.byte(p + 1) == 42u8 {
+            // **bold**
+            let start = p
+            p = p + 2
+            while p + 1 < n && !(line.byte(p) == 42u8 && line.byte(p + 1) == 42u8) {
+                p = p + 1
+            }
+            if p + 1 < n { p = p + 2 } else { p = n }
+            out.push(ToneSpan { start: start, end: p, tone: .Emphasis })
+        } else if b == 91u8 {
+            // [link](url)
+            let start = p
+            let close_br: Option<u64> = for k: u64 in (p + 1)..n {
+                if line.byte(k) == 93u8 { break .Some(k) }
+            } else {
+                .None
+            }
+            if close_br is .Some(cb) {
+                out.push(ToneSpan { start: start, end: cb + 1, tone: .Function })
+                p = cb + 1
+                if p < n && line.byte(p) == 40u8 {
+                    let u_start = p
+                    while p < n && line.byte(p) != 41u8 {
+                        p = p + 1
+                    }
+                    if p < n { p = p + 1 }
+                    out.push(ToneSpan { start: u_start, end: p, tone: .Info })
+                }
+            } else {
+                p = p + 1
+            }
+        } else {
+            p = p + 1
+        }
+    }
+}
+
+pub struct LineHighlighter {
+    priv lang: HighlightLang
+    priv code_lexer: syntax.Lexer
+    priv in_md_fence: bool
+    priv md_fence_lexer: syntax.Lexer
+    priv md_fence_has_lang: bool
+}
+
+pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
+    let lex = if info.syntax_key.is_empty() {
+        syntax.start("")
+    } else {
+        syntax.start(info.syntax_key)
+    }
+    LineHighlighter {
+        lang: info.lang
+        code_lexer: lex
+        in_md_fence: false
+        md_fence_lexer: syntax.start("")
+        md_fence_has_lang: false
+    }
+}
+
+/// Advance highlighter across `line` and optionally collect `ToneSpan`s (pass `emit: false` to
+/// fast-forward multiline lexer state before the viewport start with zero span allocations!).
+pub fn LineHighlighter.step_line(
+    mut hl: LineHighlighter,
+    line: str,
+    emit: bool,
+    mut out: Vec<ToneSpan>,
+) {
+    if emit {
+        out.clear()
+    }
+    match hl.lang {
+        HighlightLang.Plain => {}
+        HighlightLang.Code(_) => {
+            let raw: Vec<syntax.Span> = []
+            syntax.lex_line(mut hl.code_lexer, line, mut raw)
+            if emit {
+                for sp in raw {
+                    let tone = map_syntax_tone(sp.tone)
+                    if tone != .Plain {
+                        out.push(ToneSpan { start: sp.start, end: sp.end, tone: tone })
+                    }
+                }
+            }
+        }
+        HighlightLang.Toml => {
+            if emit {
+                lex_toml_line(line, mut out)
+            }
+        }
+        HighlightLang.Markdown => {
+            let trimmed = line.trim()
+            if trimmed.starts_with("```") {
+                if hl.in_md_fence {
+                    hl.in_md_fence = false
+                    hl.md_fence_has_lang = false
+                } else {
+                    hl.in_md_fence = true
+                    let fence_lang = (trimmed.strip_prefix("```") ?? "").trim()
+                    if !fence_lang.is_empty() && syntax.lang_from_name(fence_lang) != .Plain {
+                        hl.md_fence_lexer = syntax.start(fence_lang)
+                        hl.md_fence_has_lang = true
+                    } else {
+                        hl.md_fence_has_lang = false
+                    }
+                }
+                if emit {
+                    out.push(ToneSpan { start: 0, end: line.len(), tone: .Comment })
+                }
+                return
+            }
+            if hl.in_md_fence {
+                if hl.md_fence_has_lang {
+                    let raw: Vec<syntax.Span> = []
+                    syntax.lex_line(mut hl.md_fence_lexer, line, mut raw)
+                    if emit {
+                        for sp in raw {
+                            let tone = map_syntax_tone(sp.tone)
+                            if tone != .Plain {
+                                out.push(ToneSpan { start: sp.start, end: sp.end, tone: tone })
+                            }
+                        }
+                    }
+                } else if emit {
+                    out.push(ToneSpan { start: 0, end: line.len(), tone: .StringLit })
+                }
+                return
+            }
+            if !emit {
+                return
+            }
+            let n = line.len()
+            if n == 0 {
+                return
+            }
+            if trimmed.starts_with("#") {
+                out.push(ToneSpan { start: 0, end: n, tone: .Heading })
+                return
+            }
+            if trimmed.starts_with(">") {
+                out.push(ToneSpan { start: 0, end: n, tone: .Comment })
+                return
+            }
+            if trimmed.starts_with("---") || trimmed.starts_with("===") {
+                out.push(ToneSpan { start: 0, end: n, tone: .Punctuation })
+                return
+            }
+            // Highlight list bullets (`- `, `* `, `+ `) or table pipes, then inline spans
+            let p: u64 = 0
+            while p < n && (line.byte(p) == 32u8 || line.byte(p) == 9u8) {
+                p = p + 1
+            }
+            if p + 1 < n && (line.byte(p) == 45u8 || line.byte(p) == 42u8 || line.byte(p) == 43u8) && line.byte(p + 1) == 32u8 {
+                out.push(ToneSpan { start: p, end: p + 1, tone: .Keyword })
+                lex_markdown_inline(line, p + 2, mut out)
+            } else {
+                lex_markdown_inline(line, p, mut out)
+            }
+        }
+    }
+}
+
+/// Look up the `SyntaxTone` covering byte offset `byte_off` inside a sorted `ToneSpan` list.
+pub fn tone_at_byte(spans: Vec<ToneSpan>, byte_off: u64) -> typo.proto.SyntaxTone {
+    for sp in spans {
+        if byte_off < sp.start {
+            break
+        }
+        if byte_off >= sp.start && byte_off < sp.end {
+            return sp.tone
+        }
+    }
+    .Plain
+}

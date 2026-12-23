@@ -46,9 +46,31 @@ pub enum SpanKind {
     InactiveCursor
 }
 
+@derive(Copy, Eq)
+pub enum SyntaxTone {
+    Plain
+    Keyword
+    StringLit
+    Comment
+    Number
+    Type
+    Function
+    Property
+    Parameter
+    Constant
+    Operator
+    Punctuation
+    Addition
+    Deletion
+    Info
+    Heading
+    Emphasis
+}
+
 pub struct StyledSpan {
     pub text: str
     pub kind: SpanKind
+    pub tone: SyntaxTone
 }
 
 pub struct VisibleLine {
@@ -94,7 +116,7 @@ pub struct PickerRow {
 
 pub struct PreviewLine {
     pub line_number: u64
-    pub text: str
+    pub spans: Vec<StyledSpan>
     pub highlight: bool
 }
 
@@ -139,6 +161,7 @@ pub struct ViewFrame {
     pub cols: u32
     pub rows: u32
     pub show_line_numbers: bool
+    pub theme_name: str
     pub tabs: Vec<BufferTab>
     pub layout: LayoutView
     pub status: StatusModel

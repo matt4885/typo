@@ -1,7 +1,7 @@
 namespace typo.tui
 
 priv fn span(text: str, kind: typo.proto.SpanKind) -> typo.proto.StyledSpan {
-    typo.proto.StyledSpan { text: text.clone(), kind: kind }
+    typo.proto.StyledSpan { text: text.clone(), kind: kind, tone: .Plain }
 }
 
 priv fn make_leaf_layout(name: str, dirty: bool, move lines: Vec<typo.proto.VisibleLine>) -> typo.proto.LayoutView {
@@ -39,6 +39,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
         cols: 60
         rows: 6
         show_line_numbers: true
+        theme_name: "tokyo-night"
         tabs: move tabs
         layout: make_leaf_layout("demo.blood", true, move lines)
         status: typo.proto.StatusModel {
@@ -73,14 +74,17 @@ test "TestApp renders centered two-pane Helix floating picker with live preview"
     rows.push(typo.proto.PickerRow { label: "Find project file", detail: "project.find-file", badge: "C-x p f" })
     rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3" })
 
+    let prev_spans: Vec<typo.proto.StyledSpan> = []
+    prev_spans.push(span("Fuzzy-find any file in workspace", .SearchMatch))
     let prev_lines: Vec<typo.proto.PreviewLine> = []
-    prev_lines.push(typo.proto.PreviewLine { line_number: 1, text: "Fuzzy-find any file in workspace", highlight: true })
+    prev_lines.push(typo.proto.PreviewLine { line_number: 1, spans: move prev_spans, highlight: true })
 
     let frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 3 }
         cols: 80
         rows: 18
         show_line_numbers: true
+        theme_name: "tokyo-night"
         tabs: []
         layout: make_leaf_layout("*scratch*", false, [])
         status: typo.proto.StatusModel {
@@ -155,6 +159,7 @@ test "TestApp renders split panes and Helix prefix hint popup" {
         cols: 80
         rows: 14
         show_line_numbers: true
+        theme_name: "tokyo-night"
         tabs: []
         layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
         status: typo.proto.StatusModel {
@@ -197,6 +202,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
         cols: 40
         rows: 3
         show_line_numbers: true
+        theme_name: "tokyo-night"
         tabs: []
         layout: make_leaf_layout("*scratch*", false, move lines)
         status: typo.proto.StatusModel {
@@ -220,6 +226,16 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
 
     assert app.contains("safe")
     assert !app.row(0).contains("\x1b")
+}
+
+test "all built-in color themes resolve distinct palettes" {
+    let names = builtin_theme_names()
+    assert names.len() == 6
+    let tn = theme_palette("tokyo-night")
+    let ol = theme_palette("one-light")
+    assert tn.bg != ol.bg
+    assert syntax_tone_color(tn, .Keyword) == tn.keyword
+    assert syntax_tone_color(tn, .StringLit) == tn.string_lit
 }
 
 test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
@@ -344,6 +360,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         cols: 80
         rows: 12
         show_line_numbers: true
+        theme_name: "tokyo-night"
         tabs: move tabs
         layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
         status: typo.proto.StatusModel {
@@ -484,6 +501,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         cols: 80
         rows: 18
         show_line_numbers: true
+        theme_name: "tokyo-night"
         tabs: []
         layout: make_leaf_layout("*scratch*", false, [])
         status: typo.proto.StatusModel {

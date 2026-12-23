@@ -48,6 +48,7 @@ pub struct Session {
     priv saved_views: Map<u64, SavedView>
     priv confirm_exit_pending: bool
     priv confirm_kill_pending: bool
+    priv theme_before_picker: Option<str>
 }
 
 pub fn Session.new_with_config(move config: EditorConfig) -> Session {
@@ -81,6 +82,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         saved_views: Map.new<u64, SavedView>()
         confirm_exit_pending: false
         confirm_kill_pending: false
+        theme_before_picker: .None
     }
     sync_pane_dimensions(mut s)
     s
@@ -520,20 +522,29 @@ priv fn style_at_cluster(
     .Normal
 }
 
-priv fn push_styled_piece(mut spans: Vec<typo.proto.StyledSpan>, text: str, kind: typo.proto.SpanKind) {
+priv fn push_styled_piece(
+    mut spans: Vec<typo.proto.StyledSpan>,
+    text: str,
+    kind: typo.proto.SpanKind,
+    tone: typo.proto.SyntaxTone,
+) {
     if text.is_empty() {
         return
     }
     if !spans.is_empty() {
         let last = spans.len() - 1
-        if spans[last].kind == kind {
+        if spans[last].kind == kind && spans[last].tone == tone {
             spans[last].text.push(text)
             return
         }
     }
     let buf = std.bytes.Bytes.with_capacity(text.len())
     buf.push_str(text)
-    spans.push(typo.proto.StyledSpan { text: std.text.from_utf8_lossy(buf.view_of()), kind: kind })
+    spans.push(typo.proto.StyledSpan {
+        text: std.text.from_utf8_lossy(buf.view_of())
+        kind: kind
+        tone: tone
+    })
 }
 
 priv fn build_visible_line_for(
@@ -542,6 +553,7 @@ priv fn build_visible_line_for(
     is_active_pane: bool,
     search: Option<SearchState>,
     line_idx: u64,
+    tones: Vec<ToneSpan>,
     tab_width: u64,
     max_cols: u64,
 ) -> typo.proto.VisibleLine {
@@ -566,41 +578,39 @@ priv fn build_visible_line_for(
         let is_tab = g.len() == 1 && g.byte(0) == 9u8
         let w = if is_tab { tw - (col % tw) } else { std.text.grapheme_width(g) }
         let kind = style_at_cluster(pane, is_active_pane, search, line_start + pos, line_start + next)
+        let tone = tone_at_byte(tones, pos)
 
         if col + w > win_start {
             if is_tab {
-                // Expand literal tab into spaces clipped to visible window
                 let vis_lo = if win_start > col { win_start - col } else { 0 }
                 let vis_hi = if col + w > win_end { win_end - col } else { w }
                 if vis_hi > vis_lo {
                     let count = vis_hi - vis_lo
                     if (kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor) && vis_lo == 0 {
-                        push_styled_piece(mut spans, " ", kind)
+                        push_styled_piece(mut spans, " ", kind, .Plain)
                         if count > 1 {
-                            push_styled_piece(mut spans, std.text.repeat(" ", count - 1), .Normal)
+                            push_styled_piece(mut spans, std.text.repeat(" ", count - 1), .Normal, .Plain)
                         }
                     } else {
-                        push_styled_piece(mut spans, std.text.repeat(" ", count), kind)
+                        push_styled_piece(mut spans, std.text.repeat(" ", count), kind, .Plain)
                     }
                 }
             } else if col >= win_start {
-                push_styled_piece(mut spans, g, kind)
+                push_styled_piece(mut spans, g, kind, tone)
             } else {
-                // Wide glyph straddling left scroll edge -> emit placeholder space for remaining cell
                 let rem = col + w - win_start
-                push_styled_piece(mut spans, std.text.repeat(" ", rem), kind)
+                push_styled_piece(mut spans, std.text.repeat(" ", rem), kind, tone)
             }
         }
         col = col + w
         pos = next
     }
 
-    // Emit EOL cursor block when cursor sits at line_end within the horizontal window
     let eol_kind = style_at_cluster(pane, is_active_pane, search, line_end, line_end)
     if (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
         && col >= win_start && col < win_end
     {
-        push_styled_piece(mut spans, " ", eol_kind)
+        push_styled_piece(mut spans, " ", eol_kind, .Plain)
     }
 
     typo.proto.VisibleLine { line_number: line_idx + 1, spans: move spans }
@@ -618,15 +628,30 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let max_cols = pane_text_cols(s, pidx, bidx)
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
 
+    let lang_info = detect_language(buf.name)
+    let hl = LineHighlighter.new(lang_info)
+    let tones: Vec<ToneSpan> = []
+    let warmup_from = if pane.scroll_line > 800 { pane.scroll_line - 800 } else { 0 }
+    let w_line = warmup_from
+    while w_line < pane.scroll_line && w_line < lc {
+        let ltxt = buf.rope.line_str(w_line) ?? ""
+        hl.step_line(ltxt, false, mut tones)
+        w_line = w_line + 1
+    }
+
     let lines: Vec<typo.proto.VisibleLine> = []
     let row: u64 = 0
     while row < pane_rows && pane.scroll_line + row < lc {
+        let line_idx = pane.scroll_line + row
+        let ltxt = buf.rope.line_str(line_idx) ?? ""
+        hl.step_line(ltxt, true, mut tones)
         lines.push(build_visible_line_for(
             buf,
             pane,
             is_active,
             s.search,
-            pane.scroll_line + row,
+            line_idx,
+            tones,
             s.config.tab_width,
             max_cols,
         ))
@@ -746,13 +771,18 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
-    let mode_label = if active_buf.read_only { "read-only" } else { "fundamental" }
+    let mode_label = if active_buf.read_only {
+        "read-only"
+    } else {
+        detect_language(active_buf.name).mode_name
+    }
 
     typo.proto.ViewFrame {
         rev: s.rev
         cols: s.cols
         rows: s.rows
         show_line_numbers: s.config.line_numbers
+        theme_name: s.config.theme.clone()
         tabs: move tabs
         layout: move layout_view
         status: typo.proto.StatusModel {
@@ -787,6 +817,7 @@ priv fn open_command_palette(mut s: Session) {
             target_buffer: .None
             target_line: 0
             target_command: .Some(c.name.clone())
+            target_theme: .None
             kill_index: .None
             preview_text: .Some(move preview)
         })
@@ -818,6 +849,7 @@ priv fn open_buffer_picker(mut s: Session) {
             target_buffer: .Some(b.id)
             target_line: 0
             target_command: .None
+            target_theme: .None
             kill_index: .None
             preview_text: .None
         })
@@ -853,6 +885,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
             target_buffer: .None
             target_line: 0
             target_command: .None
+            target_theme: .None
             kill_index: .None
             preview_text: .None
         })
@@ -901,6 +934,7 @@ priv fn open_occur_picker(mut s: Session) {
             target_buffer: .Some(bid)
             target_line: line_no
             target_command: .None
+            target_theme: .None
             kill_index: .None
             preview_text: .None
         })
@@ -937,6 +971,7 @@ priv fn open_kill_ring_picker(mut s: Session) {
             target_buffer: .None
             target_line: 0
             target_command: .None
+            target_theme: .None
             kill_index: .Some(idx)
             preview_text: .Some(move joined)
         })
@@ -955,6 +990,84 @@ priv fn open_kill_ring_picker(mut s: Session) {
     s.picker = .Some(move p)
 }
 
+priv fn open_theme_picker(mut s: Session) {
+    let themes = ["tokyo-night", "catppuccin-mocha", "gruvbox-dark", "rose-pine", "nord", "one-light"]
+    let descriptions = [
+        "Deep indigo dark palette with electric blue & violet accents"
+        "Warm pastel dark palette with mauve, peach & emerald accents"
+        "Retro warm dark palette with earthy reds, greens & gold"
+        "Muted pine, iris, gold & foam dark palette"
+        "Arctic frost blue & snowstorm dark palette"
+        "Crisp high-contrast light palette for bright environments"
+    ]
+    let sample_code = r#"namespace demo
+
+// Live theme preview
+pub struct Point { x: i64, y: i64 }
+
+pub fn greet(name: str) -> str {
+    let count: u64 = 42
+    "hello ${name} #${count}"
+}
+"#
+
+    s.theme_before_picker = .Some(s.config.theme.clone())
+    let cands: Vec<PickerCandidate> = []
+    let active_idx: u64 = 0
+    let i: u64 = 0
+    while i < themes.len() {
+        let th = themes[i]
+        let is_cur = th == s.config.theme
+        if is_cur {
+            active_idx = i
+        }
+        cands.push(PickerCandidate {
+            label: th.clone()
+            detail: descriptions[i].clone()
+            badge: if is_cur { "[active]" } else { "" }
+            search_text: "${th} ${descriptions[i]}"
+            target_path: .None
+            target_buffer: .None
+            target_line: 0
+            target_command: .None
+            target_theme: .Some(th.clone())
+            kill_index: .None
+            preview_text: .Some(sample_code.clone())
+        })
+        i = i + 1
+    }
+    let p = PickerState {
+        kind: .Themes
+        title: "Color Theme (C-x t) — preview.blood"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    p.selected = active_idx
+    s.picker = .Some(move p)
+}
+
+priv fn apply_live_theme_preview(mut s: Session) {
+    if s.picker is .Some(p) {
+        if p.kind == .Themes {
+            if p.selected_candidate_index() is .Some(cidx) {
+                if p.candidates[cidx].target_theme is .Some(th) {
+                    s.config.theme = th.clone()
+                }
+            }
+        }
+    }
+}
+
+priv fn restore_theme_if_cancelled(mut s: Session) {
+    if std.mem.take(mut s.theme_before_picker) is .Some(prev_theme) {
+        s.config.theme = move prev_theme
+    }
+}
+
 priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
     let p = match std.mem.take(mut s.picker) {
         .Some(v) => v
@@ -962,6 +1075,12 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
     }
     if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
+        if cand.target_theme is .Some(th) {
+            s.config.theme = th.clone()
+            s.theme_before_picker = .None
+            log_message(mut s, "Theme: ${th}")
+            return
+        }
         if cand.target_command is .Some(cmd_name) {
             run_command(mut s, cmd_name)
             return
@@ -1037,6 +1156,7 @@ priv fn first_line_only(text: str) -> str {
 priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         s.picker = .None
+        restore_theme_if_cancelled(mut s)
         s.message = "Quit"
         return
     }
@@ -1067,6 +1187,7 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
             }
         }
         s.picker = .Some(move p)
+        apply_live_theme_preview(mut s)
     }
 }
 
@@ -1368,6 +1489,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     // Pickers & prompts
     if name == "editor.command-palette" {
         open_command_palette(mut s)
+        return
+    } else if name == "editor.theme" {
+        open_theme_picker(mut s)
         return
     } else if name == "buffer.switch" {
         open_buffer_picker(mut s)
@@ -1853,6 +1977,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
                 p.move_selection(step, vis)
                 s.picker = .Some(move p)
+                apply_live_theme_preview(mut s)
             } else {
                 let pidx = match pane {
                     .Some(pid) => s.layout.find_pane_index(pid) ?? s.layout.active_index()
@@ -1887,6 +2012,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             }
             if should_confirm {
                 confirm_picker(mut s)
+            } else {
+                apply_live_theme_preview(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
@@ -1916,6 +2043,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.picker = .None
             s.prompt = .None
             s.pending_keys.clear()
+            restore_theme_if_cancelled(mut s)
             s.confirm_exit_pending = false
             s.confirm_kill_pending = false
             s.message = ""

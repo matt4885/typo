@@ -422,6 +422,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.char_key(49), KeyBinding.Command { name: "window.only", title: "Only this pane" })
     cx.insert(KeyEvent.char_key(111), KeyBinding.Command { name: "window.other", title: "Other pane" })
     cx.insert(KeyEvent.char_key(112), KeyBinding.Prefix { title: "Project", children: move cxp })
+    cx.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
     cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
     cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })

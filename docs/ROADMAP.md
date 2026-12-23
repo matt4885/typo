@@ -71,7 +71,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Rope B-tree uniform balancing, undo typing coalescing, multi-cursor safety (adjacent cursors, same-line kills, `M-s n` wraparound), backward kill prepend
   - [x] Dirty-buffer safety (`C-x C-c` / `C-x k` confirmation, `SaveAs` for `*scratch*`), paste routing into pickers/prompts/search, per-pane horizontal & vertical scrolling, dynamic line-number gutter, per-buffer cursor memory, vertical split dividers
 - [ ] **Remaining Polish (can fold into M3)**:
-  - [ ] Configurable color themes in `config.toml` (pairs with Milestone 3 syntax highlighting)
+  - [x] Configurable color themes in `config.toml` + live Theme Picker (`C-x t` / `M-x theme`)
   - [ ] Async background streaming for huge-repo file/grep pickers (`std.tasks`)
 
 ---
@@ -83,10 +83,10 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 - [ ] **Daemon & Client Transport**:
   - [ ] `typo --daemon` listening on a Unix domain socket with framed `cbor`/`msgpack` `typo.proto` messages
   - [ ] `typo attach [FILES...]` connecting TUI clients to a running daemon with independent viewports/pane layouts and shared buffers/kill ring
-- [ ] **Syntax Highlighting & Themes**:
-  - [ ] Incremental `tree_sitter` parsing in background tasks (with `syntax` fallback), emitting semantic highlight spans in `ViewFrame`
-  - [ ] Theme palette system (configurable via `config.toml`, shared across TUI and future GUI)
-  - [ ] Tree-sitter-powered structural motions / text objects (expand selection to AST node, jump to function/struct)
+- [x] **Syntax Highlighting & Themes**:
+  - [x] Multi-language stateful syntax highlighting via Blood's `syntax` package (Blood, Rust, TypeScript/JS, Python, Shell, JSON, C/C++, SQL, Diff) + Markdown (including fenced code block delegation!) & TOML, emitting semantic `SyntaxTone` spans in `ViewFrame` and picker previews
+  - [x] Built-in theme palette system (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `rose-pine`, `nord`, `one-light`) configurable via `config.toml` and live-switchable via `C-x t` / `M-x`
+  - [ ] Optional `tree_sitter` AST structural motions / text objects (expand selection to AST node, jump to function/struct)
 - [ ] **Git & File Watching**:
   - [ ] `git` + `diff` integration for live gutter signs (`+`, `~`, `-`), statusline branch, and `C-x v` menu (changed files picker with diff preview, next/prev hunk)
   - [ ] `watch` integration for detecting external file changes cleanly

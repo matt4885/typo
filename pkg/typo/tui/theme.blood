@@ -1,0 +1,282 @@
+namespace typo.tui
+
+pub struct ThemePalette {
+    pub bg: tui.Color
+    pub surface: tui.Color
+    pub fg: tui.Color
+    pub gutter_fg: tui.Color
+    pub border: tui.Color
+    pub status_bg: tui.Color
+    pub status_fg: tui.Color
+    pub tab_active_bg: tui.Color
+    pub tab_active_fg: tui.Color
+    pub selection_bg: tui.Color
+    pub search_bg: tui.Color
+    pub search_fg: tui.Color
+    pub cursor_bg: tui.Color
+    pub cursor_fg: tui.Color
+    pub secondary_cursor_bg: tui.Color
+    // Syntax token foreground colors
+    pub keyword: tui.Color
+    pub string_lit: tui.Color
+    pub comment: tui.Color
+    pub number: tui.Color
+    pub type_name: tui.Color
+    pub function: tui.Color
+    pub property: tui.Color
+    pub parameter: tui.Color
+    pub constant: tui.Color
+    pub operator: tui.Color
+    pub punctuation: tui.Color
+    pub addition: tui.Color
+    pub deletion: tui.Color
+    pub info: tui.Color
+    pub heading: tui.Color
+    pub emphasis: tui.Color
+}
+
+pub fn builtin_theme_names() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("tokyo-night")
+    out.push("catppuccin-mocha")
+    out.push("gruvbox-dark")
+    out.push("rose-pine")
+    out.push("nord")
+    out.push("one-light")
+    out
+}
+
+pub fn theme_palette(name: str) -> ThemePalette {
+    if name == "catppuccin-mocha" {
+        return ThemePalette {
+            bg: tui.Color.hex(0x1e1e2eu32)
+            surface: tui.Color.hex(0x181825u32)
+            fg: tui.Color.hex(0xcdd6f4u32)
+            gutter_fg: tui.Color.hex(0x6c7086u32)
+            border: tui.Color.hex(0x585b70u32)
+            status_bg: tui.Color.hex(0x313244u32)
+            status_fg: tui.Color.hex(0xcdd6f4u32)
+            tab_active_bg: tui.Color.hex(0x89b4fau32)
+            tab_active_fg: tui.Color.hex(0x1e1e2eu32)
+            selection_bg: tui.Color.hex(0x45475au32)
+            search_bg: tui.Color.hex(0xf9e2afu32)
+            search_fg: tui.Color.hex(0x1e1e2eu32)
+            cursor_bg: tui.Color.hex(0xf5e0dcu32)
+            cursor_fg: tui.Color.hex(0x1e1e2eu32)
+            secondary_cursor_bg: tui.Color.hex(0xcba6f7u32)
+            keyword: tui.Color.hex(0xcba6f7u32)
+            string_lit: tui.Color.hex(0xa6e3a1u32)
+            comment: tui.Color.hex(0x6c7086u32)
+            number: tui.Color.hex(0xfab387u32)
+            type_name: tui.Color.hex(0xf9e2afu32)
+            function: tui.Color.hex(0x89b4fau32)
+            property: tui.Color.hex(0x94e2d5u32)
+            parameter: tui.Color.hex(0xeba0acu32)
+            constant: tui.Color.hex(0xfab387u32)
+            operator: tui.Color.hex(0x89dcebu32)
+            punctuation: tui.Color.hex(0x9399b2u32)
+            addition: tui.Color.hex(0xa6e3a1u32)
+            deletion: tui.Color.hex(0xf38ba8u32)
+            info: tui.Color.hex(0x74c7ecu32)
+            heading: tui.Color.hex(0x89b4fau32)
+            emphasis: tui.Color.hex(0xf5c2e7u32)
+        }
+    }
+    if name == "gruvbox-dark" {
+        return ThemePalette {
+            bg: tui.Color.hex(0x282828u32)
+            surface: tui.Color.hex(0x1d2021u32)
+            fg: tui.Color.hex(0xebdbb2u32)
+            gutter_fg: tui.Color.hex(0x7c6f64u32)
+            border: tui.Color.hex(0x665c54u32)
+            status_bg: tui.Color.hex(0x3c3836u32)
+            status_fg: tui.Color.hex(0xebdbb2u32)
+            tab_active_bg: tui.Color.hex(0xd79921u32)
+            tab_active_fg: tui.Color.hex(0x282828u32)
+            selection_bg: tui.Color.hex(0x504945u32)
+            search_bg: tui.Color.hex(0xfabd2fu32)
+            search_fg: tui.Color.hex(0x282828u32)
+            cursor_bg: tui.Color.hex(0xebdbb2u32)
+            cursor_fg: tui.Color.hex(0x282828u32)
+            secondary_cursor_bg: tui.Color.hex(0xfe8019u32)
+            keyword: tui.Color.hex(0xfb4934u32)
+            string_lit: tui.Color.hex(0xb8bb26u32)
+            comment: tui.Color.hex(0x928374u32)
+            number: tui.Color.hex(0xd3869bu32)
+            type_name: tui.Color.hex(0xfabd2fu32)
+            function: tui.Color.hex(0x8ec07cu32)
+            property: tui.Color.hex(0x83a598u32)
+            parameter: tui.Color.hex(0xd5c4a1u32)
+            constant: tui.Color.hex(0xd3869bu32)
+            operator: tui.Color.hex(0xfe8019u32)
+            punctuation: tui.Color.hex(0xa89984u32)
+            addition: tui.Color.hex(0xb8bb26u32)
+            deletion: tui.Color.hex(0xfb4934u32)
+            info: tui.Color.hex(0x83a598u32)
+            heading: tui.Color.hex(0xfabd2fu32)
+            emphasis: tui.Color.hex(0xfe8019u32)
+        }
+    }
+    if name == "rose-pine" {
+        return ThemePalette {
+            bg: tui.Color.hex(0x191724u32)
+            surface: tui.Color.hex(0x1f1d2eu32)
+            fg: tui.Color.hex(0xe0def4u32)
+            gutter_fg: tui.Color.hex(0x6e6a86u32)
+            border: tui.Color.hex(0x403d52u32)
+            status_bg: tui.Color.hex(0x26233au32)
+            status_fg: tui.Color.hex(0xe0def4u32)
+            tab_active_bg: tui.Color.hex(0xc4a7e7u32)
+            tab_active_fg: tui.Color.hex(0x191724u32)
+            selection_bg: tui.Color.hex(0x403d52u32)
+            search_bg: tui.Color.hex(0xf6c177u32)
+            search_fg: tui.Color.hex(0x191724u32)
+            cursor_bg: tui.Color.hex(0xe0def4u32)
+            cursor_fg: tui.Color.hex(0x191724u32)
+            secondary_cursor_bg: tui.Color.hex(0xebbcbau32)
+            keyword: tui.Color.hex(0x31748fu32)
+            string_lit: tui.Color.hex(0xf6c177u32)
+            comment: tui.Color.hex(0x6e6a86u32)
+            number: tui.Color.hex(0xebbcbau32)
+            type_name: tui.Color.hex(0x9ccfd8u32)
+            function: tui.Color.hex(0xebbcbau32)
+            property: tui.Color.hex(0x9ccfd8u32)
+            parameter: tui.Color.hex(0xc4a7e7u32)
+            constant: tui.Color.hex(0xeb6f92u32)
+            operator: tui.Color.hex(0x908caau32)
+            punctuation: tui.Color.hex(0x908caau32)
+            addition: tui.Color.hex(0x9ccfd8u32)
+            deletion: tui.Color.hex(0xeb6f92u32)
+            info: tui.Color.hex(0xc4a7e7u32)
+            heading: tui.Color.hex(0xc4a7e7u32)
+            emphasis: tui.Color.hex(0xf6c177u32)
+        }
+    }
+    if name == "nord" {
+        return ThemePalette {
+            bg: tui.Color.hex(0x2e3440u32)
+            surface: tui.Color.hex(0x3b4252u32)
+            fg: tui.Color.hex(0xd8dee9u32)
+            gutter_fg: tui.Color.hex(0x616e88u32)
+            border: tui.Color.hex(0x4c566au32)
+            status_bg: tui.Color.hex(0x3b4252u32)
+            status_fg: tui.Color.hex(0xeceff4u32)
+            tab_active_bg: tui.Color.hex(0x88c0d0u32)
+            tab_active_fg: tui.Color.hex(0x2e3440u32)
+            selection_bg: tui.Color.hex(0x434c5eu32)
+            search_bg: tui.Color.hex(0xebcb8bu32)
+            search_fg: tui.Color.hex(0x2e3440u32)
+            cursor_bg: tui.Color.hex(0xeceff4u32)
+            cursor_fg: tui.Color.hex(0x2e3440u32)
+            secondary_cursor_bg: tui.Color.hex(0x81a1c1u32)
+            keyword: tui.Color.hex(0x81a1c1u32)
+            string_lit: tui.Color.hex(0xa3be8cu32)
+            comment: tui.Color.hex(0x616e88u32)
+            number: tui.Color.hex(0xb48eadu32)
+            type_name: tui.Color.hex(0x8fbcbbu32)
+            function: tui.Color.hex(0x88c0d0u32)
+            property: tui.Color.hex(0x88c0d0u32)
+            parameter: tui.Color.hex(0xd8dee9u32)
+            constant: tui.Color.hex(0xb48eadu32)
+            operator: tui.Color.hex(0x81a1c1u32)
+            punctuation: tui.Color.hex(0x81a1c1u32)
+            addition: tui.Color.hex(0xa3be8cu32)
+            deletion: tui.Color.hex(0xbf616au32)
+            info: tui.Color.hex(0x88c0d0u32)
+            heading: tui.Color.hex(0x88c0d0u32)
+            emphasis: tui.Color.hex(0xebcb8bu32)
+        }
+    }
+    if name == "one-light" {
+        return ThemePalette {
+            bg: tui.Color.hex(0xfafafau32)
+            surface: tui.Color.hex(0xf0f0f1u32)
+            fg: tui.Color.hex(0x383a42u32)
+            gutter_fg: tui.Color.hex(0x9d9d9fu32)
+            border: tui.Color.hex(0xd0d0d4u32)
+            status_bg: tui.Color.hex(0xe5e5e6u32)
+            status_fg: tui.Color.hex(0x383a42u32)
+            tab_active_bg: tui.Color.hex(0x4078f2u32)
+            tab_active_fg: tui.Color.hex(0xfafafau32)
+            selection_bg: tui.Color.hex(0xd7dae0u32)
+            search_bg: tui.Color.hex(0xc18401u32)
+            search_fg: tui.Color.hex(0xfafafau32)
+            cursor_bg: tui.Color.hex(0x383a42u32)
+            cursor_fg: tui.Color.hex(0xfafafau32)
+            secondary_cursor_bg: tui.Color.hex(0xa626a4u32)
+            keyword: tui.Color.hex(0xa626a4u32)
+            string_lit: tui.Color.hex(0x50a14fu32)
+            comment: tui.Color.hex(0xa0a1a7u32)
+            number: tui.Color.hex(0x986801u32)
+            type_name: tui.Color.hex(0xc18401u32)
+            function: tui.Color.hex(0x4078f2u32)
+            property: tui.Color.hex(0xe45649u32)
+            parameter: tui.Color.hex(0x986801u32)
+            constant: tui.Color.hex(0x986801u32)
+            operator: tui.Color.hex(0x0184bcu32)
+            punctuation: tui.Color.hex(0x696c77u32)
+            addition: tui.Color.hex(0x50a14fu32)
+            deletion: tui.Color.hex(0xe45649u32)
+            info: tui.Color.hex(0x0184bcu32)
+            heading: tui.Color.hex(0x4078f2u32)
+            emphasis: tui.Color.hex(0xa626a4u32)
+        }
+    }
+
+    // Default: tokyo-night (Helix-inspired deep indigo + vibrant accents)
+    ThemePalette {
+        bg: tui.Color.hex(0x1a1b26u32)
+        surface: tui.Color.hex(0x16161eu32)
+        fg: tui.Color.hex(0xc0caf5u32)
+        gutter_fg: tui.Color.hex(0x565f89u32)
+        border: tui.Color.hex(0x3b4261u32)
+        status_bg: tui.Color.hex(0x24283bu32)
+        status_fg: tui.Color.hex(0xc0caf5u32)
+        tab_active_bg: tui.Color.hex(0x7aa2f7u32)
+        tab_active_fg: tui.Color.hex(0x1a1b26u32)
+        selection_bg: tui.Color.hex(0x33467cu32)
+        search_bg: tui.Color.hex(0xe0af68u32)
+        search_fg: tui.Color.hex(0x1a1b26u32)
+        cursor_bg: tui.Color.hex(0xc0caf5u32)
+        cursor_fg: tui.Color.hex(0x1a1b26u32)
+        secondary_cursor_bg: tui.Color.hex(0xbb9af7u32)
+        keyword: tui.Color.hex(0xbb9af7u32)
+        string_lit: tui.Color.hex(0x9ece6au32)
+        comment: tui.Color.hex(0x565f89u32)
+        number: tui.Color.hex(0xff9e64u32)
+        type_name: tui.Color.hex(0x2ac3deu32)
+        function: tui.Color.hex(0x7aa2f7u32)
+        property: tui.Color.hex(0x73dacau32)
+        parameter: tui.Color.hex(0xe0af68u32)
+        constant: tui.Color.hex(0xff9e64u32)
+        operator: tui.Color.hex(0x89ddffu32)
+        punctuation: tui.Color.hex(0x89ddffu32)
+        addition: tui.Color.hex(0x9ece6au32)
+        deletion: tui.Color.hex(0xf7768eu32)
+        info: tui.Color.hex(0x7dcfffu32)
+        heading: tui.Color.hex(0x7aa2f7u32)
+        emphasis: tui.Color.hex(0xbb9af7u32)
+    }
+}
+
+pub fn syntax_tone_color(palette: ThemePalette, tone: typo.proto.SyntaxTone) -> tui.Color {
+    match tone {
+        typo.proto.SyntaxTone.Plain => palette.fg
+        typo.proto.SyntaxTone.Keyword => palette.keyword
+        typo.proto.SyntaxTone.StringLit => palette.string_lit
+        typo.proto.SyntaxTone.Comment => palette.comment
+        typo.proto.SyntaxTone.Number => palette.number
+        typo.proto.SyntaxTone.Type => palette.type_name
+        typo.proto.SyntaxTone.Function => palette.function
+        typo.proto.SyntaxTone.Property => palette.property
+        typo.proto.SyntaxTone.Parameter => palette.parameter
+        typo.proto.SyntaxTone.Constant => palette.constant
+        typo.proto.SyntaxTone.Operator => palette.operator
+        typo.proto.SyntaxTone.Punctuation => palette.punctuation
+        typo.proto.SyntaxTone.Addition => palette.addition
+        typo.proto.SyntaxTone.Deletion => palette.deletion
+        typo.proto.SyntaxTone.Info => palette.info
+        typo.proto.SyntaxTone.Heading => palette.heading
+        typo.proto.SyntaxTone.Emphasis => palette.emphasis
+    }
+}

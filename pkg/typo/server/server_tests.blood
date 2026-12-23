@@ -436,3 +436,109 @@ test "polish regressions: paste into picker/search, wide-emoji click, tab expans
         assert std.sys.Fs.read_text("saved_scratch.txt")? == "scratch notes"
     }
 }
+
+test "syntax highlighting: Blood, Markdown fenced Blood blocks, TOML, and live Theme Picker" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood", "namespace demo\n// comment\npub fn hi() -> str { \"ok\" }\n")?
+        std.sys.write_text("doc.md", "# Title\n```blood\npub fn f() -> u64 { 42 }\n```\n")?
+        std.sys.write_text(".typo.toml", "[editor]\ntheme = \"gruvbox-dark\"\ntab_width = 4\n")?
+
+        let cfg = parse_config_toml(std.sys.Fs.read_text(".typo.toml")?)?
+        assert cfg.theme == "gruvbox-dark"
+
+        let session = Session.new_with_config(move cfg)
+        session.open_file("demo.blood")?
+        let snap = session.snapshot()
+        assert snap.theme_name == "gruvbox-dark"
+        assert snap.status.mode_name == "blood"
+        // Line 1 is a Blood comment -> should emit Comment tone!
+        match snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines[1].spans[0].tone == .Comment
+                // Line 2 has keyword `pub` and string `"ok"`
+                let saw_kw = for sp in pv.lines[2].spans {
+                    if sp.tone == .Keyword { break true }
+                } else {
+                    false
+                }
+                let saw_str = for sp in pv.lines[2].spans {
+                    if sp.tone == .StringLit { break true }
+                } else {
+                    false
+                }
+                assert saw_kw
+                assert saw_str
+            }
+            _ => assert false
+        }
+
+        // Markdown heading + fenced Blood code block highlighting
+        session.open_file("doc.md")?
+        let md_snap = session.snapshot()
+        assert md_snap.status.mode_name == "markdown"
+        match md_snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines[0].spans[0].tone == .Heading
+                let saw_fenced_kw = for sp in pv.lines[2].spans {
+                    if sp.tone == .Keyword { break true }
+                } else {
+                    false
+                }
+                assert saw_fenced_kw
+            }
+            _ => assert false
+        }
+
+        // TOML highlighting
+        session.open_file(".typo.toml")?
+        let toml_snap = session.snapshot()
+        assert toml_snap.status.mode_name == "toml"
+        match toml_snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines[0].spans[0].tone == .Heading
+                assert pv.lines[1].spans[0].tone == .Property
+            }
+            _ => assert false
+        }
+
+        // Live Theme Picker (C-x t): arrowing previews theme live, C-g restores original, Enter keeps new!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(116)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        assert session.config.theme == "rose-pine"
+        // Cancel with C-g -> restores gruvbox-dark!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+        assert session.config.theme == "gruvbox-dark"
+        // Re-open C-x t, move down to rose-pine, press Enter -> commits!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(116)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.config.theme == "rose-pine"
+
+        // Hello handshake immediately syncs large viewport dimensions on frame 1
+        let big_buf = std.bytes.Bytes.new()
+        let i: u64 = 1
+        while i <= 60 {
+            big_buf.push_str("line ")
+            big_buf.push_u64(i)
+            big_buf.push_str(" — wide content padding 0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n")
+            i = i + 1
+        }
+        std.sys.write_text("big.txt", std.text.from_utf8_lossy(big_buf.view_of()))?
+        let s2 = Session.new()
+        s2.open_file("big.txt")?
+        match s2.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 160, rows: 50 }) {
+            .Some(typo.proto.ServerMsg.Frame(f)) => {
+                match f.layout {
+                    typo.proto.LayoutView.Leaf(pv) => {
+                        assert pv.lines.len() >= 47
+                        assert line_plain_text(pv.lines[0]).contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                    }
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+    }
+}

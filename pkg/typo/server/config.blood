@@ -6,6 +6,7 @@ pub struct KeyOverride {
 }
 
 pub struct EditorConfig {
+    pub theme: str = "tokyo-night"
     pub tab_width: u64 = 4
     pub use_tabs: bool = false
     pub scrolloff: u64 = 3
@@ -15,6 +16,7 @@ pub struct EditorConfig {
 
 pub fn EditorConfig.default_config() -> EditorConfig {
     EditorConfig {
+        theme: "tokyo-night"
         tab_width: 4
         use_tabs: false
         scrolloff: 3
@@ -37,6 +39,11 @@ pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
     let cfg = EditorConfig.default_config()
 
     if doc.get_table("editor") is .Some(ed) {
+        if ed.get_str("theme") is .Some(th) {
+            if !th.is_empty() {
+                cfg.theme = th.clone()
+            }
+        }
         if ed.get_int("tab_width") is .Some(w) {
             if w > 0 && w <= 16 {
                 cfg.tab_width = w.to_u64()

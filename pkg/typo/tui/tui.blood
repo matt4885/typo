@@ -291,14 +291,42 @@ priv fn safe_span_text(s: str) -> str {
     }
 }
 
-priv fn span_style(kind: typo.proto.SpanKind) -> tui.Style {
+priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palette: ThemePalette) -> tui.Style {
+    let fg = syntax_tone_color(palette, tone)
+    let is_bold = tone == .Keyword || tone == .Heading || tone == .Emphasis
+    let is_italic = tone == .Comment
     match kind {
-        typo.proto.SpanKind.Normal => tui.Style {}
-        typo.proto.SpanKind.Selection => tui.Style { reverse: true, dim: true }
-        typo.proto.SpanKind.SearchMatch => tui.Style { bold: true, underline: true }
-        typo.proto.SpanKind.PrimaryCursor => tui.Style { reverse: true }
-        typo.proto.SpanKind.SecondaryCursor => tui.Style { reverse: true, underline: true }
-        typo.proto.SpanKind.InactiveCursor => tui.Style { dim: true, underline: true }
+        typo.proto.SpanKind.Normal => tui.Style {
+            foreground: fg
+            bold: is_bold
+            italic: is_italic
+        }
+        typo.proto.SpanKind.Selection => tui.Style {
+            foreground: fg
+            background: palette.selection_bg
+            bold: is_bold
+            italic: is_italic
+        }
+        typo.proto.SpanKind.SearchMatch => tui.Style {
+            foreground: palette.search_fg
+            background: palette.search_bg
+            bold: true
+        }
+        typo.proto.SpanKind.PrimaryCursor => tui.Style {
+            foreground: palette.cursor_fg
+            background: palette.cursor_bg
+            bold: true
+        }
+        typo.proto.SpanKind.SecondaryCursor => tui.Style {
+            foreground: palette.cursor_fg
+            background: palette.secondary_cursor_bg
+            underline: true
+        }
+        typo.proto.SpanKind.InactiveCursor => tui.Style {
+            foreground: fg
+            background: palette.selection_bg
+            underline: true
+        }
     }
 }
 
@@ -306,38 +334,51 @@ priv fn draw_pane(
     pane: typo.proto.PaneView,
     show_header: bool,
     show_line_numbers: bool,
+    palette: ThemePalette,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
     let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
     let gutter_cells = if gw_digits > 0 { gw_digits + 1 } else { 0 }
-    v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+    v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
         if show_header {
             let dirty_mark = if pane.dirty { " *" } else { "" }
             let marker = if pane.active { ">" } else { " " }
             let hdr = "${marker} ${pane.buffer_name}${dirty_mark}  ${pane.cursor.line}:${pane.cursor.col}"
-            v.row_keyed("pane-hdr-${pane.id.raw}", tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+            v.row_keyed(
+                "pane-hdr-${pane.id.raw}",
+                tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface },
+            ) { mut v =>
                 v.on_click(UiMsg.FocusPane { pane_id: pane.id })
                 v.text_untrusted(
                     hdr,
-                    tui.TextOptions { width: .Fill, bold: pane.active, dim: !pane.active, underline: pane.active },
+                    tui.TextOptions {
+                        width: .Fill
+                        foreground: if pane.active { palette.function } else { palette.gutter_fg }
+                        bold: pane.active
+                        underline: pane.active
+                    },
                 )
             }
         }
-        v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+        v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
             hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id(), gutter_cells: gutter_cells })
             for line in pane.lines {
                 v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
                     if gw_digits > 0 {
                         v.text(
                             "${line.line_number}",
-                            tui.TextOptions { width: .Fixed { cells: gw_digits.to_u16() }, align: .End, dim: true },
+                            tui.TextOptions {
+                                width: .Fixed { cells: gw_digits.to_u16() }
+                                align: .End
+                                foreground: palette.gutter_fg
+                            },
                         )
                     }
-                    v.rich(tui.TextOptions { width: .Fill }) { mut v =>
+                    v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
                         for sp in line.spans {
                             let clean = safe_span_text(sp.text)
-                            v.span(clean, span_style(sp.kind))
+                            v.span(clean, span_style(sp.kind, sp.tone, palette))
                         }
                     }
                 }
@@ -350,12 +391,13 @@ priv fn draw_layout(
     layout: typo.proto.LayoutView,
     is_split: bool,
     show_line_numbers: bool,
+    palette: ThemePalette,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
     match layout {
         typo.proto.LayoutView.Leaf(pane) => {
-            draw_pane(pane, is_split, show_line_numbers, mut v, mut hit_map)
+            draw_pane(pane, is_split, show_line_numbers, palette, mut v, mut hit_map)
         }
         typo.proto.LayoutView.Split { axis, children } => {
             match axis {
@@ -364,9 +406,9 @@ priv fn draw_layout(
                         let idx: u64 = 0
                         for child in children {
                             if idx > 0 {
-                                v.divider(tui.DividerOptions {})
+                                v.divider(tui.DividerOptions { foreground: palette.border })
                             }
-                            draw_layout(child, true, show_line_numbers, mut v, mut hit_map)
+                            draw_layout(child, true, show_line_numbers, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -376,9 +418,9 @@ priv fn draw_layout(
                         let idx: u64 = 0
                         for child in children {
                             if idx > 0 {
-                                v.divider(tui.DividerOptions { axis: .Vertical })
+                                v.divider(tui.DividerOptions { axis: .Vertical, foreground: palette.border })
                             }
-                            draw_layout(child, true, show_line_numbers, mut v, mut hit_map)
+                            draw_layout(child, true, show_line_numbers, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -388,7 +430,13 @@ priv fn draw_layout(
     }
 }
 
-priv fn draw_prefix_hint(hint: typo.proto.PrefixHintOverlay, frame_cols: u32, frame_rows: u32, mut v: tui.View<UiMsg>) {
+priv fn draw_prefix_hint(
+    hint: typo.proto.PrefixHintOverlay,
+    frame_cols: u32,
+    frame_rows: u32,
+    palette: ThemePalette,
+    mut v: tui.View<UiMsg>,
+) {
     let fc = frame_cols.to_u16()
     let fr = frame_rows.to_u16()
     let max_w = if fc > 4u16 { fc - 2u16 } else { fc }
@@ -408,27 +456,42 @@ priv fn draw_prefix_hint(hint: typo.proto.PrefixHintOverlay, frame_cols: u32, fr
             anchor: .Absolute
             offset_x: x
             offset_y: y
+            background: palette.surface
+            border_color: palette.border
             border: .Rounded
             padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
             backdrop: false
             trap_focus: false
         },
     ) { mut v =>
-        v.text("${hint.title} [${hint.trail}]", tui.TextOptions { width: .Fill, bold: true })
-        v.divider(tui.DividerOptions {})
+        v.text("${hint.title} [${hint.trail}]", tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
+        v.divider(tui.DividerOptions { foreground: palette.border })
         let idx: u64 = 0
         for entry in hint.entries {
             v.row_keyed("prefix-row-${idx}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
                 v.on_click(UiMsg.PrefixEntryClick { index: idx })
-                v.text(entry.chord, tui.TextOptions { width: .Fixed { cells: 7 }, bold: true })
-                v.text(entry.title, tui.TextOptions { width: .Fill, dim: !entry.is_prefix })
+                v.text(entry.chord, tui.TextOptions { width: .Fixed { cells: 7 }, foreground: palette.keyword, bold: true })
+                v.text(
+                    entry.title,
+                    tui.TextOptions {
+                        width: .Fill
+                        foreground: if entry.is_prefix { palette.function } else { palette.fg }
+                        bold: entry.is_prefix
+                    },
+                )
             }
             idx = idx + 1
         }
     }
 }
 
-priv fn draw_picker(picker: typo.proto.PickerOverlay, frame_cols: u32, frame_rows: u32, mut v: tui.View<UiMsg>) {
+priv fn draw_picker(
+    picker: typo.proto.PickerOverlay,
+    frame_cols: u32,
+    frame_rows: u32,
+    palette: ThemePalette,
+    mut v: tui.View<UiMsg>,
+) {
     let fc = frame_cols.to_u16()
     let fr = frame_rows.to_u16()
     let modal_w: u16 = if fc > 10u16 {
@@ -451,6 +514,8 @@ priv fn draw_picker(picker: typo.proto.PickerOverlay, frame_cols: u32, frame_row
             width: .Fixed { cells: modal_w }
             height: .Fixed { cells: modal_h }
             anchor: .Center
+            background: palette.surface
+            border_color: palette.border
             border: .Rounded
             padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
             backdrop: true
@@ -460,22 +525,22 @@ priv fn draw_picker(picker: typo.proto.PickerOverlay, frame_cols: u32, frame_row
     ) { mut v =>
         v.on_backdrop_click(UiMsg.DismissOverlay)
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
-            v.text(picker.title, tui.TextOptions { width: .Fill, bold: true })
+            v.text(picker.title, tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
             v.text(
                 "${picker.matched_count}/${picker.total_count}",
-                tui.TextOptions { align: .End, dim: true },
+                tui.TextOptions { align: .End, foreground: palette.gutter_fg },
             )
         }
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
-            v.text("> ", tui.TextOptions { bold: true })
-            v.text_untrusted("${picker.query}_", tui.TextOptions { width: .Fill })
+            v.text("> ", tui.TextOptions { foreground: palette.keyword, bold: true })
+            v.text_untrusted("${picker.query}_", tui.TextOptions { width: .Fill, foreground: palette.fg })
         }
-        v.divider(tui.DividerOptions {})
+        v.divider(tui.DividerOptions { foreground: palette.border })
 
         v.row(tui.Box { width: .Fill, height: .Fill, gap: 2u8 }) { mut v =>
             v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
                 if picker.rows.is_empty() {
-                    v.text("  (no matches)", tui.TextOptions { dim: true })
+                    v.text("  (no matches)", tui.TextOptions { foreground: palette.gutter_fg })
                 } else {
                     let row_idx: u64 = 0
                     for row in picker.rows {
@@ -486,16 +551,32 @@ priv fn draw_picker(picker: typo.proto.PickerOverlay, frame_cols: u32, frame_row
                         } else {
                             "${prefix}${row.label}  ${row.detail}"
                         }
-                        v.row_keyed("picker-row-${row_idx}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                        v.row_keyed(
+                            "picker-row-${row_idx}",
+                            tui.Box {
+                                width: .Fill
+                                height: .Fixed { cells: 1 }
+                                gap: 1
+                                background: if is_sel { palette.selection_bg } else { palette.surface }
+                            },
+                        ) { mut v =>
                             v.on_click(UiMsg.PickerRowClick { visible_row: row_idx })
                             v.text_untrusted(
                                 line_label,
-                                tui.TextOptions { width: .Fill, reverse: is_sel, bold: is_sel },
+                                tui.TextOptions {
+                                    width: .Fill
+                                    foreground: if is_sel { palette.function } else { palette.fg }
+                                    bold: is_sel
+                                },
                             )
                             if !row.badge.is_empty() {
                                 v.text(
                                     row.badge,
-                                    tui.TextOptions { align: .End, reverse: is_sel, dim: !is_sel },
+                                    tui.TextOptions {
+                                        align: .End
+                                        foreground: if is_sel { palette.keyword } else { palette.gutter_fg }
+                                        bold: is_sel
+                                    },
                                 )
                             }
                         }
@@ -506,18 +587,28 @@ priv fn draw_picker(picker: typo.proto.PickerOverlay, frame_cols: u32, frame_row
 
             if show_preview {
                 if picker.preview is .Some(prev) {
-                    v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
-                        v.text_untrusted(prev.title, tui.TextOptions { width: .Fill, bold: true, underline: true })
+                    v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+                        v.text_untrusted(
+                            prev.title,
+                            tui.TextOptions { width: .Fill, foreground: palette.type_name, bold: true, underline: true },
+                        )
                         for pl in prev.lines {
                             v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
                                 v.text(
                                     "${pl.line_number}",
-                                    tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: !pl.highlight, bold: pl.highlight },
+                                    tui.TextOptions {
+                                        width: .Fixed { cells: 4 }
+                                        align: .End
+                                        foreground: if pl.highlight { palette.search_bg } else { palette.gutter_fg }
+                                        bold: pl.highlight
+                                    },
                                 )
-                                v.text_untrusted(
-                                    pl.text,
-                                    tui.TextOptions { width: .Fill, reverse: pl.highlight, bold: pl.highlight },
-                                )
+                                v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
+                                    for sp in pl.spans {
+                                        let clean = safe_span_text(sp.text)
+                                        v.span(clean, span_style(sp.kind, sp.tone, palette))
+                                    }
+                                }
                             }
                         }
                     }
@@ -533,33 +624,43 @@ pub fn draw_frame_with_hits(
     mut hit_map: PaneHitMap,
 ) {
     hit_map.panes.clear()
+    let palette = theme_palette(frame.theme_name)
     let is_split = match frame.layout {
         typo.proto.LayoutView.Leaf(_) => false
         typo.proto.LayoutView.Split { axis: _, children: _ } => true
     }
 
-    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+    v.col(tui.Box { width: .Fill, height: .Fill, background: palette.bg }) { mut v =>
         if !frame.tabs.is_empty() {
-            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2u8 }) { mut v =>
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1u8, background: palette.surface }) { mut v =>
                 for tab in frame.tabs {
                     let dirty = if tab.dirty { "*" } else { "" }
-                    v.box_keyed("tab-${tab.id.raw}", tui.Box { height: .Fixed { cells: 1 } }) { mut v =>
+                    v.box_keyed(
+                        "tab-${tab.id.raw}",
+                        tui.Box {
+                            height: .Fixed { cells: 1 }
+                            background: if tab.active { palette.tab_active_bg } else { palette.surface }
+                        },
+                    ) { mut v =>
                         v.on_click(UiMsg.SelectTab { buffer_id: tab.id })
                         v.text_untrusted(
                             " ${tab.name}${dirty} ",
-                            tui.TextOptions { reverse: tab.active, bold: tab.active, dim: !tab.active },
+                            tui.TextOptions {
+                                foreground: if tab.active { palette.tab_active_fg } else { palette.gutter_fg }
+                                bold: tab.active
+                            },
                         )
                     }
                 }
             }
         }
 
-        draw_layout(frame.layout, is_split, frame.show_line_numbers, mut v, mut hit_map)
+        draw_layout(frame.layout, is_split, frame.show_line_numbers, palette, mut v, mut hit_map)
 
         if frame.prompt is .Some(pr) {
-            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
-                v.text(pr.label, tui.TextOptions { bold: true })
-                v.text_untrusted("${pr.input}_", tui.TextOptions { width: .Fill })
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface }) { mut v =>
+                v.text(pr.label, tui.TextOptions { foreground: palette.keyword, bold: true })
+                v.text_untrusted("${pr.input}_", tui.TextOptions { width: .Fill, foreground: palette.fg })
             }
         } else if frame.search_prompt is .Some(sp) {
             let label = if sp.forward {
@@ -567,24 +668,24 @@ pub fn draw_frame_with_hits(
             } else {
                 if sp.found { "I-search backward: " } else { "Failing I-search backward: " }
             }
-            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
-                v.text(label, tui.TextOptions { bold: true })
-                v.text_untrusted(sp.query, tui.TextOptions { width: .Fill })
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface }) { mut v =>
+                v.text(label, tui.TextOptions { foreground: if sp.found { palette.function } else { palette.deletion }, bold: true })
+                v.text_untrusted(sp.query, tui.TextOptions { width: .Fill, foreground: palette.fg })
             }
         }
 
-        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.status_bg }) { mut v =>
             v.text_untrusted(
                 status_line_text(frame.status),
-                tui.TextOptions { width: .Fill, reverse: true },
+                tui.TextOptions { width: .Fill, foreground: palette.status_fg, bold: false },
             )
         }
     }
 
     if frame.picker is .Some(picker) {
-        draw_picker(picker, frame.cols, frame.rows, mut v)
+        draw_picker(picker, frame.cols, frame.rows, palette, mut v)
     } else if frame.prefix_hint is .Some(hint) {
-        draw_prefix_hint(hint, frame.cols, frame.rows, mut v)
+        draw_prefix_hint(hint, frame.cols, frame.rows, palette, mut v)
     }
 }
 

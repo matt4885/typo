@@ -46,15 +46,20 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let ws = h.size()
     let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
     let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
-    session.cols = init_cols.to_u32()
-    session.rows = init_rows.to_u32()
 
     let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
     rt.note_host_size(ws)
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
 
-    let frame = session.snapshot()
+    let frame = match session.step(typo.proto.ClientEvent.Hello {
+        kind: .Tui
+        cols: init_cols.to_u32()
+        rows: init_rows.to_u32()
+    }) {
+        .Some(typo.proto.ServerMsg.Frame(f)) => f
+        _ => session.snapshot()
+    }
     let hit_map = typo.tui.PaneHitMap.new()
     let mouse = typo.tui.MouseTracker.new()
     let scratch: [u8; 4096] = [0; 4096]
