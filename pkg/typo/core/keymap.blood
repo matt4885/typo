@@ -1,0 +1,257 @@
+namespace typo.core
+
+@derive(Copy, Eq, Hash)
+pub struct KeyMods {
+    pub ctrl: bool = false
+    pub meta: bool = false
+    pub shift: bool = false
+    pub super_key: bool = false
+}
+
+@derive(Copy, Eq, Hash)
+pub enum KeyCode {
+    Char(u32)
+    Enter
+    Backspace
+    Delete
+    Tab
+    Escape
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    PageUp
+    PageDown
+}
+
+@derive(Copy, Eq, Hash)
+pub struct KeyEvent {
+    pub code: KeyCode
+    pub mods: KeyMods
+}
+
+pub fn KeyEvent.plain(code: KeyCode) -> KeyEvent {
+    KeyEvent { code: code, mods: KeyMods {} }
+}
+
+pub fn KeyEvent.char_key(c: u32) -> KeyEvent {
+    KeyEvent { code: KeyCode.Char(c), mods: KeyMods {} }
+}
+
+pub fn KeyEvent.ctrl(c: u32) -> KeyEvent {
+    KeyEvent { code: KeyCode.Char(c), mods: KeyMods { ctrl: true } }
+}
+
+pub fn KeyEvent.meta(c: u32) -> KeyEvent {
+    KeyEvent { code: KeyCode.Char(c), mods: KeyMods { meta: true } }
+}
+
+pub fn KeyEvent.ctrl_meta(c: u32) -> KeyEvent {
+    KeyEvent { code: KeyCode.Char(c), mods: KeyMods { ctrl: true, meta: true } }
+}
+
+pub fn KeyEvent.format_label(ev: KeyEvent) -> str {
+    let out = ""
+    if ev.mods.ctrl {
+        out.push("C-")
+    }
+    if ev.mods.meta {
+        out.push("M-")
+    }
+    if ev.mods.super_key {
+        out.push("s-")
+    }
+    if ev.mods.shift {
+        match ev.code {
+            KeyCode.Char(_) => {}
+            _ => out.push("S-")
+        }
+    }
+    match ev.code {
+        KeyCode.Char(32) => out.push("Space")
+        KeyCode.Char(c) => std.text.push_scalar(mut out, c)
+        KeyCode.Enter => out.push("Ret")
+        KeyCode.Backspace => out.push("Bksp")
+        KeyCode.Delete => out.push("Del")
+        KeyCode.Tab => out.push("Tab")
+        KeyCode.Escape => out.push("Esc")
+        KeyCode.Left => out.push("Left")
+        KeyCode.Right => out.push("Right")
+        KeyCode.Up => out.push("Up")
+        KeyCode.Down => out.push("Down")
+        KeyCode.Home => out.push("Home")
+        KeyCode.End => out.push("End")
+        KeyCode.PageUp => out.push("PgUp")
+        KeyCode.PageDown => out.push("PgDn")
+    }
+    out
+}
+
+pub struct PrefixHintEntry {
+    pub chord: str
+    pub title: str
+    pub is_prefix: bool
+}
+
+pub enum KeyBinding {
+    Command { name: str, title: str }
+    Prefix { title: str, children: std.OrderedMap<KeyEvent, KeyBinding> }
+}
+
+pub enum KeyLookup {
+    Command { name: str, title: str }
+    Prefix { title: str, hints: Vec<PrefixHintEntry> }
+    Unbound
+}
+
+pub struct KeymapTrie {
+    pub root: std.OrderedMap<KeyEvent, KeyBinding>
+}
+
+pub fn KeymapTrie.new() -> KeymapTrie {
+    KeymapTrie { root: std.OrderedMap.new<KeyEvent, KeyBinding>() }
+}
+
+pub fn KeymapTrie.bind(mut km: KeymapTrie, key: KeyEvent, move name: str, move title: str) {
+    km.root.insert(key, KeyBinding.Command { name: move name, title: move title })
+}
+
+pub fn KeymapTrie.bind_prefix(
+    mut km: KeymapTrie,
+    prefix: KeyEvent,
+    move title: str,
+    move children: std.OrderedMap<KeyEvent, KeyBinding>,
+) {
+    km.root.insert(prefix, KeyBinding.Prefix { title: move title, children: move children })
+}
+
+priv fn collect_hints(children: std.OrderedMap<KeyEvent, KeyBinding>) -> Vec<PrefixHintEntry> {
+    let hints: Vec<PrefixHintEntry> = []
+    children.for_each { k, v =>
+        match v {
+            KeyBinding.Command { name: _, title } => {
+                hints.push(PrefixHintEntry {
+                    chord: k.format_label()
+                    title: title.clone()
+                    is_prefix: false
+                })
+            }
+            KeyBinding.Prefix { title, children: _ } => {
+                hints.push(PrefixHintEntry {
+                    chord: k.format_label()
+                    title: "+${title}"
+                    is_prefix: true
+                })
+            }
+        }
+    }
+    hints
+}
+
+priv fn resolve_in(
+    map: std.OrderedMap<KeyEvent, KeyBinding>,
+    trail: [KeyEvent],
+    idx: u64,
+) -> KeyLookup {
+    if idx >= trail.len() {
+        return .Unbound
+    }
+    let key = trail[idx]
+    let found = map.get_view(key)
+    match found {
+        .None => .Unbound
+        .Some(binding) => {
+            if idx + 1 == trail.len() {
+                match binding {
+                    KeyBinding.Command { name, title } => {
+                        .Command { name: name.clone(), title: title.clone() }
+                    }
+                    KeyBinding.Prefix { title, children } => {
+                        .Prefix { title: title.clone(), hints: collect_hints(children) }
+                    }
+                }
+            } else {
+                match binding {
+                    KeyBinding.Prefix { title: _, children } => resolve_in(children, trail, idx + 1)
+                    KeyBinding.Command { name: _, title: _ } => .Unbound
+                }
+            }
+        }
+    }
+}
+
+pub fn KeymapTrie.resolve(km: KeymapTrie, trail: [KeyEvent]) -> KeyLookup {
+    resolve_in(km.root, trail, 0)
+}
+
+/// Pure Emacs default keymap with Helix-discoverable prefixes.
+pub fn default_emacs_keymap() -> KeymapTrie {
+    let km = KeymapTrie.new()
+
+    // Core motion chords
+    km.bind(KeyEvent.ctrl(102), "cursor.char-forward", "Forward char")        // C-f
+    km.bind(KeyEvent.ctrl(98), "cursor.char-backward", "Backward char")      // C-b
+    km.bind(KeyEvent.ctrl(110), "cursor.line-down", "Next line")             // C-n
+    km.bind(KeyEvent.ctrl(112), "cursor.line-up", "Previous line")           // C-p
+    km.bind(KeyEvent.ctrl(97), "cursor.line-start", "Line start")            // C-a
+    km.bind(KeyEvent.ctrl(101), "cursor.line-end", "Line end")               // C-e
+    km.bind(KeyEvent.meta(102), "cursor.word-forward", "Forward word")       // M-f
+    km.bind(KeyEvent.meta(98), "cursor.word-backward", "Backward word")      // M-b
+    km.bind(KeyEvent.ctrl(118), "cursor.page-down", "Page down")             // C-v
+    km.bind(KeyEvent.meta(118), "cursor.page-up", "Page up")                 // M-v
+    km.bind(KeyEvent.meta(60), "cursor.buffer-start", "Buffer start")        // M-<
+    km.bind(KeyEvent.meta(62), "cursor.buffer-end", "Buffer end")            // M->
+    km.bind(KeyEvent.ctrl(108), "view.recenter", "Recenter viewport")        // C-l
+
+    // Standard navigation keys
+    km.bind(KeyEvent.plain(.Right), "cursor.char-forward", "Forward char")
+    km.bind(KeyEvent.plain(.Left), "cursor.char-backward", "Backward char")
+    km.bind(KeyEvent.plain(.Down), "cursor.line-down", "Next line")
+    km.bind(KeyEvent.plain(.Up), "cursor.line-up", "Previous line")
+    km.bind(KeyEvent.plain(.Home), "cursor.line-start", "Line start")
+    km.bind(KeyEvent.plain(.End), "cursor.line-end", "Line end")
+    km.bind(KeyEvent.plain(.PageDown), "cursor.page-down", "Page down")
+    km.bind(KeyEvent.plain(.PageUp), "cursor.page-up", "Page up")
+
+    // Editing, mark, kill ring, undo
+    km.bind(KeyEvent.plain(.Enter), "edit.newline", "Newline")
+    km.bind(KeyEvent.plain(.Tab), "edit.tab", "Indent / tab")
+    km.bind(KeyEvent.plain(.Backspace), "edit.delete-backward", "Delete backward")
+    km.bind(KeyEvent.plain(.Delete), "edit.delete-forward", "Delete forward")
+    km.bind(KeyEvent.ctrl(100), "edit.delete-forward", "Delete forward")     // C-d
+    km.bind(KeyEvent.meta(100), "edit.kill-word-forward", "Kill word")       // M-d
+    km.bind(KeyEvent { code: .Backspace, mods: KeyMods { meta: true } }, "edit.kill-word-backward", "Kill word backward")
+    km.bind(KeyEvent.ctrl(107), "edit.kill-line", "Kill to line end")        // C-k
+    km.bind(KeyEvent.ctrl(32), "selection.toggle-mark", "Set / toggle mark") // C-Space
+    km.bind(KeyEvent.ctrl(119), "edit.kill-region", "Kill region")           // C-w
+    km.bind(KeyEvent.meta(119), "edit.copy-region", "Copy region")           // M-w
+    km.bind(KeyEvent.ctrl(121), "edit.yank", "Yank")                         // C-y
+    km.bind(KeyEvent.ctrl(47), "edit.undo", "Undo")                          // C-/
+    km.bind(KeyEvent.ctrl(95), "edit.undo", "Undo")                          // C-_
+    km.bind(KeyEvent.ctrl_meta(47), "edit.redo", "Redo")                     // C-M-/
+    km.bind(KeyEvent.ctrl_meta(95), "edit.redo", "Redo")                     // C-M-_
+
+    // Search & cancel
+    km.bind(KeyEvent.ctrl(115), "search.forward", "Search forward")          // C-s
+    km.bind(KeyEvent.ctrl(114), "search.backward", "Search backward")        // C-r
+    km.bind(KeyEvent.ctrl(103), "editor.quit-action", "Cancel / quit mode")  // C-g
+
+    // C-x global prefix (triggers Helix-style prefix hint popup!)
+    let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cx.insert(KeyEvent.ctrl(115), KeyBinding.Command { name: "file.save", title: "Save buffer" })
+    cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
+    cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
+    cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
+    cx.insert(KeyEvent.ctrl(99), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
+    km.bind_prefix(KeyEvent.ctrl(120), "Global (C-x)", move cx)
+
+    // M-g goto prefix
+    let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
+    mg.insert(KeyEvent.char_key(101), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
+    km.bind_prefix(KeyEvent.meta(103), "Goto (M-g)", move mg)
+
+    km
+}

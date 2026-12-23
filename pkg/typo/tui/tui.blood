@@ -7,7 +7,66 @@ pub enum UiMsg {
 
 pub fn status_line_text(status: typo.proto.StatusModel) -> str {
     let dirty_mark = if status.dirty { " *" } else { "" }
-    "${status.buffer_name}${dirty_mark}  [${status.mode_name}]  ${status.cursor.line}:${status.cursor.col}  ${status.message}"
+    let sel_part = if status.selection_count > 1 {
+        "  ${status.selection_count} sels"
+    } else {
+        ""
+    }
+    let msg_part = if status.message.is_empty() { "" } else { "  |  ${status.message}" }
+    " ${status.buffer_name}${dirty_mark}  [${status.mode_name}]${sel_part}  ${status.cursor.line}:${status.cursor.col}${msg_part}"
+}
+
+priv fn safe_span_text(s: str) -> str {
+    if terminal.has_term_hazard(s) {
+        terminal.sanitize(s)
+    } else {
+        s.clone()
+    }
+}
+
+priv fn span_style(kind: typo.proto.SpanKind) -> tui.Style {
+    match kind {
+        typo.proto.SpanKind.Normal => tui.Style {}
+        typo.proto.SpanKind.Selection => tui.Style { reverse: true, dim: true }
+        typo.proto.SpanKind.SearchMatch => tui.Style { bold: true, underline: true }
+        typo.proto.SpanKind.PrimaryCursor => tui.Style { reverse: true }
+        typo.proto.SpanKind.SecondaryCursor => tui.Style { reverse: true, underline: true }
+    }
+}
+
+priv fn draw_prefix_hint<Msg>(hint: typo.proto.PrefixHintOverlay, frame_cols: u32, frame_rows: u32, mut v: tui.View<Msg>) {
+    // Size the Helix-style popup cleanly and anchor it bottom-right above the statusline
+    let popup_w: u16 = 34u16
+    let entry_rows = hint.entries.len().to_u16()
+    let popup_h: u16 = entry_rows + 4u16
+    let fc = frame_cols.to_u16()
+    let fr = frame_rows.to_u16()
+    let x: i16 = if fc > popup_w + 1u16 { (fc - popup_w - 1u16).to_i16() } else { 0i16 }
+    let y: i16 = if fr > popup_h + 1u16 { (fr - popup_h - 1u16).to_i16() } else { 0i16 }
+
+    v.overlay(
+        "prefix-hint",
+        tui.Overlay {
+            width: .Fixed { cells: popup_w }
+            height: .Fixed { cells: popup_h }
+            anchor: .Absolute
+            offset_x: x
+            offset_y: y
+            border: .Rounded
+            padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
+            backdrop: false
+            trap_focus: false
+        },
+    ) { mut v =>
+        v.text("${hint.title}", tui.TextOptions { width: .Fill, bold: true })
+        v.divider(tui.DividerOptions {})
+        for entry in hint.entries {
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                v.text(entry.chord, tui.TextOptions { width: .Fixed { cells: 7 }, bold: true })
+                v.text(entry.title, tui.TextOptions { width: .Fill, dim: !entry.is_prefix })
+            }
+        }
+    }
 }
 
 pub fn draw_frame<Msg>(frame: typo.proto.ViewFrame, mut v: tui.View<Msg>) {
@@ -19,18 +78,130 @@ pub fn draw_frame<Msg>(frame: typo.proto.ViewFrame, mut v: tui.View<Msg>) {
                         "${line.line_number}",
                         tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: true },
                     )
-                    v.text_untrusted(
-                        line.text,
-                        tui.TextOptions { width: .Fill },
-                    )
+                    v.rich(tui.TextOptions { width: .Fill }) { mut v =>
+                        for sp in line.spans {
+                            let clean = safe_span_text(sp.text)
+                            v.span(clean, span_style(sp.kind))
+                        }
+                    }
                 }
             }
         }
+
+        if frame.search_prompt is .Some(sp) {
+            let label = if sp.forward {
+                if sp.found { "I-search: " } else { "Failing I-search: " }
+            } else {
+                if sp.found { "I-search backward: " } else { "Failing I-search backward: " }
+            }
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+                v.text(label, tui.TextOptions { bold: true })
+                v.text_untrusted(sp.query, tui.TextOptions { width: .Fill })
+            }
+        }
+
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
             v.text_untrusted(
                 status_line_text(frame.status),
                 tui.TextOptions { width: .Fill, reverse: true },
             )
         }
+    }
+
+    if frame.prefix_hint is .Some(hint) {
+        draw_prefix_hint(hint, frame.cols, frame.rows, mut v)
+    }
+}
+
+/// Translate a `pkg/terminal` input event into a semantic `typo.proto.ClientEvent`.
+pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.ClientEvent> {
+    match ev {
+        terminal.Event.Key { code, mods, kind, key: _, us_key: _ } => {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            let ctrl = (mods & terminal.MOD_CTRL) != 0u8
+            let meta = (mods & terminal.MOD_ALT) != 0u8
+            let shift = (mods & terminal.MOD_SHIFT) != 0u8
+            let super_key = (mods & terminal.MOD_SUPER) != 0u8
+            let km = typo.core.KeyMods {
+                ctrl: ctrl
+                meta: meta
+                shift: shift
+                super_key: super_key
+            }
+
+            if code == terminal.KEY_ENTER {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Enter, mods: km }))
+            }
+            if code == terminal.KEY_BACKSPACE {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Backspace, mods: km }))
+            }
+            if code == terminal.KEY_DELETE {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Delete, mods: km }))
+            }
+            if code == terminal.KEY_TAB {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Tab, mods: km }))
+            }
+            if code == terminal.KEY_ESCAPE {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Escape, mods: km }))
+            }
+            if code == terminal.KEY_LEFT {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Left, mods: km }))
+            }
+            if code == terminal.KEY_RIGHT {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Right, mods: km }))
+            }
+            if code == terminal.KEY_UP {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Up, mods: km }))
+            }
+            if code == terminal.KEY_DOWN {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Down, mods: km }))
+            }
+            if code == terminal.KEY_HOME {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Home, mods: km }))
+            }
+            if code == terminal.KEY_END {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .End, mods: km }))
+            }
+            if code == terminal.KEY_PAGE_UP {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .PageUp, mods: km }))
+            }
+            if code == terminal.KEY_PAGE_DOWN {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .PageDown, mods: km }))
+            }
+            // Classic terminals send NUL (0) for Ctrl-Space
+            if code == 0u32 {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
+            }
+            // Printable or chorded Unicode scalar
+            if code > 0u32 && code < 1114112u32 {
+                // Normalize uppercase letter with Ctrl to lowercase so C-X matches C-x
+                let norm = if (ctrl || meta) && code >= 65u32 && code <= 90u32 {
+                    code + 32u32
+                } else {
+                    code
+                }
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent {
+                    code: typo.core.KeyCode.Char(norm)
+                    mods: km
+                }))
+            }
+            .None
+        }
+        terminal.Event.Paste { span } => {
+            let start = span.off.to_u64()
+            let end = start + span.len.to_u64()
+            if end <= rx.len() {
+                let text = std.text.from_utf8_lossy(rx[start..end])
+                .Some(typo.proto.ClientEvent.Paste(move text))
+            } else {
+                .None
+            }
+        }
+        terminal.Event.Resize { cols, rows, width: _, height: _, inband: _ } => {
+            .Some(typo.proto.ClientEvent.Resize { cols: cols, rows: rows })
+        }
+        _ => .None
     }
 }

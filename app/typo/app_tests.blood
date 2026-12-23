@@ -1,10 +1,20 @@
 namespace typo
 
-test "app wires server session to tui statusline" {
-    let session = typo.server.Session.new()
-    let frame = session.snapshot()
-    let status = typo.tui.status_line_text(frame.status)
-    assert status.contains("*scratch*")
-    assert status.contains("[fundamental]")
-    assert banner().contains("typo")
+test "app wires server session to tui rendering" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("hello.blood", "namespace hello\npub fn hi() -> u64 { 1 }\n")?
+        let session = typo.server.Session.new()
+        session.open_file("hello.blood")?
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let frame = session.snapshot()
+
+        let app = tui.TestApp.new_mono<typo.tui.UiMsg>(70, 12)
+        let _ = app.draw { mut v =>
+            typo.tui.draw_frame(frame, mut v)
+        }
+        assert app.contains("namespace hello")
+        assert app.contains("Global (C-x)")
+        assert app.contains("Save buffer")
+        assert banner().contains("typo 0.1.0")
+    }
 }

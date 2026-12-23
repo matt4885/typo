@@ -1,0 +1,333 @@
+namespace typo.core
+
+pub struct Selections {
+    pub items: Vec<Selection>
+    pub primary: u64
+}
+
+pub fn Selections.single(offset: u64) -> Selections {
+    let items: Vec<Selection> = []
+    items.push(Selection.caret(offset))
+    Selections { items: move items, primary: 0 }
+}
+
+pub fn Selections.clone_sels(s: Selections) -> Selections {
+    let items: Vec<Selection> = []
+    for item in s.items {
+        items.push(item)
+    }
+    Selections { items: move items, primary: s.primary }
+}
+
+pub fn Selections.len(s: Selections) -> u64 {
+    s.items.len()
+}
+
+pub fn Selections.primary_sel(s: Selections) -> Selection {
+    s.items[s.primary]
+}
+
+pub fn Selections.has_active_region(s: Selections) -> bool {
+    for item in s.items {
+        if item.active {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct IndexedSelection {
+    sel: Selection
+    is_primary: bool
+}
+
+/// Sort selections by range start and merge overlapping/duplicate selections,
+/// keeping `primary` pointing at the merged selection that absorbed the primary.
+pub fn Selections.normalize(move raw: Vec<Selection>, primary_idx: u64) -> Selections {
+    if raw.is_empty() {
+        return Selections.single(0)
+    }
+    let clamped_primary = if primary_idx < raw.len() { primary_idx } else { raw.len() - 1 }
+    let tagged: Vec<IndexedSelection> = []
+    let i: u64 = 0
+    for sel in move raw {
+        tagged.push(IndexedSelection { sel: sel, is_primary: i == clamped_primary })
+        i = i + 1
+    }
+
+    // Insertion sort (selection lists are typically small and already mostly sorted)
+    let k: u64 = 1
+    while k < tagged.len() {
+        let cur = tagged[k]
+        let j = k
+        while j > 0 {
+            let prev = tagged[j - 1]
+            let prev_start = prev.sel.start()
+            let cur_start = cur.sel.start()
+            let swap = prev_start > cur_start
+                || (prev_start == cur_start && prev.sel.end() > cur.sel.end())
+            if swap {
+                let _ = std.Vec.replace(mut tagged, j, prev) ?? prev
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        let _ = std.Vec.replace(mut tagged, j, cur) ?? cur
+        k = k + 1
+    }
+
+    let merged: Vec<Selection> = []
+    let new_primary: u64 = 0
+    for entry in move tagged {
+        if merged.is_empty() {
+            if entry.is_primary {
+                new_primary = 0
+            }
+            merged.push(entry.sel)
+        } else {
+            let last_idx = merged.len() - 1
+            let last = merged[last_idx]
+            let overlaps = if last.start() == last.end() && entry.sel.start() == entry.sel.end() {
+                last.head == entry.sel.head
+            } else {
+                entry.sel.start() < last.end()
+                    || (entry.sel.start() == last.end() && (last.start() == last.end() || entry.sel.start() == entry.sel.end()))
+            }
+            if overlaps {
+                let lo = if last.start() <= entry.sel.start() { last.start() } else { entry.sel.start() }
+                let hi = if last.end() >= entry.sel.end() { last.end() } else { entry.sel.end() }
+                let active = last.active || entry.sel.active
+                let forward = entry.sel.head >= entry.sel.anchor
+                let combined = if !active {
+                    Selection.caret(hi)
+                } else if forward {
+                    Selection { anchor: lo, head: hi, active: true, sticky_col: entry.sel.sticky_col }
+                } else {
+                    Selection { anchor: hi, head: lo, active: true, sticky_col: entry.sel.sticky_col }
+                }
+                let _ = std.Vec.replace(mut merged, last_idx, combined) ?? combined
+                if entry.is_primary {
+                    new_primary = last_idx
+                }
+            } else {
+                if entry.is_primary {
+                    new_primary = merged.len()
+                }
+                merged.push(entry.sel)
+            }
+        }
+    }
+
+    Selections { items: move merged, primary: new_primary }
+}
+
+pub fn Selections.toggle_mark(mut s: Selections) {
+    let any_active = s.has_active_region()
+    let next: Vec<Selection> = []
+    for sel in s.items {
+        if any_active {
+            next.push(Selection { anchor: sel.head, head: sel.head, active: false, sticky_col: sel.sticky_col })
+        } else {
+            next.push(Selection { anchor: sel.head, head: sel.head, active: true, sticky_col: sel.sticky_col })
+        }
+    }
+    s.items = move next
+}
+
+pub fn Selections.swap_point_mark(mut s: Selections) {
+    let next: Vec<Selection> = []
+    for sel in s.items {
+        next.push(sel.swap())
+    }
+    s.items = move next
+}
+
+pub fn Selections.collapse_to_primary(mut s: Selections) {
+    let p = s.primary_sel()
+    let items: Vec<Selection> = []
+    items.push(Selection { anchor: p.head, head: p.head, active: false, sticky_col: p.sticky_col })
+    s.items = move items
+    s.primary = 0
+}
+
+pub fn Selections.add_selection(s: Selections, sel: Selection) -> Selections {
+    let items: Vec<Selection> = []
+    for existing in s.items {
+        items.push(existing)
+    }
+    let new_idx = items.len()
+    items.push(sel)
+    Selections.normalize(move items, new_idx)
+}
+
+pub fn Selections.map_through(s: Selections, cs: ChangeSet, assoc_after: bool) -> Selections {
+    let items: Vec<Selection> = []
+    for sel in s.items {
+        let new_head = cs.map_offset(sel.head, assoc_after)
+        let new_anchor = if sel.active { cs.map_offset(sel.anchor, assoc_after) } else { new_head }
+        items.push(Selection {
+            anchor: new_anchor
+            head: new_head
+            active: sel.active
+            sticky_col: 0
+        })
+    }
+    Selections.normalize(move items, s.primary)
+}
+
+priv fn move_sel_head(sel: Selection, new_head: u64, sticky_col: u32) -> Selection {
+    if sel.active {
+        Selection { anchor: sel.anchor, head: new_head, active: true, sticky_col: sticky_col }
+    } else {
+        Selection { anchor: new_head, head: new_head, active: false, sticky_col: sticky_col }
+    }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+pub fn move_char_forward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let next = r.next_char_boundary(sel.head)
+        out.push(move_sel_head(sel, next, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_char_backward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let prev = r.prev_char_boundary(sel.head)
+        out.push(move_sel_head(sel, prev, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_line_start(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let line = r.byte_to_line(sel.head) ?? 0
+        let start = r.line_to_byte(line) ?? 0
+        out.push(move_sel_head(sel, start, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_line_end(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let line = r.byte_to_line(sel.head) ?? 0
+        let end = r.line_end_byte(line) ?? sel.head
+        out.push(move_sel_head(sel, end, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_line_delta(s: Selections, r: Rope, delta: i64) -> Selections {
+    let lc = r.line_count()
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let pos = r.byte_to_pos(sel.head) ?? TextPos { line: 0, col: 0 }
+        let target_col = if sel.sticky_col > 0 { sel.sticky_col.to_u64() } else { pos.col }
+        let raw_line = pos.line.to_i64() + delta
+        let target_line = if raw_line < 0 {
+            0u64
+        } else if raw_line.to_u64() >= lc {
+            lc - 1
+        } else {
+            raw_line.to_u64()
+        }
+        let new_head = r.pos_to_byte(TextPos { line: target_line, col: target_col }) ?? sel.head
+        let keep_col = if target_col > 0 { target_col.to_u32() } else { 0u32 }
+        out.push(move_sel_head(sel, new_head, keep_col))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_buffer_start(s: Selections) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        out.push(move_sel_head(sel, 0, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_buffer_end(s: Selections, r: Rope) -> Selections {
+    let end = r.byte_len()
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        out.push(move_sel_head(sel, end, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn word_forward_from(r: Rope, offset: u64) -> u64 {
+    let len = r.byte_len()
+    let pos = offset
+    // Skip non-word chars
+    while pos < len {
+        let b = r.byte_at(pos) ?? 0u8
+        if is_word_byte(b) {
+            break
+        }
+        pos = r.next_char_boundary(pos)
+    }
+    // Skip word chars
+    while pos < len {
+        let b = r.byte_at(pos) ?? 0u8
+        if !is_word_byte(b) {
+            break
+        }
+        pos = r.next_char_boundary(pos)
+    }
+    pos
+}
+
+pub fn word_backward_from(r: Rope, offset: u64) -> u64 {
+    let pos = offset
+    // Skip non-word chars backward
+    while pos > 0 {
+        let prev = r.prev_char_boundary(pos)
+        let b = r.byte_at(prev) ?? 0u8
+        if is_word_byte(b) {
+            break
+        }
+        pos = prev
+    }
+    // Skip word chars backward
+    while pos > 0 {
+        let prev = r.prev_char_boundary(pos)
+        let b = r.byte_at(prev) ?? 0u8
+        if !is_word_byte(b) {
+            break
+        }
+        pos = prev
+    }
+    pos
+}
+
+pub fn move_word_forward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let next = word_forward_from(r, sel.head)
+        out.push(move_sel_head(sel, next, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_word_backward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let prev = word_backward_from(r, sel.head)
+        out.push(move_sel_head(sel, prev, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}

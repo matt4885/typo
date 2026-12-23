@@ -1,9 +1,11 @@
 namespace typo.proto
 
-test "key event defaults and equality" {
-    let a = KeyEvent { code: KeyCode.Char(120), mods: KeyMods { ctrl: true } }
-    let b = KeyEvent { code: KeyCode.Char(120), mods: KeyMods { ctrl: true, meta: false, shift: false, super_key: false } }
+test "key event defaults and equality through core re-use" {
+    let a = typo.core.KeyEvent.ctrl(120)
+    let b = typo.core.KeyEvent {
+        code: typo.core.KeyCode.Char(120)
+        mods: typo.core.KeyMods { ctrl: true, meta: false, shift: false, super_key: false }
+    }
     assert a == b
-    assert a.mods.ctrl
-    assert !a.mods.meta
+    assert a.format_label() == "C-x"
 }

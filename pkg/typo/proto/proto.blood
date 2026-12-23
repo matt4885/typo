@@ -6,49 +6,43 @@ pub enum ClientKind {
     Gui
 }
 
-@derive(Copy, Eq, Hash)
-pub struct KeyMods {
-    pub ctrl: bool = false
-    pub meta: bool = false
-    pub shift: bool = false
-    pub super_key: bool = false
-}
-
-@derive(Copy, Eq, Hash)
-pub enum KeyCode {
-    Char(u32)
-    Enter
-    Backspace
-    Delete
-    Tab
-    Escape
-    Left
-    Right
-    Up
-    Down
-    Home
-    End
-    PageUp
-    PageDown
-}
-
-@derive(Copy, Eq, Hash)
-pub struct KeyEvent {
-    pub code: KeyCode
-    pub mods: KeyMods
-}
-
 pub enum ClientEvent {
     Hello { kind: ClientKind, cols: u32, rows: u32 }
-    Key(KeyEvent)
+    Key(typo.core.KeyEvent)
     Paste(str)
     Resize { cols: u32, rows: u32 }
     Disconnect
 }
 
+@derive(Copy, Eq)
+pub enum SpanKind {
+    Normal
+    Selection
+    SearchMatch
+    PrimaryCursor
+    SecondaryCursor
+}
+
+pub struct StyledSpan {
+    pub text: str
+    pub kind: SpanKind
+}
+
 pub struct VisibleLine {
     pub line_number: u64
-    pub text: str
+    pub spans: Vec<StyledSpan>
+}
+
+pub struct PrefixHintOverlay {
+    pub title: str
+    pub trail: str
+    pub entries: Vec<typo.core.PrefixHintEntry>
+}
+
+pub struct SearchPrompt {
+    pub forward: bool
+    pub query: str
+    pub found: bool
 }
 
 pub struct StatusModel {
@@ -66,6 +60,8 @@ pub struct ViewFrame {
     pub rows: u32
     pub lines: Vec<VisibleLine>
     pub status: StatusModel
+    pub prefix_hint: Option<PrefixHintOverlay>
+    pub search_prompt: Option<SearchPrompt>
 }
 
 pub enum ServerMsg {

@@ -1,0 +1,372 @@
+namespace typo.core
+
+pub struct Buffer {
+    pub id: BufferId
+    pub name: str
+    pub path: Option<str>
+    pub rope: Rope
+    pub undo: UndoTree
+    pub rev: Revision
+}
+
+pub fn Buffer.new_scratch(id: BufferId) -> Buffer {
+    Buffer {
+        id: id
+        name: "*scratch*"
+        path: .None
+        rope: Rope.new()
+        undo: UndoTree.new()
+        rev: Revision.zero()
+    }
+}
+
+pub fn Buffer.from_file(id: BufferId, path: str, content: str) -> Buffer {
+    Buffer {
+        id: id
+        name: path.clone()
+        path: .Some(path.clone())
+        rope: Rope.from_str(content)
+        undo: UndoTree.new()
+        rev: Revision.zero()
+    }
+}
+
+pub fn Buffer.is_dirty(b: Buffer) -> bool {
+    b.undo.is_dirty()
+}
+
+pub fn Buffer.mark_saved(mut b: Buffer) {
+    b.undo.mark_saved()
+}
+
+pub fn Buffer.apply_edit(
+    mut b: Buffer,
+    move cs: ChangeSet,
+    before_sels: Selections,
+    after_sels: Selections,
+    group: EditGroup,
+) fails { Error } {
+    if cs.is_empty() {
+        return
+    }
+    let inv = b.rope.apply_changeset(cs)?
+    b.undo.record(
+        move cs,
+        move inv,
+        before_sels.clone_sels(),
+        after_sels.clone_sels(),
+        group,
+    )
+    b.rev = Revision.next(b.rev)
+}
+
+/// Insert `text` at every selection (replacing any active region), returning updated selections.
+pub fn Buffer.insert_text(mut b: Buffer, sels: Selections, text: str) -> Selections fails { Error } {
+    let edits: Vec<Edit> = []
+    for sel in sels.items {
+        let lo = if sel.active { sel.start() } else { sel.head }
+        let hi = if sel.active { sel.end() } else { sel.head }
+        edits.push(Edit { start: lo, end: hi, inserted: text.clone() })
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let target = if sel.active { sel.end() } else { sel.head }
+        let mapped = cs.map_offset(target, true)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Typing)?
+    after
+}
+
+/// Backspace at every selection: deletes active region if active, else previous character.
+pub fn Buffer.delete_backward(mut b: Buffer, sels: Selections) -> Selections fails { Error } {
+    let edits: Vec<Edit> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            edits.push(Edit { start: sel.start(), end: sel.end(), inserted: "" })
+        } else if sel.head > 0 {
+            let prev = b.rope.prev_char_boundary(sel.head)
+            edits.push(Edit { start: prev, end: sel.head, inserted: "" })
+        }
+    }
+    if edits.is_empty() {
+        return sels.clone_sels()
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let anchor_pt = if sel.active && sel.start() < sel.end() { sel.start() } else { sel.head }
+        let mapped = cs.map_offset(anchor_pt, false)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Delete)?
+    after
+}
+
+/// Delete forward (`C-d`): deletes active region if active, else next character.
+pub fn Buffer.delete_forward(mut b: Buffer, sels: Selections) -> Selections fails { Error } {
+    let doc_len = b.rope.byte_len()
+    let edits: Vec<Edit> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            edits.push(Edit { start: sel.start(), end: sel.end(), inserted: "" })
+        } else if sel.head < doc_len {
+            let next = b.rope.next_char_boundary(sel.head)
+            edits.push(Edit { start: sel.head, end: next, inserted: "" })
+        }
+    }
+    if edits.is_empty() {
+        return sels.clone_sels()
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let mapped = cs.map_offset(sel.start(), false)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Delete)?
+    after
+}
+
+/// Emacs `C-k`: kill to end of line, or kill the newline if already at end of line.
+pub fn Buffer.kill_line(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+    let doc_len = b.rope.byte_len()
+    let edits: Vec<Edit> = []
+    let killed: Vec<str> = []
+    for sel in sels.items {
+        let line = b.rope.byte_to_line(sel.head)?
+        let line_end = b.rope.line_end_byte(line)?
+        let kill_end = if sel.head < line_end {
+            line_end
+        } else if sel.head < doc_len {
+            b.rope.next_char_boundary(sel.head)
+        } else {
+            sel.head
+        }
+        if sel.head < kill_end {
+            let text = b.rope.slice(sel.head, kill_end)?
+            killed.push(move text)
+            edits.push(Edit { start: sel.head, end: kill_end, inserted: "" })
+        } else {
+            killed.push("")
+        }
+    }
+    if edits.is_empty() {
+        return (sels.clone_sels(), move killed)
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let mapped = cs.map_offset(sel.head, false)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Command)?
+    (move after, move killed)
+}
+
+/// Emacs `M-w`: copy active regions without modifying the buffer.
+pub fn Buffer.copy_region(b: Buffer, sels: Selections) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            out.push(b.rope.slice(sel.start(), sel.end())?)
+        } else {
+            out.push("")
+        }
+    }
+    out
+}
+
+/// Emacs `C-w`: kill active regions.
+pub fn Buffer.kill_region(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+    let edits: Vec<Edit> = []
+    let killed: Vec<str> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            killed.push(b.rope.slice(sel.start(), sel.end())?)
+            edits.push(Edit { start: sel.start(), end: sel.end(), inserted: "" })
+        } else {
+            killed.push("")
+        }
+    }
+    if edits.is_empty() {
+        return (sels.clone_sels(), move killed)
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let mapped = cs.map_offset(sel.start(), false)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Command)?
+    (move after, move killed)
+}
+
+/// Emacs `M-d`: kill word forward at every cursor.
+pub fn Buffer.kill_word_forward(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+    let edits: Vec<Edit> = []
+    let killed: Vec<str> = []
+    for sel in sels.items {
+        let end = word_forward_from(b.rope, sel.head)
+        if sel.head < end {
+            killed.push(b.rope.slice(sel.head, end)?)
+            edits.push(Edit { start: sel.head, end: end, inserted: "" })
+        } else {
+            killed.push("")
+        }
+    }
+    if edits.is_empty() {
+        return (sels.clone_sels(), move killed)
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let mapped = cs.map_offset(sel.head, false)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Command)?
+    (move after, move killed)
+}
+
+/// Emacs `M-Backspace`: kill word backward at every cursor.
+pub fn Buffer.kill_word_backward(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+    let edits: Vec<Edit> = []
+    let killed: Vec<str> = []
+    for sel in sels.items {
+        let start = word_backward_from(b.rope, sel.head)
+        if start < sel.head {
+            killed.push(b.rope.slice(start, sel.head)?)
+            edits.push(Edit { start: start, end: sel.head, inserted: "" })
+        } else {
+            killed.push("")
+        }
+    }
+    if edits.is_empty() {
+        return (sels.clone_sels(), move killed)
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let mapped = cs.map_offset(sel.head, false)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Command)?
+    (move after, move killed)
+}
+
+/// Emacs `C-y`: yank kill entry (1-to-1 when slot count matches selection count, else joined with `\n`).
+pub fn Buffer.yank(mut b: Buffer, sels: Selections, entry: KillEntry) -> Selections fails { Error } {
+    if entry.slots.is_empty() {
+        return sels.clone_sels()
+    }
+    let joined = std.text.join(entry.slots, "\n")
+    let one_to_one = entry.slots.len() == sels.items.len()
+    let edits: Vec<Edit> = []
+    let i: u64 = 0
+    for sel in sels.items {
+        let lo = if sel.active { sel.start() } else { sel.head }
+        let hi = if sel.active { sel.end() } else { sel.head }
+        let piece = if one_to_one { entry.slots[i].clone() } else { joined.clone() }
+        edits.push(Edit { start: lo, end: hi, inserted: move piece })
+        i = i + 1
+    }
+    let cs = ChangeSet { edits: move edits }
+    let next_items: Vec<Selection> = []
+    for sel in sels.items {
+        let target = if sel.active { sel.end() } else { sel.head }
+        let mapped = cs.map_offset(target, true)
+        next_items.push(Selection.caret(mapped))
+    }
+    let after = Selections.normalize(move next_items, sels.primary)
+    b.apply_edit(move cs, sels, after, .Command)?
+    after
+}
+
+pub fn Buffer.undo(mut b: Buffer) -> Option<Selections> fails { Error } {
+    let res = b.undo.undo(mut b.rope)?
+    if res.is_some() {
+        b.rev = Revision.next(b.rev)
+    }
+    res
+}
+
+pub fn Buffer.redo(mut b: Buffer) -> Option<Selections> fails { Error } {
+    let res = b.undo.redo(mut b.rope)?
+    if res.is_some() {
+        b.rev = Revision.next(b.rev)
+    }
+    res
+}
+
+/// Forward substring search (wrapping around to start of buffer if needed).
+pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64, u64)> {
+    if query.is_empty() {
+        return .None
+    }
+    let full = b.rope.to_str()
+    let start_pos = if from_offset <= full.len() { from_offset } else { full.len() }
+    let hit: Option<(u64, u64)> = try {
+        let idx = full.find_from(query, start_pos)?
+        .Some((idx, idx + query.len()))
+    } catch {
+        NotFound => .None
+    }
+    if hit.is_some() {
+        return hit
+    }
+    // Wrap around from 0
+    try {
+        let idx = full.find(query)?
+        .Some((idx, idx + query.len()))
+    } catch {
+        NotFound => .None
+    }
+}
+
+/// Backward substring search (wrapping around to end of buffer if needed).
+pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u64, u64)> {
+    if query.is_empty() {
+        return .None
+    }
+    let full = b.rope.to_str()
+    let limit = if before_offset <= full.len() { before_offset } else { full.len() }
+    let best: Option<u64> = .None
+    let last_overall: Option<u64> = .None
+    let pos: u64 = 0
+    loop {
+        let found: Option<u64> = try {
+            let idx = full.find_from(query, pos)?
+            .Some(idx)
+        } catch {
+            NotFound => .None
+        }
+        match found {
+            .Some(idx) => {
+                if idx < limit {
+                    best = .Some(idx)
+                }
+                last_overall = .Some(idx)
+                pos = idx + 1
+                if pos > full.len() {
+                    break
+                }
+            }
+            .None => break
+        }
+    }
+    match best {
+        .Some(idx) => .Some((idx, idx + query.len()))
+        .None => match last_overall {
+            .Some(idx) => .Some((idx, idx + query.len()))
+            .None => .None
+        }
+    }
+}

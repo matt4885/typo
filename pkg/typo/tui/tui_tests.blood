@@ -1,9 +1,21 @@
 namespace typo.tui
 
-test "TestApp renders ViewFrame lines and statusline" {
+priv fn span(text: str, kind: typo.proto.SpanKind) -> typo.proto.StyledSpan {
+    typo.proto.StyledSpan { text: text.clone(), kind: kind }
+}
+
+test "TestApp renders ViewFrame lines, cursor spans, and statusline" {
+    let l1_spans: Vec<typo.proto.StyledSpan> = []
+    l1_spans.push(span("namespace demo", .Normal))
+    let l2_spans: Vec<typo.proto.StyledSpan> = []
+    l2_spans.push(span("pub ", .Normal))
+    l2_spans.push(span("f", .PrimaryCursor))
+    l2_spans.push(span("n main() {}", .Normal))
+
     let lines: Vec<typo.proto.VisibleLine> = []
-    lines.push(typo.proto.VisibleLine { line_number: 1, text: "namespace demo" })
-    lines.push(typo.proto.VisibleLine { line_number: 2, text: "pub fn main() {}" })
+    lines.push(typo.proto.VisibleLine { line_number: 1, spans: move l1_spans })
+    lines.push(typo.proto.VisibleLine { line_number: 2, spans: move l2_spans })
+
     let frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 1 }
         cols: 60
@@ -14,9 +26,11 @@ test "TestApp renders ViewFrame lines and statusline" {
             dirty: true
             mode_name: "blood"
             cursor: typo.core.TextPos { line: 2, col: 5 }
-            selection_count: 1
+            selection_count: 2
             message: "Saved"
         }
+        prefix_hint: .None
+        search_prompt: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(60, 5)
@@ -27,13 +41,58 @@ test "TestApp renders ViewFrame lines and statusline" {
     assert app.contains("namespace demo")
     assert app.contains("pub fn main() {}")
     assert app.row(4).contains("demo.blood *")
-    assert app.row(4).contains("[blood]")
+    assert app.row(4).contains("2 sels")
     assert app.row(4).contains("2:5")
 }
 
+test "TestApp renders Helix-style prefix hint popup and search prompt" {
+    let entries: Vec<typo.core.PrefixHintEntry> = []
+    entries.push(typo.core.PrefixHintEntry { chord: "C-s", title: "Save buffer", is_prefix: false })
+    entries.push(typo.core.PrefixHintEntry { chord: "C-c", title: "Exit typo", is_prefix: false })
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 2 }
+        cols: 60
+        rows: 12
+        lines: []
+        status: typo.proto.StatusModel {
+            buffer_name: "*scratch*"
+            dirty: false
+            mode_name: "fundamental"
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: "C-x -"
+        }
+        prefix_hint: .Some(typo.proto.PrefixHintOverlay {
+            title: "Global (C-x)"
+            trail: "C-x"
+            entries: move entries
+        })
+        search_prompt: .Some(typo.proto.SearchPrompt {
+            forward: true
+            query: "blood"
+            found: true
+        })
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(60, 12)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.contains("Global (C-x)")
+    assert app.contains("Save buffer")
+    assert app.contains("Exit typo")
+    assert app.contains("I-search:")
+    assert app.contains("blood")
+}
+
 test "TestApp sanitizes untrusted escape sequences in buffer text" {
+    let l1_spans: Vec<typo.proto.StyledSpan> = []
+    l1_spans.push(span("safe\x1b[31mtext", .Normal))
     let lines: Vec<typo.proto.VisibleLine> = []
-    lines.push(typo.proto.VisibleLine { line_number: 1, text: "safe\x1b[31mtext" })
+    lines.push(typo.proto.VisibleLine { line_number: 1, spans: move l1_spans })
+
     let frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 1 }
         cols: 40
@@ -47,6 +106,8 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
             selection_count: 1
             message: ""
         }
+        prefix_hint: .None
+        search_prompt: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(40, 3)
@@ -56,4 +117,31 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
 
     assert app.contains("safe")
     assert !app.row(0).contains("\x1b")
+}
+
+test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
+    let empty: Vec<u8> = []
+    let cx = translate_event(
+        terminal.Event.Key { code: 120u32, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    match cx {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.ctrl(120)
+        _ => assert false
+    }
+
+    let rel = translate_event(
+        terminal.Event.Key { code: 120u32, mods: terminal.MOD_CTRL, kind: terminal.KEY_RELEASE },
+        empty.view_of(),
+    )
+    assert rel.is_none()
+
+    let nul = translate_event(
+        terminal.Event.Key { code: 0u32, mods: 0u8, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    match nul {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.ctrl(32)
+        _ => assert false
+    }
 }

@@ -1,0 +1,176 @@
+namespace typo.core
+
+test "changeset applies multi-cursor edits and produces exact inverse" {
+    let r = Rope.from_str("foo bar foo baz")
+    let edits: Vec<Edit> = []
+    edits.push(Edit { start: 0, end: 3, inserted: "hello" })
+    edits.push(Edit { start: 8, end: 11, inserted: "world" })
+    let cs = ChangeSet { edits: move edits }
+
+    let inv = r.apply_changeset(cs)?
+    assert r.to_str() == "hello bar world baz"
+
+    let _ = r.apply_changeset(inv)?
+    assert r.to_str() == "foo bar foo baz"
+}
+
+test "selections normalize merges overlapping and preserves primary" {
+    let raw: Vec<Selection> = []
+    raw.push(Selection { anchor: 10, head: 15, active: true, sticky_col: 0 })
+    raw.push(Selection { anchor: 2, head: 6, active: true, sticky_col: 0 })
+    raw.push(Selection { anchor: 5, head: 8, active: true, sticky_col: 0 })
+
+    let sels = Selections.normalize(move raw, 0)
+    assert sels.len() == 2
+    assert sels.items[0].start() == 2
+    assert sels.items[0].end() == 8
+    assert sels.items[1].start() == 10
+    assert sels.items[1].end() == 15
+    assert sels.primary == 1
+}
+
+test "buffer multi-cursor edit, kill ring, and undo tree" {
+    let b = Buffer.from_file(BufferId { raw: 1 }, "test.blood", "alpha\nbeta\ngamma")
+    let kr = KillRing.new()
+    assert !b.is_dirty()
+
+    // Two cursors: start of line 0 (0) and start of line 1 (6)
+    let sels = Selections.single(0).add_selection(Selection.caret(6))
+    assert sels.len() == 2
+
+    // Insert prefix at both cursors atomically
+    sels = b.insert_text(sels, "// ")?
+    assert b.rope.to_str() == "// alpha\n// beta\ngamma"
+    assert b.is_dirty()
+    assert sels.items[0].head == 3
+    assert sels.items[1].head == 12
+
+    // Kill to end of line at both cursors
+    let (after_kill, killed) = b.kill_line(sels)?
+    sels = move after_kill
+    kr.push(move killed, true)
+    assert b.rope.to_str() == "// \n// \ngamma"
+
+    // Yank back 1-to-1
+    let latest = kr.latest()
+    if latest is .Some(entry) {
+        sels = b.yank(sels, entry)?
+    }
+    assert b.rope.to_str() == "// alpha\n// beta\ngamma"
+
+    // Undo all 3 steps -> back to clean state!
+    let _ = b.undo()?
+    assert b.rope.to_str() == "// \n// \ngamma"
+    let _ = b.undo()?
+    assert b.rope.to_str() == "// alpha\n// beta\ngamma"
+    let _ = b.undo()?
+    assert b.rope.to_str() == "alpha\nbeta\ngamma"
+    assert !b.is_dirty()
+
+    // Redo restores step 1
+    let _ = b.redo()?
+    assert b.rope.to_str() == "// alpha\n// beta\ngamma"
+    assert b.is_dirty()
+}
+
+test "buffer incremental search forward and backward with wrap" {
+    let b = Buffer.from_file(BufferId { raw: 2 }, "s.txt", "one two one three one")
+    assert b.find_next("one", 0) == .Some((0, 3))
+    assert b.find_next("one", 1) == .Some((8, 11))
+    assert b.find_next("one", 19) == .Some((0, 3))
+    assert b.find_prev("one", 18) == .Some((8, 11))
+    assert b.find_prev("one", 0) == .Some((18, 21))
+}
+
+test "keymap trie resolves Emacs chords and generates prefix hints" {
+    let km = default_emacs_keymap()
+
+    let single: Vec<KeyEvent> = []
+    single.push(KeyEvent.ctrl(102))
+    match km.resolve(single.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "cursor.char-forward"
+        _ => assert false
+    }
+
+    let cx_only: Vec<KeyEvent> = []
+    cx_only.push(KeyEvent.ctrl(120))
+    match km.resolve(cx_only.view_of()) {
+        KeyLookup.Prefix { title, hints } => {
+            assert title == "Global (C-x)"
+            assert hints.len() >= 4
+            assert hints[0].chord == "C-s"
+            assert hints[0].title == "Save buffer"
+        }
+        _ => assert false
+    }
+
+    let cx_cs: Vec<KeyEvent> = []
+    cx_cs.push(KeyEvent.ctrl(120))
+    cx_cs.push(KeyEvent.ctrl(115))
+    match km.resolve(cx_cs.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "file.save"
+        _ => assert false
+    }
+}
+
+test "property: undo/redo round-trip preserves buffer content and dirty state" {
+    let words = ["a", "xy", "\n", "é", "🦀", "hello"]
+    verify.property(seed: 9001, trials: 80) { mut t =>
+        let b = Buffer.from_file(BufferId { raw: 7 }, "p.txt", "start\nend")
+        let sels = Selections.single(0)
+        let history: Vec<str> = []
+        history.push(b.rope.to_str())
+
+        let steps = t.uint_span(1, 15)
+        let ok = true
+        let i: u64 = 0
+        while i < steps && ok {
+            let len = b.rope.byte_len()
+            let off = t.uint_span(0, len)
+            while off > 0 && !b.rope.is_char_boundary(off) {
+                off = off - 1
+            }
+            sels = Selections.single(off)
+            let w = words[t.pick(words.len())]
+            let edited = try {
+                sels = b.insert_text(sels, w)?
+                true
+            } catch {
+                Error.OutOfBounds { .. } | Error.InvalidCharBoundary { .. } | Error.InvalidRange { .. } | Error.UnsortedEdits | Error.OverlappingEdits => false
+            }
+            if !edited {
+                ok = false
+            } else {
+                history.push(b.rope.to_str())
+            }
+            i = i + 1
+        }
+
+        // Walk all the way back to root
+        let idx = history.len() - 1
+        while idx > 0 && ok {
+            idx = idx - 1
+            let u = try { b.undo()? } catch {
+                Error.OutOfBounds { .. } | Error.InvalidCharBoundary { .. } | Error.InvalidRange { .. } | Error.UnsortedEdits | Error.OverlappingEdits => .None
+            }
+            if u.is_none() || b.rope.to_str() != history[idx] {
+                ok = false
+            }
+        }
+        if ok && b.is_dirty() {
+            ok = false
+        }
+
+        // Walk all the way forward with redo
+        while idx + 1 < history.len() && ok {
+            idx = idx + 1
+            let r = try { b.redo()? } catch {
+                Error.OutOfBounds { .. } | Error.InvalidCharBoundary { .. } | Error.InvalidRange { .. } | Error.UnsortedEdits | Error.OverlappingEdits => .None
+            }
+            if r.is_none() || b.rope.to_str() != history[idx] {
+                ok = false
+            }
+        }
+        ok
+    }
+}

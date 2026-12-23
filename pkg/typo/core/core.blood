@@ -1,5 +1,14 @@
 namespace typo.core
 
+@derive(Copy, Eq)
+pub enum Error {
+    OutOfBounds { index: u64, len: u64 }
+    InvalidCharBoundary { offset: u64 }
+    InvalidRange { start: u64, end: u64 }
+    UnsortedEdits
+    OverlappingEdits
+}
+
 @derive(Copy, Eq, Hash)
 pub struct BufferId {
     pub raw: u64

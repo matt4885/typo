@@ -1,66 +1,580 @@
 namespace typo.server
 
+priv const SCROLLOFF: u64 = 3
+
+priv struct SearchState {
+    forward: bool
+    query: str
+    origin_sels: typo.core.Selections
+    origin_scroll: u64
+    active_match: Option<(u64, u64)>
+}
+
 pub struct Session {
-    pub rev: typo.core.Revision
+    pub buffer: typo.core.Buffer
+    pub selections: typo.core.Selections
+    pub kill_ring: typo.core.KillRing
+    pub keymap: typo.core.KeymapTrie
+    pub pending_keys: Vec<typo.core.KeyEvent>
+    pub scroll_line: u64
+    pub recenter_phase: u8
     pub cols: u32
     pub rows: u32
-    pub buffer_name: str
-    pub buffer_text: str
-    pub dirty: bool
+    pub rev: typo.core.Revision
     pub message: str
     pub closed: bool
+    priv search: Option<SearchState>
 }
 
 pub fn Session.new() -> Session {
     Session {
-        rev: typo.core.Revision.zero()
+        buffer: typo.core.Buffer.new_scratch(typo.core.BufferId { raw: 1 })
+        selections: typo.core.Selections.single(0)
+        kill_ring: typo.core.KillRing.new()
+        keymap: typo.core.default_emacs_keymap()
+        pending_keys: []
+        scroll_line: 0
+        recenter_phase: 0u8
         cols: 80
         rows: 24
-        buffer_name: "*scratch*"
-        buffer_text: ""
-        dirty: false
-        message: "Welcome to typo"
+        rev: typo.core.Revision.zero()
+        message: "C-x for menu  |  C-s search  |  C-x C-c quit"
         closed: false
+        search: .None
     }
 }
 
 pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let text = std.sys.Fs.read_text(path)?
-    s.buffer_name = path.clone()
-    s.buffer_text = move text
-    s.dirty = false
+    if std.sys.Fs.exists(path)? {
+        let text = std.sys.Fs.read_text(path)?
+        s.buffer = typo.core.Buffer.from_file(typo.core.BufferId { raw: 1 }, path, text)
+        s.message = "Opened ${path}"
+    } else {
+        s.buffer = typo.core.Buffer.from_file(typo.core.BufferId { raw: 1 }, path, "")
+        s.message = "New file ${path}"
+    }
+    s.selections = typo.core.Selections.single(0)
+    s.scroll_line = 0
+    s.pending_keys.clear()
+    s.search = .None
     s.rev = typo.core.Revision.next(s.rev)
-    s.message = "Opened $path"
+}
+
+pub fn Session.save_file(mut s: Session) needs { std.sys.Fs } {
+    let target = match s.buffer.path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Buffer has no file path (*scratch*)"
+            return
+        }
+    }
+    let text = s.buffer.rope.to_str()
+    let byte_count = text.len()
+    let ok = try {
+        std.sys.write_text(target, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok {
+        s.buffer.mark_saved()
+        s.message = "Wrote ${target} (${byte_count} bytes)"
+    } else {
+        s.message = "Failed to save ${target}"
+    }
+}
+
+priv fn viewport_height(s: Session) -> u64 {
+    let reserved: u64 = if s.search.is_some() { 2 } else { 1 }
+    let r = s.rows.to_u64()
+    if r > reserved { r - reserved } else { 1 }
+}
+
+priv fn ensure_cursor_visible(mut s: Session) {
+    let vh = viewport_height(s)
+    let primary = s.selections.primary_sel()
+    let cursor_line = s.buffer.rope.byte_to_line(primary.head) ?? 0
+    let margin = if vh > SCROLLOFF * 2 { SCROLLOFF } else { 0 }
+
+    if cursor_line < s.scroll_line + margin {
+        s.scroll_line = if cursor_line > margin { cursor_line - margin } else { 0 }
+    } else if cursor_line + margin >= s.scroll_line + vh {
+        let want = cursor_line + margin + 1
+        s.scroll_line = if want > vh { want - vh } else { 0 }
+    }
+}
+
+priv fn recenter_viewport(mut s: Session) {
+    let vh = viewport_height(s)
+    let primary = s.selections.primary_sel()
+    let cursor_line = s.buffer.rope.byte_to_line(primary.head) ?? 0
+    if s.recenter_phase == 0u8 {
+        let half = vh / 2
+        s.scroll_line = if cursor_line > half { cursor_line - half } else { 0 }
+        s.recenter_phase = 1u8
+    } else if s.recenter_phase == 1u8 {
+        s.scroll_line = cursor_line
+        s.recenter_phase = 2u8
+    } else {
+        s.scroll_line = if cursor_line + 1 > vh { cursor_line + 1 - vh } else { 0 }
+        s.recenter_phase = 0u8
+    }
+}
+
+priv fn format_trail(keys: Vec<typo.core.KeyEvent>) -> str {
+    let parts: Vec<str> = []
+    for k in keys {
+        parts.push(k.format_label())
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn style_at_offset(
+    s: Session,
+    byte_off: u64,
+) -> typo.proto.SpanKind {
+    // Priority: PrimaryCursor > SecondaryCursor > SearchMatch > Selection > Normal
+    let i: u64 = 0
+    for sel in s.selections.items {
+        if sel.head == byte_off {
+            if i == s.selections.primary {
+                return .PrimaryCursor
+            }
+            return .SecondaryCursor
+        }
+        i = i + 1
+    }
+    if s.search is .Some(st) {
+        if st.active_match is .Some((ms, me)) {
+            if byte_off >= ms && byte_off < me {
+                return .SearchMatch
+            }
+        }
+    }
+    for sel in s.selections.items {
+        if sel.active && byte_off >= sel.start() && byte_off < sel.end() {
+            return .Selection
+        }
+    }
+    .Normal
+}
+
+priv fn build_visible_line(s: Session, line_idx: u64) -> typo.proto.VisibleLine {
+    let line_start = s.buffer.rope.line_to_byte(line_idx) ?? 0
+    let line_end = s.buffer.rope.line_end_byte(line_idx) ?? line_start
+    let text = s.buffer.rope.slice(line_start, line_end) ?? ""
+
+    let spans: Vec<typo.proto.StyledSpan> = []
+    let pos: u64 = 0
+    let text_len = text.len()
+    let cur_kind: Option<typo.proto.SpanKind> = .None
+    let run_start: u64 = 0
+
+    while pos < text_len {
+        let next = pos + 1
+        while next < text_len && !text.is_char_boundary(next) {
+            next = next + 1
+        }
+        let kind = style_at_offset(s, line_start + pos)
+        match cur_kind {
+            .None => {
+                cur_kind = .Some(kind)
+                run_start = pos
+            }
+            .Some(prev_kind) => {
+                if prev_kind != kind {
+                    let seg: view str = text[run_start..pos]
+                    let buf = std.bytes.Bytes.with_capacity(pos - run_start)
+                    buf.push_str(seg)
+                    let owned = std.text.from_utf8_lossy(buf.view_of())
+                    spans.push(typo.proto.StyledSpan { text: move owned, kind: prev_kind })
+                    cur_kind = .Some(kind)
+                    run_start = pos
+                }
+            }
+        }
+        pos = next
+    }
+
+    if cur_kind is .Some(last_kind) {
+        let seg: view str = text[run_start..text_len]
+        let buf = std.bytes.Bytes.with_capacity(text_len - run_start)
+        buf.push_str(seg)
+        let owned = std.text.from_utf8_lossy(buf.view_of())
+        spans.push(typo.proto.StyledSpan { text: move owned, kind: last_kind })
+    }
+
+    // If a cursor sits at EOL (byte offset == line_end), emit a 1-cell cursor block
+    let eol_kind = style_at_offset(s, line_end)
+    if eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor {
+        spans.push(typo.proto.StyledSpan { text: " ", kind: eol_kind })
+    }
+
+    typo.proto.VisibleLine { line_number: line_idx + 1, spans: move spans }
 }
 
 pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
-    let raw_lines = s.buffer_text.lines()
+    let vh = viewport_height(s)
+    let lc = s.buffer.rope.line_count()
     let lines: Vec<typo.proto.VisibleLine> = []
-    let line_no: u64 = 1
-    for line in move raw_lines {
-        lines.push(typo.proto.VisibleLine { line_number: line_no, text: move line })
-        line_no = line_no + 1
+    let row: u64 = 0
+    while row < vh && s.scroll_line + row < lc {
+        lines.push(build_visible_line(s, s.scroll_line + row))
+        row = row + 1
     }
-    if lines.is_empty() {
-        lines.push(typo.proto.VisibleLine { line_number: 1, text: "" })
+
+    let primary = s.selections.primary_sel()
+    let pos = s.buffer.rope.byte_to_pos(primary.head) ?? typo.core.TextPos { line: 0, col: 0 }
+    let display_pos = typo.core.TextPos { line: pos.line + 1, col: pos.col + 1 }
+
+    let prefix_hint: Option<typo.proto.PrefixHintOverlay> = if !s.pending_keys.is_empty() {
+        match s.keymap.resolve(s.pending_keys.view_of()) {
+            typo.core.KeyLookup.Prefix { title, hints } => {
+                .Some(typo.proto.PrefixHintOverlay {
+                    title: move title
+                    trail: format_trail(s.pending_keys)
+                    entries: move hints
+                })
+            }
+            _ => .None
+        }
+    } else {
+        .None
     }
+
+    let search_prompt: Option<typo.proto.SearchPrompt> = match s.search {
+        .Some(st) => .Some(typo.proto.SearchPrompt {
+            forward: st.forward
+            query: st.query.clone()
+            found: st.query.is_empty() || st.active_match.is_some()
+        })
+        .None => .None
+    }
+
     typo.proto.ViewFrame {
         rev: s.rev
         cols: s.cols
         rows: s.rows
         lines: move lines
         status: typo.proto.StatusModel {
-            buffer_name: s.buffer_name.clone()
-            dirty: s.dirty
+            buffer_name: s.buffer.name.clone()
+            dirty: s.buffer.is_dirty()
             mode_name: "fundamental"
-            cursor: typo.core.TextPos { line: 1, col: 1 }
-            selection_count: 1
+            cursor: display_pos
+            selection_count: s.selections.len()
             message: s.message.clone()
+        }
+        prefix_hint: move prefix_hint
+        search_prompt: move search_prompt
+    }
+}
+
+priv fn update_search_match(mut s: Session, advance: bool) {
+    let st = match std.mem.take(mut s.search) {
+        .Some(v) => v
+        .None => return
+    }
+    if st.query.is_empty() {
+        st.active_match = .None
+        s.selections = st.origin_sels.clone_sels()
+        s.search = .Some(move st)
+        return
+    }
+    let anchor = if advance {
+        match st.active_match {
+            .Some((ms, _)) => if st.forward { ms + 1 } else { ms }
+            .None => s.selections.primary_sel().head
+        }
+    } else {
+        st.origin_sels.primary_sel().head
+    }
+    let hit = if st.forward {
+        s.buffer.find_next(st.query, anchor)
+    } else {
+        s.buffer.find_prev(st.query, anchor)
+    }
+    st.active_match = hit
+    if hit is .Some((ms, _)) {
+        s.selections = typo.core.Selections.single(ms)
+        ensure_cursor_visible(mut s)
+        s.message = ""
+    } else {
+        s.message = "Failing I-search: ${st.query}"
+    }
+    s.search = .Some(move st)
+}
+
+priv fn handle_search_key(mut s: Session, key: typo.core.KeyEvent) {
+    // C-g cancels search and restores original position
+    if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            s.selections = move st.origin_sels
+            s.scroll_line = st.origin_scroll
+        }
+        s.message = "Quit"
+        return
+    }
+    // Enter commits search at current match
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        s.search = .None
+        s.message = ""
+        return
+    }
+    // C-s searches forward next
+    if key == typo.core.KeyEvent.ctrl(115) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            st.forward = true
+            s.search = .Some(move st)
+            update_search_match(mut s, true)
+        }
+        return
+    }
+    // C-r searches backward prev
+    if key == typo.core.KeyEvent.ctrl(114) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            st.forward = false
+            s.search = .Some(move st)
+            update_search_match(mut s, true)
+        }
+        return
+    }
+    // Backspace removes last character from query
+    if key == typo.core.KeyEvent.plain(.Backspace) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            let n = st.query.len()
+            if n > 0 {
+                let prev = n - 1
+                while prev > 0 && !st.query.is_char_boundary(prev) {
+                    prev = prev - 1
+                }
+                let trimmed: view str = st.query[0..prev]
+                let buf = std.bytes.Bytes.with_capacity(prev)
+                buf.push_str(trimmed)
+                st.query = std.text.from_utf8_lossy(buf.view_of())
+            }
+            s.search = .Some(move st)
+            update_search_match(mut s, false)
+        }
+        return
+    }
+    // Printable char appends to query
+    if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+        if key.code is typo.core.KeyCode.Char(c) {
+            if std.mem.take(mut s.search) is .Some(st) {
+                std.text.push_scalar(mut st.query, c)
+                s.search = .Some(move st)
+                update_search_match(mut s, false)
+            }
+            return
+        }
+    }
+    // Any other command key commits search and falls through
+    s.search = .None
+}
+
+priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
+    let is_kill_cmd = name == "edit.kill-line"
+        || name == "edit.kill-region"
+        || name == "edit.kill-word-forward"
+        || name == "edit.kill-word-backward"
+    if !is_kill_cmd {
+        s.kill_ring.break_chain()
+    }
+    if name != "view.recenter" {
+        s.recenter_phase = 0u8
+    }
+
+    if name == "cursor.char-forward" {
+        s.selections = typo.core.move_char_forward(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "cursor.char-backward" {
+        s.selections = typo.core.move_char_backward(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "cursor.line-down" {
+        s.selections = typo.core.move_line_delta(s.selections, s.buffer.rope, 1)
+        s.message = ""
+    } else if name == "cursor.line-up" {
+        s.selections = typo.core.move_line_delta(s.selections, s.buffer.rope, -1)
+        s.message = ""
+    } else if name == "cursor.line-start" {
+        s.selections = typo.core.move_line_start(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "cursor.line-end" {
+        s.selections = typo.core.move_line_end(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "cursor.word-forward" {
+        s.selections = typo.core.move_word_forward(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "cursor.word-backward" {
+        s.selections = typo.core.move_word_backward(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "cursor.page-down" {
+        let step = viewport_height(s).to_i64()
+        s.selections = typo.core.move_line_delta(s.selections, s.buffer.rope, step)
+        s.message = ""
+    } else if name == "cursor.page-up" {
+        let step = viewport_height(s).to_i64()
+        s.selections = typo.core.move_line_delta(s.selections, s.buffer.rope, -step)
+        s.message = ""
+    } else if name == "cursor.buffer-start" {
+        s.selections = typo.core.move_buffer_start(s.selections)
+        s.message = ""
+    } else if name == "cursor.buffer-end" {
+        s.selections = typo.core.move_buffer_end(s.selections, s.buffer.rope)
+        s.message = ""
+    } else if name == "view.recenter" {
+        recenter_viewport(mut s)
+        return
+    } else if name == "edit.newline" {
+        s.selections = s.buffer.insert_text(s.selections, "\n") ?? s.selections.clone_sels()
+        s.message = ""
+    } else if name == "edit.tab" {
+        s.selections = s.buffer.insert_text(s.selections, "    ") ?? s.selections.clone_sels()
+        s.message = ""
+    } else if name == "edit.delete-backward" {
+        s.selections = s.buffer.delete_backward(s.selections) ?? s.selections.clone_sels()
+        s.message = ""
+    } else if name == "edit.delete-forward" {
+        s.selections = s.buffer.delete_forward(s.selections) ?? s.selections.clone_sels()
+        s.message = ""
+    } else if name == "edit.kill-line" {
+        let pair = s.buffer.kill_line(s.selections) ?? (s.selections.clone_sels(), [])
+        s.selections = move pair.0
+        s.kill_ring.push(move pair.1, true)
+        s.message = ""
+    } else if name == "edit.kill-region" {
+        let pair = s.buffer.kill_region(s.selections) ?? (s.selections.clone_sels(), [])
+        s.selections = move pair.0
+        s.kill_ring.push(move pair.1, true)
+        s.message = ""
+    } else if name == "edit.copy-region" {
+        let copied = s.buffer.copy_region(s.selections) ?? []
+        s.kill_ring.push(move copied, false)
+        s.selections.collapse_to_primary()
+        s.message = "Copied to kill ring"
+    } else if name == "edit.kill-word-forward" {
+        let pair = s.buffer.kill_word_forward(s.selections) ?? (s.selections.clone_sels(), [])
+        s.selections = move pair.0
+        s.kill_ring.push(move pair.1, true)
+        s.message = ""
+    } else if name == "edit.kill-word-backward" {
+        let pair = s.buffer.kill_word_backward(s.selections) ?? (s.selections.clone_sels(), [])
+        s.selections = move pair.0
+        s.kill_ring.push(move pair.1, true)
+        s.message = ""
+    } else if name == "edit.yank" {
+        if s.kill_ring.latest() is .Some(entry) {
+            s.selections = s.buffer.yank(s.selections, entry) ?? s.selections.clone_sels()
+            s.message = ""
+        } else {
+            s.message = "Kill ring is empty"
+        }
+    } else if name == "edit.undo" {
+        let undone = s.buffer.undo() ?? .None
+        if undone is .Some(restored) {
+            s.selections = move restored
+            s.message = "Undo"
+        } else {
+            s.message = "No further undo information"
+        }
+    } else if name == "edit.redo" {
+        let redone = s.buffer.redo() ?? .None
+        if redone is .Some(restored) {
+            s.selections = move restored
+            s.message = "Redo"
+        } else {
+            s.message = "No further redo information"
+        }
+    } else if name == "selection.toggle-mark" {
+        s.selections.toggle_mark()
+        s.message = if s.selections.has_active_region() { "Mark set" } else { "Mark deactivated" }
+    } else if name == "selection.swap-point-mark" {
+        s.selections.swap_point_mark()
+        s.message = ""
+    } else if name == "selection.select-all" {
+        let items: Vec<typo.core.Selection> = []
+        items.push(typo.core.Selection { anchor: 0, head: s.buffer.rope.byte_len(), active: true, sticky_col: 0 })
+        s.selections = typo.core.Selections { items: move items, primary: 0 }
+        s.message = "Selected whole buffer"
+    } else if name == "search.forward" {
+        s.search = .Some(SearchState {
+            forward: true
+            query: ""
+            origin_sels: s.selections.clone_sels()
+            origin_scroll: s.scroll_line
+            active_match: .None
+        })
+        s.message = ""
+        return
+    } else if name == "search.backward" {
+        s.search = .Some(SearchState {
+            forward: false
+            query: ""
+            origin_sels: s.selections.clone_sels()
+            origin_scroll: s.scroll_line
+            active_match: .None
+        })
+        s.message = ""
+        return
+    } else if name == "file.save" {
+        s.save_file()
+    } else if name == "editor.quit-action" {
+        s.pending_keys.clear()
+        s.search = .None
+        s.selections.collapse_to_primary()
+        s.message = "Quit"
+    } else if name == "editor.exit" {
+        s.closed = true
+    } else {
+        s.message = "Unknown command: ${name}"
+    }
+
+    ensure_cursor_visible(mut s)
+}
+
+priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    if s.search.is_some() {
+        handle_search_key(mut s, key)
+        return
+    }
+
+    // Universal C-g always cancels an active prefix immediately
+    if !s.pending_keys.is_empty() && key == typo.core.KeyEvent.ctrl(103) {
+        s.pending_keys.clear()
+        s.message = "Quit"
+        return
+    }
+
+    s.pending_keys.push(key)
+    let lookup = s.keymap.resolve(s.pending_keys.view_of())
+    match lookup {
+        typo.core.KeyLookup.Prefix { title: _, hints: _ } => {
+            s.message = "${format_trail(s.pending_keys)} -"
+        }
+        typo.core.KeyLookup.Command { name, title: _ } => {
+            s.pending_keys.clear()
+            run_command(mut s, name)
+        }
+        typo.core.KeyLookup.Unbound => {
+            let was_single = s.pending_keys.len() == 1
+            let trail_str = format_trail(s.pending_keys)
+            s.pending_keys.clear()
+            if was_single && !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+                if key.code is typo.core.KeyCode.Char(c) {
+                    let ch = std.text.from_scalar(c)
+                    s.kill_ring.break_chain()
+                    s.selections = s.buffer.insert_text(s.selections, ch) ?? s.selections.clone_sels()
+                    s.message = ""
+                    ensure_cursor_visible(mut s)
+                    return
+                }
+            }
+            s.message = "${trail_str} is undefined"
         }
     }
 }
 
-pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<typo.proto.ServerMsg> {
+pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<typo.proto.ServerMsg> needs { std.sys.Fs } {
     match move ev {
         typo.proto.ClientEvent.Hello { kind: _, cols, rows } => {
             s.cols = cols
@@ -71,16 +585,24 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.Resize { cols, rows } => {
             s.cols = cols
             s.rows = rows
+            ensure_cursor_visible(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
-        typo.proto.ClientEvent.Key(_) => {
+        typo.proto.ClientEvent.Key(key) => {
+            handle_key(mut s, key)
             s.rev = typo.core.Revision.next(s.rev)
-            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+            if s.closed {
+                .Some(typo.proto.ServerMsg.Shutdown)
+            } else {
+                .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+            }
         }
         typo.proto.ClientEvent.Paste(text) => {
-            s.buffer_text.push(text)
-            s.dirty = true
+            s.pending_keys.clear()
+            s.kill_ring.break_chain()
+            s.selections = s.buffer.insert_text(s.selections, text) ?? s.selections.clone_sels()
+            ensure_cursor_visible(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
@@ -95,7 +617,7 @@ pub fn run_in_process(
     mut s: Session,
     rx: std.sync.Channel<typo.proto.ClientEvent>,
     tx: std.sync.Sink<typo.proto.ServerMsg>,
-) {
+) needs { std.sys.Fs } {
     loop {
         let ev = try { rx.recv()? } catch { std.sync.ChannelClosed => { break } }
         let out = s.step(move ev)

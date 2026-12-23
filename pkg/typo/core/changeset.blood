@@ -1,0 +1,114 @@
+namespace typo.core
+
+pub struct Edit {
+    pub start: u64
+    pub end: u64
+    pub inserted: str
+}
+
+pub struct ChangeSet {
+    pub edits: Vec<Edit>
+}
+
+pub fn ChangeSet.empty() -> ChangeSet {
+    ChangeSet { edits: [] }
+}
+
+pub fn ChangeSet.single(start: u64, end: u64, move inserted: str) -> ChangeSet {
+    let edits: Vec<Edit> = []
+    edits.push(Edit { start: start, end: end, inserted: move inserted })
+    ChangeSet { edits: move edits }
+}
+
+pub fn ChangeSet.is_empty(cs: ChangeSet) -> bool {
+    cs.edits.is_empty()
+}
+
+pub fn ChangeSet.clone_cs(cs: ChangeSet) -> ChangeSet {
+    let out: Vec<Edit> = []
+    for e in cs.edits {
+        out.push(Edit { start: e.start, end: e.end, inserted: e.inserted.clone() })
+    }
+    ChangeSet { edits: move out }
+}
+
+/// Apply a sorted, non-overlapping `ChangeSet` to `r` and return its exact inverse.
+pub fn Rope.apply_changeset(mut r: Rope, cs: ChangeSet) -> ChangeSet fails { Error } {
+    let doc_len = r.byte_len()
+    let prev_end: u64 = 0
+    let first = true
+    for e in cs.edits {
+        if e.start > e.end {
+            fail Error.InvalidRange { start: e.start, end: e.end }
+        }
+        if e.end > doc_len {
+            fail Error.OutOfBounds { index: e.end, len: doc_len }
+        }
+        if !r.is_char_boundary(e.start) {
+            fail Error.InvalidCharBoundary { offset: e.start }
+        }
+        if !r.is_char_boundary(e.end) {
+            fail Error.InvalidCharBoundary { offset: e.end }
+        }
+        if !first {
+            if e.start < prev_end {
+                fail Error.OverlappingEdits
+            }
+        }
+        prev_end = e.end
+        first = false
+    }
+
+    // Build inverse edits in post-edit coordinates before mutating
+    let inv_edits: Vec<Edit> = []
+    let delta: i64 = 0
+    for e in cs.edits {
+        let deleted = r.slice(e.start, e.end)?
+        let post_start = (e.start.to_i64() + delta).to_u64()
+        let ins_len = e.inserted.len()
+        let del_len = e.end - e.start
+        inv_edits.push(Edit {
+            start: post_start
+            end: post_start + ins_len
+            inserted: move deleted
+        })
+        delta = delta + ins_len.to_i64() - del_len.to_i64()
+    }
+
+    // Apply edits from back to front so earlier offsets stay valid
+    let idx = cs.edits.len()
+    while idx > 0 {
+        idx = idx - 1
+        let e = cs.edits[idx]
+        r.replace_range(e.start, e.end, e.inserted)?
+    }
+
+    ChangeSet { edits: move inv_edits }
+}
+
+/// Map a pre-edit byte offset forward into post-edit coordinates.
+/// When `assoc_after` is true, an offset at an insertion point moves after the inserted text.
+pub fn ChangeSet.map_offset(cs: ChangeSet, offset: u64, assoc_after: bool) -> u64 {
+    let delta: i64 = 0
+    for e in cs.edits {
+        if offset < e.start {
+            break
+        }
+        let ins_len = e.inserted.len()
+        let del_len = e.end - e.start
+        if e.start == e.end {
+            // Pure insertion
+            if offset == e.start && !assoc_after {
+                break
+            }
+            delta = delta + ins_len.to_i64()
+        } else if offset >= e.end {
+            delta = delta + ins_len.to_i64() - del_len.to_i64()
+        } else {
+            // Offset fell strictly inside replaced range
+            let post_start = (e.start.to_i64() + delta).to_u64()
+            return if assoc_after { post_start + ins_len } else { post_start }
+        }
+    }
+    (offset.to_i64() + delta).to_u64()
+}

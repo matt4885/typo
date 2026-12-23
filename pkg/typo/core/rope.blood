@@ -1,0 +1,839 @@
+namespace typo.core
+
+priv const TARGET_LEAF_BYTES: u64 = 256
+priv const MAX_LEAF_BYTES: u64 = 512
+priv const MAX_CHILDREN: u64 = 8
+
+@derive(Copy, Eq)
+pub struct TextMetrics {
+    pub bytes: u64
+    pub chars: u64
+    pub lines: u64
+    pub utf16_units: u64
+}
+
+pub fn TextMetrics.zero() -> TextMetrics {
+    TextMetrics { bytes: 0, chars: 0, lines: 0, utf16_units: 0 }
+}
+
+pub fn TextMetrics.add(a: TextMetrics, b: TextMetrics) -> TextMetrics {
+    TextMetrics {
+        bytes: a.bytes + b.bytes
+        chars: a.chars + b.chars
+        lines: a.lines + b.lines
+        utf16_units: a.utf16_units + b.utf16_units
+    }
+}
+
+pub fn TextMetrics.from_str(s: str) -> TextMetrics {
+    let n = s.len()
+    let chars: u64 = 0
+    let lines: u64 = 0
+    let utf16: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 10u8 {
+            lines = lines + 1
+        }
+        // UTF-8 leading bytes satisfy (b & 0xC0) != 0x80
+        if (b & 192u8) != 128u8 {
+            chars = chars + 1
+            if b >= 240u8 {
+                utf16 = utf16 + 2
+            } else {
+                utf16 = utf16 + 1
+            }
+        }
+        i = i + 1
+    }
+    TextMetrics { bytes: n, chars: chars, lines: lines, utf16_units: utf16 }
+}
+
+priv enum RopeNode {
+    Leaf { text: str, metrics: TextMetrics }
+    Branch { children: Vec<RopeNode>, metrics: TextMetrics }
+}
+
+priv fn node_metrics(n: RopeNode) -> TextMetrics {
+    match n {
+        RopeNode.Leaf { text: _, metrics } => metrics
+        RopeNode.Branch { children: _, metrics } => metrics
+    }
+}
+
+priv fn make_leaf(move text: str) -> RopeNode {
+    let m = TextMetrics.from_str(text)
+    RopeNode.Leaf { text: move text, metrics: m }
+}
+
+priv fn make_branch(move children: Vec<RopeNode>) -> RopeNode {
+    let m = TextMetrics.zero()
+    for c in children {
+        m = TextMetrics.add(m, node_metrics(c))
+    }
+    RopeNode.Branch { children: move children, metrics: m }
+}
+
+priv fn copy_slice(s: str, a: u64, b: u64) -> str {
+    let v: view str = s[a..b]
+    let buf = std.bytes.Bytes.with_capacity(b - a)
+    buf.push_str(v)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Split a `str` into leaf nodes respecting UTF-8 char boundaries and `TARGET_LEAF_BYTES`.
+priv fn split_str_into_leaves(s: str) -> Vec<RopeNode> {
+    let out: Vec<RopeNode> = []
+    let total = s.len()
+    if total == 0 {
+        out.push(make_leaf(""))
+        return out
+    }
+    let pos: u64 = 0
+    while pos < total {
+        let remaining = total - pos
+        if remaining <= MAX_LEAF_BYTES {
+            out.push(make_leaf(copy_slice(s, pos, total)))
+            break
+        }
+        let raw_end = pos + TARGET_LEAF_BYTES
+        let end = s.floor_char_boundary(raw_end)
+        if end <= pos {
+            // Advance at least one full UTF-8 character
+            let next = pos + 1
+            while next < total && !s.is_char_boundary(next) {
+                next = next + 1
+            }
+            end = next
+        }
+        out.push(make_leaf(copy_slice(s, pos, end)))
+        pos = end
+    }
+    out
+}
+
+priv struct BuiltTree {
+    node: RopeNode
+    height: u64
+}
+
+priv fn build_from_level(move nodes: Vec<RopeNode>, height: u64) -> BuiltTree {
+    let cur = move nodes
+    let h = height
+    if cur.is_empty() {
+        return BuiltTree { node: make_leaf(""), height: 0 }
+    }
+    while cur.len() > 1 {
+        let next_level: Vec<RopeNode> = []
+        let group: Vec<RopeNode> = []
+        for item in move cur {
+            group.push(move item)
+            if group.len() == MAX_CHILDREN {
+                next_level.push(make_branch(move group))
+                group = []
+            }
+        }
+        if !group.is_empty() {
+            next_level.push(make_branch(move group))
+        }
+        cur = move next_level
+        h = h + 1
+    }
+    let root = try { cur.pop()? } catch { NotFound => make_leaf("") }
+    BuiltTree { node: move root, height: h }
+}
+
+priv fn collect_leaves(node: RopeNode, mut out: Vec<RopeNode>) {
+    match node {
+        RopeNode.Leaf { text, metrics } => {
+            if metrics.bytes > 0 {
+                out.push(RopeNode.Leaf { text: text.clone(), metrics: metrics })
+            }
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            for child in children {
+                collect_leaves(child, mut out)
+            }
+        }
+    }
+}
+
+priv fn consume_leaves(move node: RopeNode, mut out: Vec<RopeNode>) {
+    match move node {
+        RopeNode.Leaf { text, metrics } => {
+            if metrics.bytes > 0 {
+                out.push(RopeNode.Leaf { text: move text, metrics: metrics })
+            }
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            for child in move children {
+                consume_leaves(move child, mut out)
+            }
+        }
+    }
+}
+
+pub struct Rope {
+    priv root: RopeNode
+    priv height: u64
+}
+
+pub fn Rope.new() -> Rope {
+    Rope { root: make_leaf(""), height: 0 }
+}
+
+pub fn Rope.from_str(s: str) -> Rope {
+    let leaves = split_str_into_leaves(s)
+    let built = build_from_level(move leaves, 0)
+    Rope { root: move built.node, height: built.height }
+}
+
+pub fn Rope.metrics(r: Rope) -> TextMetrics {
+    node_metrics(r.root)
+}
+
+pub fn Rope.byte_len(r: Rope) -> u64 {
+    node_metrics(r.root).bytes
+}
+
+pub fn Rope.char_len(r: Rope) -> u64 {
+    node_metrics(r.root).chars
+}
+
+pub fn Rope.line_count(r: Rope) -> u64 {
+    node_metrics(r.root).lines + 1
+}
+
+pub fn Rope.utf16_len(r: Rope) -> u64 {
+    node_metrics(r.root).utf16_units
+}
+
+pub fn Rope.is_empty(r: Rope) -> bool {
+    node_metrics(r.root).bytes == 0
+}
+
+priv fn write_node_into(node: RopeNode, mut buf: std.bytes.Bytes) {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => buf.push_str(text)
+        RopeNode.Branch { children, metrics: _ } => {
+            for child in children {
+                write_node_into(child, mut buf)
+            }
+        }
+    }
+}
+
+pub fn Rope.to_str(r: Rope) -> str {
+    let buf = std.bytes.Bytes.with_capacity(r.byte_len())
+    write_node_into(r.root, mut buf)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn node_byte_at(node: RopeNode, offset: u64) -> u8 {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => text.byte(offset)
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = offset
+            for child in children {
+                let m = node_metrics(child)
+                if rem < m.bytes {
+                    return node_byte_at(child, rem)
+                }
+                rem = rem - m.bytes
+            }
+            0u8
+        }
+    }
+}
+
+pub fn Rope.byte_at(r: Rope, offset: u64) -> u8 fails { Error } {
+    let len = r.byte_len()
+    if offset >= len {
+        fail Error.OutOfBounds { index: offset, len: len }
+    }
+    node_byte_at(r.root, offset)
+}
+
+pub fn Rope.is_char_boundary(r: Rope, offset: u64) -> bool {
+    let len = r.byte_len()
+    if offset == 0 || offset == len {
+        return true
+    }
+    if offset > len {
+        return false
+    }
+    let b = node_byte_at(r.root, offset)
+    (b & 192u8) != 128u8
+}
+
+pub fn Rope.next_char_boundary(r: Rope, offset: u64) -> u64 {
+    let len = r.byte_len()
+    if offset >= len {
+        return len
+    }
+    let pos = offset + 1
+    while pos < len && !r.is_char_boundary(pos) {
+        pos = pos + 1
+    }
+    pos
+}
+
+pub fn Rope.prev_char_boundary(r: Rope, offset: u64) -> u64 {
+    if offset == 0 {
+        return 0
+    }
+    let len = r.byte_len()
+    let pos = if offset > len { len } else { offset }
+    pos = pos - 1
+    while pos > 0 && !r.is_char_boundary(pos) {
+        pos = pos - 1
+    }
+    pos
+}
+
+priv fn slice_node_into(node: RopeNode, start: u64, end: u64, mut buf: std.bytes.Bytes) {
+    if start >= end {
+        return
+    }
+    match node {
+        RopeNode.Leaf { text, metrics } => {
+            let lo = if start > metrics.bytes { metrics.bytes } else { start }
+            let hi = if end > metrics.bytes { metrics.bytes } else { end }
+            if lo < hi {
+                let v: view str = text[lo..hi]
+                buf.push_str(v)
+            }
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let cur_start = start
+            let cur_end = end
+            for child in children {
+                let len = node_metrics(child).bytes
+                if cur_start < len && cur_end > 0 {
+                    let child_end = if cur_end < len { cur_end } else { len }
+                    slice_node_into(child, cur_start, child_end, mut buf)
+                }
+                if cur_end <= len {
+                    break
+                }
+                cur_start = if cur_start > len { cur_start - len } else { 0 }
+                cur_end = cur_end - len
+            }
+        }
+    }
+}
+
+pub fn Rope.slice(r: Rope, start: u64, end: u64) -> str fails { Error } {
+    let len = r.byte_len()
+    if start > end {
+        fail Error.InvalidRange { start: start, end: end }
+    }
+    if end > len {
+        fail Error.OutOfBounds { index: end, len: len }
+    }
+    if !r.is_char_boundary(start) {
+        fail Error.InvalidCharBoundary { offset: start }
+    }
+    if !r.is_char_boundary(end) {
+        fail Error.InvalidCharBoundary { offset: end }
+    }
+    let buf = std.bytes.Bytes.with_capacity(end - start)
+    slice_node_into(r.root, start, end, mut buf)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Find the byte offset right after the `target_nl`-th newline (1-indexed newline count).
+priv fn node_line_to_byte(node: RopeNode, target_nl: u64) -> u64 {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => {
+            let seen: u64 = 0
+            let i: u64 = 0
+            let n = text.len()
+            while i < n {
+                if text.byte(i) == 10u8 {
+                    seen = seen + 1
+                    if seen == target_nl {
+                        return i + 1
+                    }
+                }
+                i = i + 1
+            }
+            n
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = target_nl
+            let byte_acc: u64 = 0
+            for child in children {
+                let m = node_metrics(child)
+                if rem <= m.lines {
+                    return byte_acc + node_line_to_byte(child, rem)
+                }
+                rem = rem - m.lines
+                byte_acc = byte_acc + m.bytes
+            }
+            byte_acc
+        }
+    }
+}
+
+pub fn Rope.line_to_byte(r: Rope, line: u64) -> u64 fails { Error } {
+    let lc = r.line_count()
+    if line > lc {
+        fail Error.OutOfBounds { index: line, len: lc }
+    }
+    if line == 0 {
+        return 0
+    }
+    if line == lc {
+        return r.byte_len()
+    }
+    node_line_to_byte(r.root, line)
+}
+
+priv fn node_byte_to_line(node: RopeNode, offset: u64) -> u64 {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => {
+            let lines: u64 = 0
+            let i: u64 = 0
+            while i < offset {
+                if text.byte(i) == 10u8 {
+                    lines = lines + 1
+                }
+                i = i + 1
+            }
+            lines
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = offset
+            let line_acc: u64 = 0
+            for child in children {
+                let m = node_metrics(child)
+                if rem <= m.bytes {
+                    return line_acc + node_byte_to_line(child, rem)
+                }
+                rem = rem - m.bytes
+                line_acc = line_acc + m.lines
+            }
+            line_acc
+        }
+    }
+}
+
+pub fn Rope.byte_to_line(r: Rope, offset: u64) -> u64 fails { Error } {
+    let len = r.byte_len()
+    if offset > len {
+        fail Error.OutOfBounds { index: offset, len: len }
+    }
+    node_byte_to_line(r.root, offset)
+}
+
+priv fn node_byte_to_char(node: RopeNode, offset: u64) -> u64 {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => {
+            let chars: u64 = 0
+            let i: u64 = 0
+            while i < offset {
+                if (text.byte(i) & 192u8) != 128u8 {
+                    chars = chars + 1
+                }
+                i = i + 1
+            }
+            chars
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = offset
+            let char_acc: u64 = 0
+            for child in children {
+                let m = node_metrics(child)
+                if rem <= m.bytes {
+                    return char_acc + node_byte_to_char(child, rem)
+                }
+                rem = rem - m.bytes
+                char_acc = char_acc + m.chars
+            }
+            char_acc
+        }
+    }
+}
+
+pub fn Rope.byte_to_char(r: Rope, offset: u64) -> u64 fails { Error } {
+    let len = r.byte_len()
+    if offset > len {
+        fail Error.OutOfBounds { index: offset, len: len }
+    }
+    if !r.is_char_boundary(offset) {
+        fail Error.InvalidCharBoundary { offset: offset }
+    }
+    node_byte_to_char(r.root, offset)
+}
+
+priv fn node_byte_to_utf16(node: RopeNode, offset: u64) -> u64 {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => {
+            let units: u64 = 0
+            let i: u64 = 0
+            while i < offset {
+                let b = text.byte(i)
+                if (b & 192u8) != 128u8 {
+                    if b >= 240u8 {
+                        units = units + 2
+                    } else {
+                        units = units + 1
+                    }
+                }
+                i = i + 1
+            }
+            units
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = offset
+            let u16_acc: u64 = 0
+            for child in children {
+                let m = node_metrics(child)
+                if rem <= m.bytes {
+                    return u16_acc + node_byte_to_utf16(child, rem)
+                }
+                rem = rem - m.bytes
+                u16_acc = u16_acc + m.utf16_units
+            }
+            u16_acc
+        }
+    }
+}
+
+pub fn Rope.byte_to_utf16_offset(r: Rope, offset: u64) -> u64 fails { Error } {
+    let len = r.byte_len()
+    if offset > len {
+        fail Error.OutOfBounds { index: offset, len: len }
+    }
+    if !r.is_char_boundary(offset) {
+        fail Error.InvalidCharBoundary { offset: offset }
+    }
+    node_byte_to_utf16(r.root, offset)
+}
+
+priv fn node_utf16_to_byte(node: RopeNode, target_u16: u64) -> u64 {
+    match node {
+        RopeNode.Leaf { text, metrics: _ } => {
+            let units: u64 = 0
+            let i: u64 = 0
+            let n = text.len()
+            while i < n && units < target_u16 {
+                let b = text.byte(i)
+                let step = if b >= 240u8 { 2u64 } else { 1u64 }
+                if units + step > target_u16 {
+                    break
+                }
+                units = units + step
+                i = i + 1
+                while i < n && (text.byte(i) & 192u8) == 128u8 {
+                    i = i + 1
+                }
+            }
+            i
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = target_u16
+            let byte_acc: u64 = 0
+            for child in children {
+                let m = node_metrics(child)
+                if rem <= m.utf16_units {
+                    return byte_acc + node_utf16_to_byte(child, rem)
+                }
+                rem = rem - m.utf16_units
+                byte_acc = byte_acc + m.bytes
+            }
+            byte_acc
+        }
+    }
+}
+
+pub fn Rope.byte_to_pos(r: Rope, offset: u64) -> TextPos fails { Error } {
+    let line = r.byte_to_line(offset)?
+    let line_start = r.line_to_byte(line)?
+    let col = r.byte_to_char(offset)? - r.byte_to_char(line_start)?
+    TextPos { line: line, col: col }
+}
+
+pub fn Rope.byte_to_utf16_pos(r: Rope, offset: u64) -> TextPos fails { Error } {
+    let line = r.byte_to_line(offset)?
+    let line_start = r.line_to_byte(line)?
+    let col = r.byte_to_utf16_offset(offset)? - r.byte_to_utf16_offset(line_start)?
+    TextPos { line: line, col: col }
+}
+
+pub fn Rope.utf16_pos_to_byte(r: Rope, pos: TextPos) -> u64 fails { Error } {
+    let lc = r.line_count()
+    if pos.line >= lc {
+        fail Error.OutOfBounds { index: pos.line, len: lc }
+    }
+    let line_start = r.line_to_byte(pos.line)?
+    let line_end = r.line_end_byte(pos.line)?
+    let start_u16 = r.byte_to_utf16_offset(line_start)?
+    let end_u16 = r.byte_to_utf16_offset(line_end)?
+    let target = start_u16 + pos.col
+    let clamped = if target > end_u16 { end_u16 } else { target }
+    node_utf16_to_byte(r.root, clamped)
+}
+
+/// Byte offset of the end of `line` (excluding any trailing `\n`).
+pub fn Rope.line_end_byte(r: Rope, line: u64) -> u64 fails { Error } {
+    let lc = r.line_count()
+    if line >= lc {
+        fail Error.OutOfBounds { index: line, len: lc }
+    }
+    let start = r.line_to_byte(line)?
+    let next_start = r.line_to_byte(line + 1)?
+    if next_start > start && node_byte_at(r.root, next_start - 1) == 10u8 {
+        next_start - 1
+    } else {
+        next_start
+    }
+}
+
+/// Content of 0-based `line`, without trailing `\n`.
+pub fn Rope.line_str(r: Rope, line: u64) -> str fails { Error } {
+    let start = r.line_to_byte(line)?
+    let end = r.line_end_byte(line)?
+    r.slice(start, end)?
+}
+
+/// Byte offset for a 0-based `(line, char_col)` clamped to the end of `line`.
+pub fn Rope.pos_to_byte(r: Rope, pos: TextPos) -> u64 fails { Error } {
+    let lc = r.line_count()
+    if pos.line >= lc {
+        fail Error.OutOfBounds { index: pos.line, len: lc }
+    }
+    let cur = r.line_to_byte(pos.line)?
+    let end = r.line_end_byte(pos.line)?
+    let col: u64 = 0
+    while col < pos.col && cur < end {
+        cur = r.next_char_boundary(cur)
+        col = col + 1
+    }
+    cur
+}
+
+/// Fast local edit when `start..end` falls completely inside a single leaf.
+priv fn try_edit_local(move node: RopeNode, start: u64, end: u64, inserted: str) -> (RopeNode, bool) {
+    match move node {
+        RopeNode.Leaf { text, metrics } => {
+            if end <= metrics.bytes {
+                let prefix: view str = text[0..start]
+                let suffix: view str = text[end..metrics.bytes]
+                let buf = std.bytes.Bytes.with_capacity(start + inserted.len() + (metrics.bytes - end))
+                buf.push_str(prefix)
+                buf.push_str(inserted)
+                buf.push_str(suffix)
+                let combined = std.text.from_utf8_lossy(buf.view_of())
+                if combined.len() <= MAX_LEAF_BYTES {
+                    return (make_leaf(move combined), true)
+                }
+                let leaves = split_str_into_leaves(combined)
+                let built = build_from_level(move leaves, 0)
+                return (move built.node, true)
+            }
+            (RopeNode.Leaf { text: move text, metrics: metrics }, false)
+        }
+        RopeNode.Branch { children, metrics } => {
+            let offset: u64 = 0
+            let idx: u64 = 0
+            let n = children.len()
+            while idx < n {
+                let child_len = node_metrics(children[idx]).bytes
+                if start >= offset && end <= offset + child_len {
+                    let local_start = start - offset
+                    let local_end = end - offset
+                    let old_child = std.Vec.replace(mut children, idx, make_leaf("")) ?? make_leaf("")
+                    let (new_child, ok) = try_edit_local(move old_child, local_start, local_end, inserted)
+                    if ok {
+                        let _ = std.Vec.replace(mut children, idx, move new_child) ?? make_leaf("")
+                        let new_m = TextMetrics.zero()
+                        for c in children {
+                            new_m = TextMetrics.add(new_m, node_metrics(c))
+                        }
+                        return (RopeNode.Branch { children: move children, metrics: new_m }, true)
+                    } else {
+                        let _ = std.Vec.replace(mut children, idx, move new_child) ?? make_leaf("")
+                        return (RopeNode.Branch { children: move children, metrics: metrics }, false)
+                    }
+                }
+                offset = offset + child_len
+                idx = idx + 1
+            }
+            (RopeNode.Branch { children: move children, metrics: metrics }, false)
+        }
+    }
+}
+
+priv fn split_node_into_leaves(
+    move node: RopeNode,
+    at: u64,
+    mut left: Vec<RopeNode>,
+    mut right: Vec<RopeNode>,
+) {
+    match move node {
+        RopeNode.Leaf { text, metrics } => {
+            if at == 0 {
+                if metrics.bytes > 0 {
+                    right.push(RopeNode.Leaf { text: move text, metrics: metrics })
+                }
+            } else if at >= metrics.bytes {
+                if metrics.bytes > 0 {
+                    left.push(RopeNode.Leaf { text: move text, metrics: metrics })
+                }
+            } else {
+                left.push(make_leaf(copy_slice(text, 0, at)))
+                right.push(make_leaf(copy_slice(text, at, metrics.bytes)))
+            }
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let rem = at
+            let passed = false
+            for child in move children {
+                if passed {
+                    consume_leaves(move child, mut right)
+                } else {
+                    let len = node_metrics(child).bytes
+                    if rem == 0 {
+                        passed = true
+                        consume_leaves(move child, mut right)
+                    } else if rem >= len {
+                        rem = rem - len
+                        consume_leaves(move child, mut left)
+                    } else {
+                        split_node_into_leaves(move child, rem, mut left, mut right)
+                        rem = 0
+                        passed = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Coalesce tiny adjacent leaves so repeated edits never fragment the rope.
+priv fn coalesce_leaves(move raw: Vec<RopeNode>) -> Vec<RopeNode> {
+    let out: Vec<RopeNode> = []
+    for item in move raw {
+        match move item {
+            RopeNode.Leaf { text, metrics } => {
+                if metrics.bytes == 0 {
+                    // skip empty
+                } else if !out.is_empty() {
+                    let last_idx = out.len() - 1
+                    let prev_len = node_metrics(out[last_idx]).bytes
+                    if prev_len + metrics.bytes <= TARGET_LEAF_BYTES {
+                        let prev = try { out.pop()? } catch { NotFound => make_leaf("") }
+                        match move prev {
+                            RopeNode.Leaf { text: pt, metrics: _ } => {
+                                let merged = pt
+                                merged.push(text)
+                                out.push(make_leaf(move merged))
+                            }
+                            other => {
+                                out.push(move other)
+                                out.push(RopeNode.Leaf { text: move text, metrics: metrics })
+                            }
+                        }
+                    } else {
+                        out.push(RopeNode.Leaf { text: move text, metrics: metrics })
+                    }
+                } else {
+                    out.push(RopeNode.Leaf { text: move text, metrics: metrics })
+                }
+            }
+            other => out.push(move other)
+        }
+    }
+    if out.is_empty() {
+        out.push(make_leaf(""))
+    }
+    out
+}
+
+pub fn Rope.replace_range(mut r: Rope, start: u64, end: u64, text: str) fails { Error } {
+    let len = r.byte_len()
+    if start > end {
+        fail Error.InvalidRange { start: start, end: end }
+    }
+    if end > len {
+        fail Error.OutOfBounds { index: end, len: len }
+    }
+    if !r.is_char_boundary(start) {
+        fail Error.InvalidCharBoundary { offset: start }
+    }
+    if !r.is_char_boundary(end) {
+        fail Error.InvalidCharBoundary { offset: end }
+    }
+    if start == end && text.is_empty() {
+        return
+    }
+
+    // Fast path: edit contained in a single leaf without oversized split
+    let old_root = std.mem.replace(mut r.root, make_leaf(""))
+    let (edited, ok) = try_edit_local(move old_root, start, end, text)
+    if ok {
+        // Keep tree balanced if a single leaf grew or shrank drastically
+        let leaf_check = match edited {
+            RopeNode.Leaf { text: _, metrics: _ } => true
+            RopeNode.Branch { children, metrics: _ } => children.len() <= MAX_CHILDREN
+        }
+        if leaf_check {
+            r.root = move edited
+            return
+        }
+        let all_leaves: Vec<RopeNode> = []
+        consume_leaves(move edited, mut all_leaves)
+        let compact = coalesce_leaves(move all_leaves)
+        let built = build_from_level(move compact, 0)
+        r.root = move built.node
+        r.height = built.height
+        return
+    }
+
+    // General path: split at `start` and `end`, splice `text` leaves, rebuild balanced B-tree
+    let left_leaves: Vec<RopeNode> = []
+    let mid_right_leaves: Vec<RopeNode> = []
+    split_node_into_leaves(move edited, start, mut left_leaves, mut mid_right_leaves)
+
+    let mid_right = build_from_level(move mid_right_leaves, 0)
+    let discarded: Vec<RopeNode> = []
+    let right_leaves: Vec<RopeNode> = []
+    split_node_into_leaves(move mid_right.node, end - start, mut discarded, mut right_leaves)
+
+    let combined: Vec<RopeNode> = []
+    for l in move left_leaves {
+        combined.push(move l)
+    }
+    if !text.is_empty() {
+        let mid_leaves = split_str_into_leaves(text)
+        for m in move mid_leaves {
+            combined.push(move m)
+        }
+    }
+    for rl in move right_leaves {
+        combined.push(move rl)
+    }
+
+    let compact = coalesce_leaves(move combined)
+    let built = build_from_level(move compact, 0)
+    r.root = move built.node
+    r.height = built.height
+}
+
+pub fn Rope.insert(mut r: Rope, offset: u64, text: str) fails { Error } {
+    r.replace_range(offset, offset, text)?
+}
+
+pub fn Rope.delete(mut r: Rope, start: u64, end: u64) fails { Error } {
+    r.replace_range(start, end, "")?
+}
+
+pub fn Rope.clone_rope(r: Rope) -> Rope {
+    let leaves: Vec<RopeNode> = []
+    collect_leaves(r.root, mut leaves)
+    let built = build_from_level(move leaves, 0)
+    Rope { root: move built.node, height: built.height }
+}

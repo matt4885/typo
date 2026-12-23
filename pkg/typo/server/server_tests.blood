@@ -1,65 +1,130 @@
 namespace typo.server
 
-test "deterministic MemFs file open updates buffer and revision" {
+priv fn line_plain_text(line: typo.proto.VisibleLine) -> str {
+    let out = ""
+    for span in line.spans {
+        out.push(span.text)
+    }
+    out
+}
+
+test "deterministic MemFs open, Emacs editing, undo, and C-x C-s save" {
     provide { std.sys.MemFs } {
-        std.sys.write_text("demo.blood", "namespace demo\npub fn hi() -> u64 { 42 }\n")?
+        std.sys.write_text("demo.blood", "hello world\nsecond line\n")?
         let session = Session.new()
-        assert session.rev.value == 0
         session.open_file("demo.blood")?
-        assert session.rev.value == 1
-        assert !session.dirty
-        let frame = session.snapshot()
-        assert frame.status.buffer_name == "demo.blood"
-        assert frame.lines.len() == 2
-        assert frame.lines[0].text == "namespace demo"
-        assert frame.lines[1].text == "pub fn hi() -> u64 { 42 }"
+        assert session.buffer.rope.to_str() == "hello world\nsecond line\n"
+        assert !session.buffer.is_dirty()
+
+        // Move word forward (M-f -> after "hello"), kill to EOL (C-k), yank back (C-y)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(102)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+        assert session.buffer.rope.to_str() == "hello\nsecond line\n"
+        assert session.buffer.is_dirty()
+
+        // Type " blood"
+        let _ = session.step(typo.proto.ClientEvent.Paste(" blood"))
+        assert session.buffer.rope.to_str() == "hello blood\nsecond line\n"
+
+        // Press C-x -> should emit PrefixHintOverlay!
+        let cx_msg = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        match cx_msg {
+            .Some(typo.proto.ServerMsg.Frame(frame)) => {
+                assert frame.prefix_hint.is_some()
+                if frame.prefix_hint is .Some(hint) {
+                    assert hint.trail == "C-x"
+                    assert hint.entries.len() >= 4
+                }
+            }
+            _ => assert false
+        }
+
+        // Press C-s -> completes C-x C-s (save buffer)
+        let save_msg = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        match save_msg {
+            .Some(typo.proto.ServerMsg.Frame(frame)) => {
+                assert frame.prefix_hint.is_none()
+                assert !frame.status.dirty
+            }
+            _ => assert false
+        }
+        assert std.sys.Fs.read_text("demo.blood")? == "hello blood\nsecond line\n"
+    }
+}
+
+test "incremental search C-s jumps to match and C-g restores cursor" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("s.txt", "alpha beta gamma beta")?
+        let session = Session.new()
+        session.open_file("s.txt")?
+
+        // Start C-s search, type "beta"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(98)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(101)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(116)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97)))
+        assert session.selections.primary_sel().head == 6
+
+        // C-s again -> jumps to second "beta" (offset 17)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.selections.primary_sel().head == 17
+
+        // C-g cancels and restores offset 0
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+        assert session.selections.primary_sel().head == 0
     }
 }
 
 test "deterministic in-process channel loop round-trips frames and shuts down" {
-    provide { std.tasks.Tasks.Deterministic } {
-        let ev_ch = std.sync.Channel.new<typo.proto.ClientEvent>(8)
-        defer std.sync.Channel.release(move ev_ch)
-        let msg_ch = std.sync.Channel.new<typo.proto.ServerMsg>(8)
-        defer std.sync.Channel.release(move msg_ch)
-        let msg_tx = msg_ch.sink()
-        defer std.sync.Sink.release(move msg_tx)
+    provide { std.sys.MemFs } {
+        provide { std.tasks.Tasks.Deterministic } {
+            let ev_ch = std.sync.Channel.new<typo.proto.ClientEvent>(8)
+            defer std.sync.Channel.release(move ev_ch)
+            let msg_ch = std.sync.Channel.new<typo.proto.ServerMsg>(8)
+            defer std.sync.Channel.release(move msg_ch)
+            let msg_tx = msg_ch.sink()
+            defer std.sync.Sink.release(move msg_tx)
 
-        scope {
-            let server_task = fork {
-                let session = Session.new()
-                run_in_process(mut session, ev_ch, msg_tx)
-            }
-            defer std.tasks.Task.join_ok(move server_task)
-            let ev_tx = ev_ch.sink()
-            defer std.sync.Sink.release(move ev_tx)
-
-            assert ev_tx.send(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 }).is_ok()
-            let first = msg_ch.recv()?
-            match first {
-                typo.proto.ServerMsg.Frame(frame) => {
-                    assert frame.rev.value == 1
-                    assert frame.cols == 80
-                    assert frame.rows == 24
+            scope {
+                let server_task = fork {
+                    let session = Session.new()
+                    run_in_process(mut session, ev_ch, msg_tx)
                 }
-                typo.proto.ServerMsg.Shutdown => assert false
-            }
+                defer std.tasks.Task.join_ok(move server_task)
+                let ev_tx = ev_ch.sink()
+                defer std.sync.Sink.release(move ev_tx)
 
-            assert ev_tx.send(typo.proto.ClientEvent.Paste("hello blood")).is_ok()
-            let second = msg_ch.recv()?
-            match second {
-                typo.proto.ServerMsg.Frame(frame) => {
-                    assert frame.status.dirty
-                    assert frame.lines[0].text == "hello blood"
+                assert ev_tx.send(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 }).is_ok()
+                let first = msg_ch.recv()?
+                match first {
+                    typo.proto.ServerMsg.Frame(frame) => {
+                        assert frame.rev.value == 1
+                        assert frame.cols == 80
+                        assert frame.rows == 24
+                    }
+                    typo.proto.ServerMsg.Shutdown => assert false
                 }
-                typo.proto.ServerMsg.Shutdown => assert false
-            }
 
-            assert ev_tx.send(typo.proto.ClientEvent.Disconnect).is_ok()
-            let third = msg_ch.recv()?
-            match third {
-                typo.proto.ServerMsg.Shutdown => assert true
-                typo.proto.ServerMsg.Frame(_) => assert false
+                assert ev_tx.send(typo.proto.ClientEvent.Paste("hello blood")).is_ok()
+                let second = msg_ch.recv()?
+                match second {
+                    typo.proto.ServerMsg.Frame(frame) => {
+                        assert frame.status.dirty
+                        assert line_plain_text(frame.lines[0]).starts_with("hello blood")
+                    }
+                    typo.proto.ServerMsg.Shutdown => assert false
+                }
+
+                // Exit via C-x C-c!
+                assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))).is_ok()
+                let _ = msg_ch.recv()?
+                assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99))).is_ok()
+                let third = msg_ch.recv()?
+                match third {
+                    typo.proto.ServerMsg.Shutdown => assert true
+                    typo.proto.ServerMsg.Frame(_) => assert false
+                }
             }
         }
     }

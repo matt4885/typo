@@ -20,7 +20,7 @@ The roadmap is structured so that **`typo` becomes usable for editing its own Bl
 
 ---
 
-## Milestone 1 (v0.1) — Minimal Daily-Driver TUI Editor
+## Milestone 1 (v0.1) — Minimal Daily-Driver TUI Editor (Completed)
 
 **Goal**: Open, edit, search, undo, and save a real Blood file smoothly in the terminal.
 

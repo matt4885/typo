@@ -1,0 +1,122 @@
+namespace typo.core
+
+test "rope empty and basic metrics" {
+    let r = Rope.new()
+    assert r.is_empty()
+    assert r.byte_len() == 0
+    assert r.char_len() == 0
+    assert r.line_count() == 1
+    assert r.to_str() == ""
+    assert r.line_str(0)? == ""
+}
+
+test "rope utf8 multibyte and utf16 lsp metrics" {
+    // 'é' is 2 UTF-8 bytes / 1 UTF-16 unit; '🦀' (U+1F980) is 4 UTF-8 bytes / 2 UTF-16 units
+    let s = "café\n🦀ok"
+    let r = Rope.from_str(s)
+    assert r.to_str() == s
+    assert r.line_count() == 2
+    assert r.line_str(0)? == "café"
+    assert r.line_str(1)? == "🦀ok"
+    // "café" = 5 bytes, 4 chars, 4 utf16
+    assert r.line_to_byte(0)? == 0
+    assert r.line_to_byte(1)? == 6
+    assert r.byte_to_line(5)? == 0
+    assert r.byte_to_line(6)? == 1
+
+    // Inside line 1: '🦀' starts at byte 6, ends at byte 10; 'o' is at byte 10 -> utf16 col 2!
+    let pos_o = r.byte_to_utf16_pos(10)?
+    assert pos_o == TextPos { line: 1, col: 2 }
+    assert r.utf16_pos_to_byte(TextPos { line: 1, col: 2 })? == 10
+    assert r.utf16_pos_to_byte(TextPos { line: 1, col: 0 })? == 6
+
+    // Reject mid-char boundary
+    let bad = try {
+        let _ = r.slice(0, 4)?
+        false
+    } catch {
+        Error.InvalidCharBoundary { offset } => offset == 4
+        Error.OutOfBounds { .. } => false
+        Error.InvalidRange { .. } => false
+        Error.UnsortedEdits => false
+        Error.OverlappingEdits => false
+    }
+    assert bad
+}
+
+test "rope large multi-leaf edits and line lookups" {
+    let big = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < 120 {
+        big.push_str("line_")
+        big.push_u64(i)
+        big.push_str(" hello blood rope!\n")
+        i = i + 1
+    }
+    let text = big.to_str()?
+    let r = Rope.from_str(text)
+    assert r.to_str() == text
+    assert r.line_count() == 121
+    assert r.line_str(0)? == "line_0 hello blood rope!"
+    assert r.line_str(60)? == "line_60 hello blood rope!"
+    assert r.line_str(119)? == "line_119 hello blood rope!"
+    assert r.line_str(120)? == ""
+
+    // Cross-leaf delete across lines 10..100
+    let s10 = r.line_to_byte(10)?
+    let s100 = r.line_to_byte(100)?
+    r.replace_range(s10, s100, "REPLACED\n")?
+    assert r.line_count() == 32
+    assert r.line_str(9)? == "line_9 hello blood rope!"
+    assert r.line_str(10)? == "REPLACED"
+    assert r.line_str(11)? == "line_100 hello blood rope!"
+}
+
+test "property: rope matches flat string across random edits" {
+    let pieces = ["a", "bc\n", "\n", "é", "🦀", "hello world\nfoo\n", ""]
+    verify.property(seed: 2026, trials: 120) { mut t =>
+        let r = Rope.new()
+        let flat = ""
+        let steps = t.uint_span(1, 25)
+        let ok = true
+        let s: u64 = 0
+        while s < steps && ok {
+            let len = flat.len()
+            let a = flat.floor_char_boundary(t.uint_span(0, len))
+            let b = flat.floor_char_boundary(t.uint_span(0, len))
+            let lo = if a <= b { a } else { b }
+            let hi = if a >= b { a } else { b }
+            let piece = pieces[t.pick(pieces.len())]
+
+            let res = try {
+                r.replace_range(lo, hi, piece)?
+                true
+            } catch {
+                Error.OutOfBounds { .. } | Error.InvalidCharBoundary { .. } | Error.InvalidRange { .. } | Error.UnsortedEdits | Error.OverlappingEdits => false
+            }
+            if !res {
+                ok = false
+            } else {
+                let pfx: view str = flat[0..lo]
+                let sfx: view str = flat[hi..len]
+                let buf = std.bytes.Bytes.with_capacity(lo + piece.len() + (len - hi))
+                buf.push_str(pfx)
+                buf.push_str(piece)
+                buf.push_str(sfx)
+                flat = std.text.from_utf8_lossy(buf.view_of())
+
+                if r.to_str() != flat || r.byte_len() != flat.len() {
+                    ok = false
+                } else {
+                    let expected_metrics = TextMetrics.from_str(flat)
+                    let got_metrics = r.metrics()
+                    if got_metrics != expected_metrics {
+                        ok = false
+                    }
+                }
+            }
+            s = s + 1
+        }
+        ok
+    }
+}

@@ -1,0 +1,75 @@
+namespace typo.core
+
+priv const DEFAULT_MAX_KILLS: u64 = 64
+
+pub struct KillEntry {
+    pub slots: Vec<str>
+}
+
+pub fn KillEntry.clone_entry(e: KillEntry) -> KillEntry {
+    let slots: Vec<str> = []
+    for s in e.slots {
+        slots.push(s.clone())
+    }
+    KillEntry { slots: move slots }
+}
+
+pub struct KillRing {
+    priv entries: Vec<KillEntry>
+    priv max_entries: u64
+    priv last_was_kill: bool
+}
+
+pub fn KillRing.new() -> KillRing {
+    KillRing { entries: [], max_entries: DEFAULT_MAX_KILLS, last_was_kill: false }
+}
+
+pub fn KillRing.len(kr: KillRing) -> u64 {
+    kr.entries.len()
+}
+
+pub fn KillRing.is_empty(kr: KillRing) -> bool {
+    kr.entries.is_empty()
+}
+
+pub fn KillRing.break_chain(mut kr: KillRing) {
+    kr.last_was_kill = false
+}
+
+pub fn KillRing.push(mut kr: KillRing, move slots: Vec<str>, allow_append: bool) {
+    let all_empty = for s in slots {
+        if !s.is_empty() {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_empty {
+        return
+    }
+
+    if allow_append && kr.last_was_kill && !kr.entries.is_empty() {
+        let last_idx = kr.entries.len() - 1
+        if kr.entries[last_idx].slots.len() == slots.len() {
+            let i: u64 = 0
+            while i < slots.len() {
+                kr.entries[last_idx].slots[i].push(slots[i])
+                i = i + 1
+            }
+            return
+        }
+    }
+
+    if kr.entries.len() >= kr.max_entries {
+        let _ = kr.entries.remove(0) ?? KillEntry { slots: [] }
+    }
+    kr.entries.push(KillEntry { slots: move slots })
+    kr.last_was_kill = true
+}
+
+pub fn KillRing.latest(kr: KillRing) -> Option<KillEntry> {
+    if kr.entries.is_empty() {
+        return .None
+    }
+    .Some(kr.entries[kr.entries.len() - 1].clone_entry())
+}

@@ -1,0 +1,106 @@
+namespace typo.core
+
+@derive(Copy, Eq)
+pub enum EditGroup {
+    Typing
+    Delete
+    Command
+}
+
+pub struct UndoNode {
+    pub parent: Option<u64>
+    pub children: Vec<u64>
+    pub last_child: Option<u64>
+    pub forward: ChangeSet
+    pub inverse: ChangeSet
+    pub before_sels: Selections
+    pub after_sels: Selections
+    pub group: EditGroup
+}
+
+pub struct UndoTree {
+    priv nodes: Vec<UndoNode>
+    pub current: u64
+    pub saved_node: u64
+}
+
+pub fn UndoTree.new() -> UndoTree {
+    let nodes: Vec<UndoNode> = []
+    nodes.push(UndoNode {
+        parent: .None
+        children: []
+        last_child: .None
+        forward: ChangeSet.empty()
+        inverse: ChangeSet.empty()
+        before_sels: Selections.single(0)
+        after_sels: Selections.single(0)
+        group: .Command
+    })
+    UndoTree { nodes: move nodes, current: 0, saved_node: 0 }
+}
+
+pub fn UndoTree.is_dirty(tree: UndoTree) -> bool {
+    tree.current != tree.saved_node
+}
+
+pub fn UndoTree.mark_saved(mut tree: UndoTree) {
+    tree.saved_node = tree.current
+}
+
+pub fn UndoTree.node_count(tree: UndoTree) -> u64 {
+    tree.nodes.len()
+}
+
+pub fn UndoTree.record(
+    mut tree: UndoTree,
+    move forward: ChangeSet,
+    move inverse: ChangeSet,
+    move before_sels: Selections,
+    move after_sels: Selections,
+    group: EditGroup,
+) {
+    let parent_idx = tree.current
+    let new_idx = tree.nodes.len()
+    tree.nodes.push(UndoNode {
+        parent: .Some(parent_idx)
+        children: []
+        last_child: .None
+        forward: move forward
+        inverse: move inverse
+        before_sels: move before_sels
+        after_sels: move after_sels
+        group: group
+    })
+    tree.nodes[parent_idx].children.push(new_idx)
+    tree.nodes[parent_idx].last_child = .Some(new_idx)
+    tree.current = new_idx
+}
+
+pub fn UndoTree.undo(mut tree: UndoTree, mut rope: Rope) -> Option<Selections> fails { Error } {
+    if tree.current == 0 {
+        return .None
+    }
+    let idx = tree.current
+    let parent = match tree.nodes[idx].parent {
+        .Some(p) => p
+        .None => return .None
+    }
+    let inv = tree.nodes[idx].inverse.clone_cs()
+    let restored = tree.nodes[idx].before_sels.clone_sels()
+    let _ = rope.apply_changeset(inv)?
+    tree.current = parent
+    .Some(move restored)
+}
+
+pub fn UndoTree.redo(mut tree: UndoTree, mut rope: Rope) -> Option<Selections> fails { Error } {
+    let idx = tree.current
+    let next_idx = match tree.nodes[idx].last_child {
+        .Some(c) => c
+        .None => return .None
+    }
+    let fwd = tree.nodes[next_idx].forward.clone_cs()
+    let restored = tree.nodes[next_idx].after_sels.clone_sels()
+    let _ = rope.apply_changeset(fwd)?
+    tree.current = next_idx
+    .Some(move restored)
+}
