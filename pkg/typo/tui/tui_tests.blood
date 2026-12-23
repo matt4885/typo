@@ -285,27 +285,201 @@ test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
         .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(62)
         _ => assert false
     }
+}
 
-    // Native mouse scroll & click translation
-    let scroll_down = translate_event(
-        terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_DOWN, button: 0u8, col: 10u32, row: 5u32, mods: 0u8 },
-        empty.view_of(),
-    )
-    match scroll_down {
-        .Some(typo.proto.ClientEvent.Scroll { delta_lines }) => assert delta_lines == 3
+test "first-class mouse: TestApp tab click, picker row double-click, backdrop dismiss, and split pane hit-testing" {
+    let l1_spans: Vec<typo.proto.StyledSpan> = []
+    l1_spans.push(span("left alpha beta", .Normal))
+    let left_lines: Vec<typo.proto.VisibleLine> = []
+    left_lines.push(typo.proto.VisibleLine { line_number: 1, spans: move l1_spans })
+
+    let r1_spans: Vec<typo.proto.StyledSpan> = []
+    r1_spans.push(span("right gamma delta", .Normal))
+    let right_lines: Vec<typo.proto.VisibleLine> = []
+    right_lines.push(typo.proto.VisibleLine { line_number: 1, spans: move r1_spans })
+
+    let kids: Vec<typo.proto.LayoutView> = []
+    kids.push(make_leaf_layout("left.blood", false, move left_lines))
+    kids.push(typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 2 }
+        active: false
+        buffer_name: "right.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        lines: move right_lines
+    }))
+
+    let tabs: Vec<typo.proto.BufferTab> = []
+    tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 1 }, name: "left.blood", dirty: false, active: true })
+    tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 2 }, name: "right.blood", dirty: false, active: false })
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 80
+        rows: 12
+        show_line_numbers: true
+        tabs: move tabs
+        layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
+        status: typo.proto.StatusModel {
+            buffer_name: "left.blood"
+            dirty: false
+            mode_name: "fundamental"
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        prompt: .None
+        search_prompt: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(80, 12)
+    let hit_map = PaneHitMap.new()
+    let _ = app.draw { mut v =>
+        draw_frame_with_hits(frame, mut v, mut hit_map)
+    }
+    assert hit_map.panes.len() == 2
+
+    // Click second buffer tab ("right.blood") on row 0
+    let tracker = MouseTracker.new()
+    let tab_ix = app.click(16u16, 0u16)
+    assert tab_ix.is_some()
+    if tab_ix is .Some(ix) {
+        if app.rt.msg_at(ix) is .Some(msg) {
+            match tracker.resolve_ui_msg(msg, 1000) {
+                .Some(typo.proto.ClientEvent.SelectTab(bid)) => assert bid == typo.core.BufferId { raw: 2 }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+    }
+
+    // Click and drag inside the right split pane (col 50, row 2 -> pane 2!)
+    let press_ev = terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS
+        button: 0u8
+        col: 50u32
+        row: 2u32
+        mods: 0u8
+    }
+    match tracker.resolve_pane_mouse(press_ev, hit_map, app.rt, true, 1000000) {
+        .Some(typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text: _, mods: _, clicks, auto_scroll: _ }) => {
+            assert pane == typo.core.PaneId { raw: 2 }
+            assert action == .Press
+            assert line_in_view == 0
+            assert clicks == 1u8
+        }
         _ => assert false
     }
-    let scroll_up = translate_event(
-        terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0u8, col: 10u32, row: 5u32, mods: 0u8 },
-        empty.view_of(),
-    )
-    match scroll_up {
-        .Some(typo.proto.ClientEvent.Scroll { delta_lines }) => assert delta_lines == -3
+
+    // Drag rightwards
+    let drag_ev = terminal.Event.Mouse {
+        kind: terminal.MOUSE_DRAG
+        button: 0u8
+        col: 55u32
+        row: 2u32
+        mods: 0u8
+    }
+    match tracker.resolve_pane_mouse(drag_ev, hit_map, app.rt, true, 1050000) {
+        .Some(typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view: _, col_in_text: _, mods: _, clicks: _, auto_scroll }) => {
+            assert pane == typo.core.PaneId { raw: 2 }
+            assert action == .Drag
+            assert auto_scroll == 0
+        }
         _ => assert false
     }
-    let move_ev = translate_event(
-        terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0u8, col: 10u32, row: 5u32, mods: 0u8 },
-        empty.view_of(),
-    )
-    assert move_ev.is_none()
+
+    // Double-click at same spot within 400ms reports clicks == 2
+    let press2 = terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS
+        button: 0u8
+        col: 50u32
+        row: 2u32
+        mods: 0u8
+    }
+    match tracker.resolve_pane_mouse(press2, hit_map, app.rt, true, 200000000) {
+        .Some(typo.proto.ClientEvent.PaneMouse { pane: _, action: .Press, line_in_view: _, col_in_text: _, mods: _, clicks, auto_scroll: _ }) => {
+            assert clicks == 2u8
+        }
+        _ => assert false
+    }
+
+    // Scroll wheel over right pane targets pane 2 specifically
+    let scroll_right = terminal.Event.Mouse {
+        kind: terminal.MOUSE_SCROLL_DOWN
+        button: 0u8
+        col: 50u32
+        row: 3u32
+        mods: 0u8
+    }
+    match tracker.resolve_pane_mouse(scroll_right, hit_map, app.rt, true, 300000000) {
+        .Some(typo.proto.ClientEvent.PaneScroll { pane, delta_lines }) => {
+            assert pane == .Some(typo.core.PaneId { raw: 2 })
+            assert delta_lines == 3
+        }
+        _ => assert false
+    }
+
+    // Picker single-click selects, double-click confirms
+    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 1000000) {
+        .Some(typo.proto.ClientEvent.PickerClick { visible_row, confirm }) => {
+            assert visible_row == 1
+            assert !confirm
+        }
+        _ => assert false
+    }
+    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 200000000) {
+        .Some(typo.proto.ClientEvent.PickerClick { visible_row, confirm }) => {
+            assert visible_row == 1
+            assert confirm
+        }
+        _ => assert false
+    }
+
+    // Verify TestApp backdrop click & picker row click routing on live PickerOverlay
+    let rows: Vec<typo.proto.PickerRow> = []
+    rows.push(typo.proto.PickerRow { label: "Save buffer", detail: "file.save", badge: "C-x C-s" })
+    rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3" })
+    let picker_frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 2 }
+        cols: 80
+        rows: 18
+        show_line_numbers: true
+        tabs: []
+        layout: make_leaf_layout("*scratch*", false, [])
+        status: typo.proto.StatusModel {
+            buffer_name: "*scratch*"
+            dirty: false
+            mode_name: "fundamental"
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .Some(typo.proto.PickerOverlay {
+            title: "Command Palette (M-x)"
+            query: ""
+            total_count: 2
+            matched_count: 2
+            selected: 0
+            scroll_offset: 0
+            rows: move rows
+            preview: .None
+        })
+        prompt: .None
+        search_prompt: .None
+    }
+    let papp = tui.TestApp.new_mono<UiMsg>(80, 18)
+    let _ = papp.draw { mut v =>
+        draw_frame(picker_frame, mut v)
+    }
+    // Click corner (0, 0) outside centered modal -> backdrop dismisses!
+    let bg_ix = papp.click(0u16, 0u16)
+    assert bg_ix.is_some()
+    if bg_ix is .Some(ix) {
+        assert papp.rt.msg_at(ix) == .Some(UiMsg.DismissOverlay)
+    }
 }

@@ -6,12 +6,32 @@ pub enum ClientKind {
     Gui
 }
 
+@derive(Copy, Eq)
+pub enum MouseAction {
+    Press
+    Drag
+    Release
+}
+
 pub enum ClientEvent {
     Hello { kind: ClientKind, cols: u32, rows: u32 }
     Key(typo.core.KeyEvent)
     Paste(str)
-    Scroll { delta_lines: i32 }
-    MouseClick { col: u32, row: u32 }
+    SelectTab(typo.core.BufferId)
+    FocusPane(typo.core.PaneId)
+    PaneMouse {
+        pane: typo.core.PaneId
+        action: MouseAction
+        line_in_view: u64
+        col_in_text: u64
+        mods: typo.core.KeyMods
+        clicks: u8
+        auto_scroll: i32
+    }
+    PaneScroll { pane: Option<typo.core.PaneId>, delta_lines: i32 }
+    PickerClick { visible_row: u64, confirm: bool }
+    PrefixEntryClick { index: u64 }
+    DismissOverlay
     Resize { cols: u32, rows: u32 }
     Disconnect
 }

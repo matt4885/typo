@@ -1399,14 +1399,128 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
-        typo.proto.ClientEvent.Scroll { delta_lines } => {
+        typo.proto.ClientEvent.SelectTab(buffer_id) => {
+            if s.find_buffer_index(buffer_id).is_some() {
+                let pidx = s.layout.active_index()
+                s.layout.panes[pidx].buffer_id = buffer_id
+                s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+                s.layout.panes[pidx].scroll_line = 0
+                s.pending_keys.clear()
+                s.picker = .None
+                s.prompt = .None
+                s.search = .None
+                s.message = ""
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.FocusPane(pane_id) => {
+            if s.layout.find_pane_index(pane_id).is_some() {
+                s.layout.active = pane_id
+                s.pending_keys.clear()
+                s.message = ""
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text, mods, clicks, auto_scroll } => {
+            if s.picker.is_none() && s.prompt.is_none() {
+                if s.layout.find_pane_index(pane) is .Some(pidx) {
+                    s.layout.active = pane
+                    s.pending_keys.clear()
+                    let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
+                    let lc = s.buffers[bidx].rope.line_count()
+                    let vh = viewport_height(s)
+
+                    // Apply edge auto-scroll when dragging above or below pane viewport
+                    if action == .Drag && auto_scroll != 0 {
+                        let max_scroll = if lc > vh { lc - vh } else { 0 }
+                        let raw = s.layout.panes[pidx].scroll_line.to_i64() + auto_scroll.to_i64()
+                        s.layout.panes[pidx].scroll_line = if raw < 0 {
+                            0u64
+                        } else if raw.to_u64() > max_scroll {
+                            max_scroll
+                        } else {
+                            raw.to_u64()
+                        }
+                    }
+
+                    let raw_line = s.layout.panes[pidx].scroll_line + line_in_view
+                    let target_line = if raw_line >= lc { lc - 1 } else { raw_line }
+                    let clicked_off = s.buffers[bidx].rope.pos_to_byte(typo.core.TextPos {
+                        line: target_line
+                        col: col_in_text
+                    }) ?? 0
+
+                    match action {
+                        typo.proto.MouseAction.Press => {
+                            s.kill_ring.break_chain()
+                            if clicks >= 3u8 {
+                                // Triple-click selects the entire line
+                                let ls = s.buffers[bidx].rope.line_to_byte(target_line) ?? 0
+                                let le = s.buffers[bidx].rope.line_end_byte(target_line) ?? ls
+                                let items: Vec<typo.core.Selection> = []
+                                items.push(typo.core.Selection { anchor: ls, head: le, active: le > ls, sticky_col: 0 })
+                                s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+                            } else if clicks == 2u8 {
+                                // Double-click selects word under cursor
+                                if s.buffers[bidx].word_at(clicked_off) is .Some((ws, we)) {
+                                    let items: Vec<typo.core.Selection> = []
+                                    items.push(typo.core.Selection { anchor: ws, head: we, active: true, sticky_col: 0 })
+                                    s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+                                } else {
+                                    s.layout.panes[pidx].selections = typo.core.Selections.single(clicked_off)
+                                }
+                            } else if mods.meta || mods.ctrl {
+                                // Alt/Ctrl + click spawns an extra multi-cursor
+                                let cur = s.layout.panes[pidx].selections.clone_sels()
+                                s.layout.panes[pidx].selections = cur.add_selection(typo.core.Selection.caret(clicked_off))
+                                s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
+                            } else if mods.shift {
+                                // Shift + click extends primary selection
+                                let primary = s.layout.panes[pidx].selections.primary_sel()
+                                let items: Vec<typo.core.Selection> = []
+                                items.push(typo.core.Selection {
+                                    anchor: primary.anchor
+                                    head: clicked_off
+                                    active: clicked_off != primary.anchor
+                                    sticky_col: 0
+                                })
+                                s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+                            } else {
+                                s.layout.panes[pidx].selections = typo.core.Selections.single(clicked_off)
+                                s.message = ""
+                            }
+                        }
+                        typo.proto.MouseAction.Drag => {
+                            let primary = s.layout.panes[pidx].selections.primary_sel()
+                            let items: Vec<typo.core.Selection> = []
+                            items.push(typo.core.Selection {
+                                anchor: primary.anchor
+                                head: clicked_off
+                                active: clicked_off != primary.anchor
+                                sticky_col: 0
+                            })
+                            s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+                        }
+                        typo.proto.MouseAction.Release => {}
+                    }
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.PaneScroll { pane, delta_lines } => {
             if std.mem.take(mut s.picker) is .Some(p) {
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
                 p.move_selection(step)
                 s.picker = .Some(move p)
             } else {
-                let pidx = s.layout.active_index()
-                let bidx = s.active_buffer_index()
+                let pidx = match pane {
+                    .Some(pid) => s.layout.find_pane_index(pid) ?? s.layout.active_index()
+                    .None => s.layout.active_index()
+                }
+                let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
                 let lc = s.buffers[bidx].rope.line_count()
                 let vh = viewport_height(s)
                 let max_scroll = if lc > vh { lc - vh } else { 0 }
@@ -1421,7 +1535,6 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 }
                 s.layout.panes[pidx].scroll_line = next_scroll
 
-                // Keep cursor inside the visible viewport so arrow/typing never snaps back unexpectedly
                 let primary = s.layout.panes[pidx].selections.primary_sel()
                 let pos = s.buffers[bidx].rope.byte_to_pos(primary.head) ?? typo.core.TextPos { line: 0, col: 0 }
                 let bottom_visible = if next_scroll + vh > 0 { next_scroll + vh - 1 } else { 0 }
@@ -1437,26 +1550,48 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
-        typo.proto.ClientEvent.MouseClick { col, row } => {
-            if s.picker.is_none() && s.prompt.is_none() && s.layout.pane_count() == 1 {
-                let top_offset: u64 = if has_tab_bar(s) { 1 } else { 0 }
-                let r64 = row.to_u64()
-                let vh = viewport_height(s)
-                if r64 >= top_offset && r64 < top_offset + vh {
-                    let pidx = s.layout.active_index()
-                    let bidx = s.active_buffer_index()
-                    let target_line = s.layout.panes[pidx].scroll_line + (r64 - top_offset)
-                    let lc = s.buffers[bidx].rope.line_count()
-                    if target_line < lc {
-                        let gutter: u64 = if s.config.line_numbers { 5 } else { 0 }
-                        let c64 = col.to_u64()
-                        let target_col = if c64 > gutter { c64 - gutter } else { 0 }
-                        let off = s.buffers[bidx].rope.pos_to_byte(typo.core.TextPos { line: target_line, col: target_col }) ?? 0
-                        s.layout.panes[pidx].selections = typo.core.Selections.single(off)
-                        s.pending_keys.clear()
+        typo.proto.ClientEvent.PickerClick { visible_row, confirm } => {
+            let should_confirm = false
+            if std.mem.take(mut s.picker) is .Some(p) {
+                let target = p.scroll_offset + visible_row
+                if target < p.filtered.len() {
+                    p.selected = target
+                    should_confirm = confirm
+                }
+                s.picker = .Some(move p)
+            }
+            if should_confirm {
+                confirm_picker(mut s)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.PrefixEntryClick { index } => {
+            if !s.pending_keys.is_empty() {
+                let chosen_chord: Option<str> = match s.keymap.resolve(s.pending_keys.view_of()) {
+                    typo.core.KeyLookup.Prefix { title: _, hints } => {
+                        if index < hints.len() { .Some(hints[index].chord.clone()) } else { .None }
+                    }
+                    _ => .None
+                }
+                if chosen_chord is .Some(chord_str) {
+                    if typo.core.parse_chord(chord_str) is .Some(chord_ev) {
+                        handle_key(mut s, chord_ev)
                     }
                 }
             }
+            s.rev = typo.core.Revision.next(s.rev)
+            if s.closed {
+                .Some(typo.proto.ServerMsg.Shutdown)
+            } else {
+                .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+            }
+        }
+        typo.proto.ClientEvent.DismissOverlay => {
+            s.picker = .None
+            s.prompt = .None
+            s.pending_keys.clear()
+            s.message = ""
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }

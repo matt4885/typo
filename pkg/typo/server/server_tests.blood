@@ -205,7 +205,7 @@ test "incremental search C-s jumps to match and C-g restores cursor" {
     }
 }
 
-test "mouse scroll moves viewport immediately by 3 lines per notch and keeps cursor visible" {
+test "mouse scroll moves hovered split pane immediately by 3 lines per notch" {
     provide { std.sys.MemFs } {
         let buf = std.bytes.Bytes.new()
         let i: u64 = 1
@@ -220,18 +220,84 @@ test "mouse scroll moves viewport immediately by 3 lines per notch and keeps cur
         let session = Session.new()
         session.rows = 20
         session.open_file("long.txt")?
-        assert session.layout.panes[0].scroll_line == 0
+        let p1 = session.layout.active
+        let p2 = session.layout.split_active(.Vertical)
+        assert session.layout.active == p2
 
-        let _ = session.step(typo.proto.ClientEvent.Scroll { delta_lines: 3 })
-        assert session.layout.panes[0].scroll_line == 3
-        let snap1 = session.snapshot()
-        assert snap1.status.cursor.line >= 4
+        // Scroll pane 1 while pane 2 is still focused!
+        let _ = session.step(typo.proto.ClientEvent.PaneScroll { pane: .Some(p1), delta_lines: 3 })
+        let p1_idx = session.layout.find_pane_index(p1) ?? 0
+        let p2_idx = session.layout.find_pane_index(p2) ?? 0
+        assert session.layout.panes[p1_idx].scroll_line == 3
+        assert session.layout.panes[p2_idx].scroll_line == 0
 
-        let _ = session.step(typo.proto.ClientEvent.Scroll { delta_lines: 3 })
-        assert session.layout.panes[0].scroll_line == 6
+        let _ = session.step(typo.proto.ClientEvent.PaneScroll { pane: .Some(p1), delta_lines: -3 })
+        assert session.layout.panes[p1_idx].scroll_line == 0
+    }
+}
 
-        let _ = session.step(typo.proto.ClientEvent.Scroll { delta_lines: -3 })
-        assert session.layout.panes[0].scroll_line == 3
+test "first-class pane mouse: drag select, double-click word, triple-click line, Alt-click multi-cursor, and tab/prefix clicks" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("m.blood", "hello world\nsecond line here\n")?
+        std.sys.write_text("other.blood", "other file\n")?
+        let session = Session.new()
+        session.open_file("m.blood")?
+        let m_bid = session.active_buffer_id()
+        session.open_file("other.blood")?
+        let p1 = session.layout.active
+
+        // Click tab to switch back to m.blood
+        let _ = session.step(typo.proto.ClientEvent.SelectTab(m_bid))
+        assert session.buffers[session.active_buffer_index()].name == "m.blood"
+
+        // Press at col 0, drag to col 5 -> selects "hello"
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Press, line_in_view: 0, col_in_text: 0, mods: typo.core.KeyMods {}, clicks: 1u8, auto_scroll: 0
+        })
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Drag, line_in_view: 0, col_in_text: 5, mods: typo.core.KeyMods {}, clicks: 1u8, auto_scroll: 0
+        })
+        let sel = session.layout.panes[0].selections.primary_sel()
+        assert sel.active
+        assert sel.start() == 0
+        assert sel.end() == 5
+
+        // Double-click inside "world" (col 8) -> selects "world" (6..11)
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Press, line_in_view: 0, col_in_text: 8, mods: typo.core.KeyMods {}, clicks: 2u8, auto_scroll: 0
+        })
+        let wsel = session.layout.panes[0].selections.primary_sel()
+        assert wsel.active
+        assert wsel.start() == 6
+        assert wsel.end() == 11
+
+        // Triple-click on line 1 -> selects whole line "second line here"
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Press, line_in_view: 1, col_in_text: 2, mods: typo.core.KeyMods {}, clicks: 3u8, auto_scroll: 0
+        })
+        let lsel = session.layout.panes[0].selections.primary_sel()
+        assert lsel.active
+        assert lsel.start() == 12
+        assert lsel.end() == 28
+
+        // Click at (0,0), then Alt+Click at (1,0) -> 2 multi-cursors!
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Press, line_in_view: 0, col_in_text: 0, mods: typo.core.KeyMods {}, clicks: 1u8, auto_scroll: 0
+        })
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Press, line_in_view: 1, col_in_text: 0, mods: typo.core.KeyMods { meta: true }, clicks: 1u8, auto_scroll: 0
+        })
+        assert session.layout.panes[0].selections.len() == 2
+
+        // Open C-x prefix popup and click entry 0 ("Find file") -> opens Find File picker!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.PrefixEntryClick { index: 0 })
+        let snap = session.snapshot()
+        assert snap.picker.is_some()
+
+        // Click backdrop -> dismisses picker
+        let _ = session.step(typo.proto.ClientEvent.DismissOverlay)
+        assert session.snapshot().picker.is_none()
     }
 }
 

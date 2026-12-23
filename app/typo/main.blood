@@ -4,11 +4,6 @@ pub fn banner() -> str {
     "typo 0.2.0 (Emacs ergonomics, Helix glass — built in Blood)\n"
 }
 
-priv struct AppState {
-    session: typo.server.Session
-    frame: typo.proto.ViewFrame
-}
-
 priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
@@ -43,52 +38,102 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         probes: true
         title: "typo"
     }
-    let rt = tui.Runtime.new<typo.tui.UiMsg>(80u16, 24u16, .Dark, caps, config)
+    let h = tui.open_host(config)
+    if !h.is_tty() {
+        return terminal.Host.close(move h)
+    }
+
+    let ws = h.size()
+    let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
+    let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
+    session.cols = init_cols.to_u32()
+    session.rows = init_rows.to_u32()
+
+    let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
+    rt.note_host_size(ws)
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
-    let rx_ch = std.sync.Channel.new<typo.tui.UiMsg>(8)
-    defer std.sync.Channel.release(move rx_ch)
 
-    let first_frame = session.snapshot()
-    let state = AppState { session: move session, frame: move first_frame }
+    let frame = session.snapshot()
+    let hit_map = typo.tui.PaneHitMap.new()
+    let mouse = typo.tui.MouseTracker.new()
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = []
+    let empty_bytes: [u8; 0] = []
+    let quit = false
+    let status: i32 = 0
 
-    tui.run(
-        mut rt,
-        mut state,
-        config,
-        wch,
-        rx_ch,
-        |mut st, mut v| {
-            let vw = v.width().to_u32()
-            let vh = v.height().to_u32()
-            if vw > 0u32 && vh > 0u32 && (st.session.cols != vw || st.session.rows != vh) {
-                st.session.cols = vw
-                st.session.rows = vh
-                st.frame = st.session.snapshot()
+    while !quit && h.is_tty() {
+        if rt.is_dirty() {
+            let now = h.now()
+            let _ = rt.render(now) { mut v =>
+                let vw = v.width().to_u32()
+                let vh = v.height().to_u32()
+                if vw > 0u32 && vh > 0u32 && (session.cols != vw || session.rows != vh) {
+                    session.cols = vw
+                    session.rows = vh
+                    frame = session.snapshot()
+                }
+                typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
             }
-            typo.tui.draw_frame(st.frame, mut v)
-        },
-        |mut _st, move _msg| {
-            tui.Action.None
-        },
-        |mut st, ev, rx| {
-            let mapped = typo.tui.translate_event(ev, rx)
-            match move mapped {
-                .None => tui.Action.None
-                .Some(client_ev) => {
-                    let out = st.session.step(move client_ev)
-                    match move out {
-                        .None => tui.Action.None
-                        .Some(typo.proto.ServerMsg.Shutdown) => tui.Action.Quit
-                        .Some(typo.proto.ServerMsg.Frame(new_frame)) => {
-                            st.frame = move new_frame
-                            tui.Action.Redraw
-                        }
+            if !rt.flush(mut h) {
+                status = 1
+                break
+            }
+        }
+
+        let dl = rt.keys.wait_deadline(0u64)
+        let ready = rt.poll_host(mut h, wch, dl, mut scratch)
+        if ready < 0 {
+            status = 1
+            break
+        }
+        if (ready & terminal.WAIT_RESIZE) != 0 {
+            let cur_ws = h.size()
+            if cur_ws.ws_col > 0u16 && cur_ws.ws_row > 0u16 {
+                session.cols = cur_ws.ws_col.to_u32()
+                session.rows = cur_ws.ws_row.to_u32()
+                frame = session.snapshot()
+                rt.mark_dirty()
+            }
+        }
+
+        events.clear()
+        let now = h.now()
+        rt.step_bytes(empty_bytes, now, mut events)
+        for ev in events {
+            let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
+                .Some(ix) => match rt.msg_at(ix) {
+                    .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, now)
+                    .None => .None
+                }
+                .None => match ev {
+                    terminal.Event.Mouse { .. } => {
+                        mouse.resolve_pane_mouse(ev, hit_map, rt, frame.show_line_numbers, now)
+                    }
+                    _ => typo.tui.translate_event(ev, rt.rx.view_of())
+                }
+            }
+
+            if client_ev is .Some(cev) {
+                let out = session.step(move cev)
+                match move out {
+                    .None => {}
+                    .Some(typo.proto.ServerMsg.Shutdown) => {
+                        quit = true
+                        break
+                    }
+                    .Some(typo.proto.ServerMsg.Frame(new_frame)) => {
+                        frame = move new_frame
+                        rt.mark_dirty()
                     }
                 }
             }
-        },
-    )
+        }
+    }
+
+    let close_rc = terminal.Host.close(move h)
+    if status != 0 { status } else { close_rc }
 }
 
 pub fn main() -> u8 {
@@ -110,7 +155,7 @@ pub fn main() -> u8 {
             return if ok { 0u8 } else { 1u8 }
         }
         if args.len() > 0 && (args[0] == "--help" || args[0] == "-h") {
-            let help = "${banner()}Usage: typo [FILES...]\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b     Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n"
+            let help = "${banner()}Usage: typo [FILES...]\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b     Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n\nMouse:\n  Click / Drag                Place cursor, drag-select region, switch tabs/panes\n  Double / Triple click       Select word / select whole line\n  Alt+Click / Ctrl+Click      Add extra multi-cursor\n  Wheel                       Scroll hovered pane or floating picker\n"
             let ok = try {
                 std.sys.Stdio.write_out(help)?
                 true
