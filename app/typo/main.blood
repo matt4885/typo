@@ -14,22 +14,6 @@ priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {
     if ok { 0u8 } else { 1u8 }
 }
 
-priv fn load_raw_config_text() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    if (std.sys.Fs.exists(".typo.toml") ?? false) {
-        let local: Option<str> = try { .Some(std.sys.Fs.read_text(".typo.toml")?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
-        if local.is_some() {
-            return local
-        }
-    }
-    if std.sys.Env.var("HOME") is .Some(home) {
-        let user_path = std.path.join(home, ".config/typo/config.toml")
-        if (std.sys.Fs.exists(user_path) ?? false) {
-            return try { .Some(std.sys.Fs.read_text(user_path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
-        }
-    }
-    .None
-}
-
 /// Run the standalone in-process TUI editor (`typo [FILES...]`).
 priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.sys.Fs,
@@ -39,8 +23,13 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.os.Libc,
     std.os.ExitCleanup,
 } {
-    let cfg = typo.server.load_config_from_env()
-    let session = typo.server.Session.new_with_config(move cfg)
+    let user_cfg = typo.server.user_config_path()
+    let cfg_res = typo.server.load_layered_config(user_cfg, ".")
+    let session = typo.server.Session.new_with_config(move cfg_res.config)
+    session.user_config_path = move user_cfg
+    if cfg_res.warning is .Some(warn) {
+        session.message = move warn
+    }
     for path in initial_files {
         let _ = try {
             session.open_file(path)?
@@ -210,7 +199,7 @@ priv fn run_daemon_cli(session_name: str) -> u8 needs {
     }
 
     let token = typo.server.generate_auth_token()
-    let raw_cfg = load_raw_config_text()
+    let user_cfg = typo.server.user_config_path()
 
     let port_ch = std.sync.Channel.new<u16>(1)
     defer std.sync.Channel.release(move port_ch)
@@ -227,7 +216,7 @@ priv fn run_daemon_cli(session_name: str) -> u8 needs {
         defer std.tasks.Task.join_ok(move notice_task)
 
         ok = try {
-            typo.server.run_tcp_daemon(raw_cfg, token, sess_path, .Some(move port_tx))?
+            typo.server.run_tcp_daemon(user_cfg, token, sess_path, .Some(move port_tx))?
             true
         } catch {
             std.sys.IoError { .. } => {
@@ -646,7 +635,7 @@ pub fn main() -> u8 {
             return write_out_quiet(banner())
         }
         if parsed.mode == "help" {
-            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b     Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)
+            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b     Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x , config, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)
   C-x v                       Git menu (s changed files + diff preview, d buffer diff, ]/[ next/prev hunk, r refresh)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n"
             return write_out_quiet(help)
         }

@@ -469,7 +469,7 @@ priv fn run_client_connection(
 /// Start a multi-client loopback TCP daemon on `127.0.0.1:0`, notifying `ready_port_tx` (if provided)
 /// with the bound port, writing `session_path` (if non-empty), and running until `ShutdownDaemon`.
 pub fn run_tcp_daemon(
-    config_text: Option<str>,
+    user_cfg_path: str,
     auth_token: str,
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
@@ -496,13 +496,14 @@ pub fn run_tcp_daemon(
         .None => {}
     }
 
-    let cfg_init = match config_text {
-        .Some(raw) => try { parse_config_toml(raw)? } catch { toml.Error { .. } => EditorConfig.default_config() }
-        .None => EditorConfig.default_config()
-    }
+    let cfg_res = load_layered_config(user_cfg_path, ".")
     let cfg_ch = std.sync.Channel.new<EditorConfig>(1)
     defer std.sync.Channel.release(move cfg_ch)
-    let _ = cfg_ch.try_send(move cfg_init)
+    let _ = cfg_ch.try_send(move cfg_res.config)
+
+    let ucp_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move ucp_ch)
+    let _ = ucp_ch.try_send(user_cfg_path.clone())
 
     let tok_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move tok_ch)
@@ -525,8 +526,10 @@ pub fn run_tcp_daemon(
     scope {
         let hub_task = fork {
             let cfg = try { cfg_ch.recv()? } catch { std.sync.ChannelClosed => EditorConfig.default_config() }
+            let ucp = ucp_ch.recv() ?? ""
             let tok = tok_ch.recv() ?? "typo-local-session"
             let hub = DaemonHub.new(move cfg, move tok)
+            hub.session.user_config_path = move ucp
             let client_sinks: Vec<ClientSinkSlot> = []
             defer release_all_client_sinks(move client_sinks)
 

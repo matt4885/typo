@@ -11,7 +11,15 @@ pub struct EditorConfig {
     pub use_tabs: bool = false
     pub scrolloff: u64 = 3
     pub line_numbers: bool = true
+    pub scroll_lines: u64 = 3
+    pub git_gutter: bool = true
     pub key_overrides: Vec<KeyOverride>
+}
+
+pub struct ConfigLoadResult {
+    pub config: EditorConfig
+    pub loaded_count: u64
+    pub warning: Option<str>
 }
 
 pub fn EditorConfig.default_config() -> EditorConfig {
@@ -21,6 +29,8 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         use_tabs: false
         scrolloff: 3
         line_numbers: true
+        scroll_lines: 3
+        git_gutter: true
         key_overrides: []
     }
 }
@@ -33,32 +43,81 @@ pub fn EditorConfig.tab_text(config: EditorConfig) -> str {
     std.text.repeat(" ", w)
 }
 
-/// Parse a `config.toml` document into `EditorConfig`. Invalid fields fall back to defaults.
-pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
+/// Starter TOML written when opening `~/.config/typo/config.toml` for the first time (`C-x ,`).
+pub fn default_config_template() -> str {
+    r#"# Typo Editor Configuration (TOML)
+# Saving this file (C-x C-s) automatically reloads settings live!
+# You can also place a project-local `.typo.toml` in any workspace root to override these.
+
+[editor]
+# Built-in themes:
+#   "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark"
+#   "rose-pine"   | "nord"             | "one-light"
+theme = "tokyo-night"
+
+tab_width = 4
+use_tabs = false
+scrolloff = 3
+line_numbers = true
+scroll_lines = 3
+git_gutter = true
+
+[keys]
+# Override or add Emacs-style chords and prefix sequences to any command in M-x:
+# "C-c s" = "file.save"
+# "C-c t" = "editor.theme"
+# "C-c g" = "project.grep"
+"#
+}
+
+/// Resolve the user's global config path (`$XDG_CONFIG_HOME/typo/config.toml` or `~/.config/typo/config.toml`).
+pub fn user_config_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return std.path.join(xdg, "typo/config.toml")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return std.path.join(home, ".config/typo/config.toml")
+        }
+    }
+    ".typo.toml"
+}
+
+/// Merge a TOML config document onto `base` (allowing `.typo.toml` to layer over global `config.toml`).
+pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error } {
     let doc = toml.parse(text)?
-    let cfg = EditorConfig.default_config()
 
     if doc.get_table("editor") is .Some(ed) {
         if ed.get_str("theme") is .Some(th) {
             if !th.is_empty() {
-                cfg.theme = th.clone()
+                base.theme = th.clone()
             }
         }
         if ed.get_int("tab_width") is .Some(w) {
             if w > 0 && w <= 16 {
-                cfg.tab_width = w.to_u64()
+                base.tab_width = w.to_u64()
             }
         }
         if ed.get_bool("use_tabs") is .Some(u) {
-            cfg.use_tabs = u
+            base.use_tabs = u
         }
         if ed.get_int("scrolloff") is .Some(so) {
             if so >= 0 && so <= 20 {
-                cfg.scrolloff = so.to_u64()
+                base.scrolloff = so.to_u64()
             }
         }
         if ed.get_bool("line_numbers") is .Some(ln) {
-            cfg.line_numbers = ln
+            base.line_numbers = ln
+        }
+        if ed.get_int("scroll_lines") is .Some(sl) {
+            if sl > 0 && sl <= 20 {
+                base.scroll_lines = sl.to_u64()
+            }
+        }
+        if ed.get_bool("git_gutter") is .Some(gg) {
+            base.git_gutter = gg
         }
     }
 
@@ -68,7 +127,7 @@ pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
                 for entry in entries {
                     match entry.value {
                         toml.Value.Str { v } => {
-                            cfg.key_overrides.push(KeyOverride {
+                            base.key_overrides.push(KeyOverride {
                                 sequence: entry.key.clone()
                                 command: v.clone()
                             })
@@ -80,38 +139,64 @@ pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
             _ => {}
         }
     }
+}
 
+/// Parse a standalone `config.toml` document into `EditorConfig`.
+pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
+    let cfg = EditorConfig.default_config()
+    merge_config_toml(mut cfg, text)?
     cfg
 }
 
-/// Load config from `.typo.toml` in workspace or `$HOME/.config/typo/config.toml` if present.
-pub fn load_config_from_env() -> EditorConfig needs { std.sys.Fs, std.sys.Env } {
-    if (std.sys.Fs.exists(".typo.toml") ?? false) {
-        let local: Option<EditorConfig> = try {
-            let text = std.sys.Fs.read_text(".typo.toml")?
-            .Some(parse_config_toml(text)?)
+/// Load global `user_path` then layer project-local `.typo.toml` on top, returning any parse warning.
+pub fn load_layered_config(user_path: str, workspace_root: str) -> ConfigLoadResult needs { std.sys.Fs } {
+    let cfg = EditorConfig.default_config()
+    let loaded_count: u64 = 0
+    let warning: Option<str> = .None
+
+    let local_path = if workspace_root == "." || workspace_root.is_empty() {
+        ".typo.toml"
+    } else {
+        std.path.join(workspace_root, ".typo.toml")
+    }
+
+    if !user_path.is_empty() && (std.sys.Fs.exists(user_path) ?? false) {
+        let err_msg: Option<str> = try {
+            let text = std.sys.Fs.read_text(user_path)?
+            merge_config_toml(mut cfg, text)?
+            loaded_count = loaded_count + 1
+            .None
         } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } | toml.Error { .. } => .None
+            toml.Error { .. } => .Some("Invalid TOML in ${user_path}")
+            std.sys.IoError { .. } | std.Malformed { .. } => .Some("Could not read ${user_path}")
         }
-        if local is .Some(cfg) {
-            return cfg
-        }
-    }
-    if std.sys.Env.var("HOME") is .Some(home) {
-        let user_path = std.path.join(home, ".config/typo/config.toml")
-        if (std.sys.Fs.exists(user_path) ?? false) {
-            let global_cfg: Option<EditorConfig> = try {
-                let text = std.sys.Fs.read_text(user_path)?
-                .Some(parse_config_toml(text)?)
-            } catch {
-                std.sys.IoError { .. } | std.Malformed { .. } | toml.Error { .. } => .None
-            }
-            if global_cfg is .Some(cfg) {
-                return cfg
-            }
+        if err_msg.is_some() {
+            warning = move err_msg
         }
     }
-    EditorConfig.default_config()
+
+    if local_path != user_path && (std.sys.Fs.exists(local_path) ?? false) {
+        let err_msg: Option<str> = try {
+            let text = std.sys.Fs.read_text(local_path)?
+            merge_config_toml(mut cfg, text)?
+            loaded_count = loaded_count + 1
+            .None
+        } catch {
+            toml.Error { .. } => .Some("Invalid TOML in ${local_path}")
+            std.sys.IoError { .. } | std.Malformed { .. } => .Some("Could not read ${local_path}")
+        }
+        if err_msg.is_some() {
+            warning = move err_msg
+        }
+    }
+
+    ConfigLoadResult { config: move cfg, loaded_count: loaded_count, warning: move warning }
+}
+
+/// Convenience helper for CLI startup.
+pub fn load_config_from_env() -> EditorConfig needs { std.sys.Fs, std.sys.Env } {
+    let up = user_config_path()
+    load_layered_config(up, ".").config
 }
 
 pub fn apply_key_overrides(mut km: typo.core.KeymapTrie, config: EditorConfig) {

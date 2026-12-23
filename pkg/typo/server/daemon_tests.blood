@@ -132,7 +132,7 @@ test "live loopback TCP daemon serves two concurrent clients and broadcasts edit
             let daemon_task = fork {
                 let ptx = port_tx.share()
                 let _ = try {
-                    run_tcp_daemon(.None, "tok42", "", .Some(move ptx))?
+                    run_tcp_daemon("", "tok42", "", .Some(move ptx))?
                     true
                 } catch {
                     std.sys.IoError { .. } => false

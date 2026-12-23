@@ -433,6 +433,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.char_key(112), KeyBinding.Prefix { title: "Project", children: move cxp })
     cx.insert(KeyEvent.char_key(118), KeyBinding.Prefix { title: "Git", children: move cxv })
     cx.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
+    cx.insert(KeyEvent.char_key(44), KeyBinding.Command { name: "config.open", title: "Open config" })
     cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
     cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })

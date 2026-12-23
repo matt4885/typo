@@ -542,3 +542,53 @@ test "syntax highlighting: Blood, Markdown fenced Blood blocks, TOML, and live T
         }
     }
 }
+
+test "C-x , opens/creates config.toml template and C-x C-s auto-reloads settings live with error reporting" {
+    provide { std.sys.MemFs } {
+        let session = Session.new()
+        session.user_config_path = "home/.config/typo/config.toml"
+
+        // Pressing C-x , creates the commented starter config.toml and opens it!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(44)))
+        assert std.sys.Fs.exists("home/.config/typo/config.toml")?
+        assert session.buffers[session.active_buffer_index()].name == "home/.config/typo/config.toml"
+        assert session.snapshot().status.mode_name == "toml"
+        assert active_text(session).contains("[editor]")
+
+        // Replace contents with custom theme, tab_width, scroll_lines, git_gutter, and [keys]
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
+        let _ = session.step(typo.proto.ClientEvent.Paste("[editor]\ntheme = \"nord\"\ntab_width = 2\nscroll_lines = 5\ngit_gutter = false\n\n[keys]\n\"C-c s\" = \"file.save\"\n"))
+
+        // Save (C-x C-s) -> automatically reloads config live!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.config.theme == "nord"
+        assert session.config.tab_width == 2
+        assert session.config.scroll_lines == 5
+        assert !session.config.git_gutter
+        assert !session.snapshot().show_git_gutter
+        let seq = typo.core.parse_chord_sequence("C-c s") ?? []
+        match session.keymap.resolve(seq.view_of()) {
+            typo.core.KeyLookup.Command { name, title: _ } => assert name == "file.save"
+            _ => assert false
+        }
+
+        // Project-local `.typo.toml` layers on top of global config without wiping unrelated settings!
+        std.sys.write_text(".typo.toml", "[editor]\ntab_width = 8\n")?
+        let layered = load_layered_config("home/.config/typo/config.toml", ".")
+        assert layered.warning.is_none()
+        assert layered.config.theme == "nord"
+        assert layered.config.tab_width == 8
+
+        // Invalid TOML surfaces a warning and keeps the previous working config intact!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
+        let _ = session.step(typo.proto.ClientEvent.Paste("[editor\nbroken = "))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.config.theme == "nord"
+        assert session.message.contains("Invalid TOML")
+    }
+}

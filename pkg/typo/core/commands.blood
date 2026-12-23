@@ -62,7 +62,9 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
 
     // Editor
     out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })
-    out.push(CommandInfo { name: "editor.theme", title: "Select color theme", doc: "Preview and switch editor color themes live", category: "Editor" })
+    out.push(CommandInfo { name: "editor.theme", title: "Select color theme", doc: "Preview and switch editor color themes for this session", category: "Editor" })
+    out.push(CommandInfo { name: "config.open", title: "Open config", doc: "Open ~/.config/typo/config.toml (creates default template if missing)", category: "Config" })
+    out.push(CommandInfo { name: "config.reload", title: "Reload config", doc: "Reload user and project TOML configuration live", category: "Config" })
     out.push(CommandInfo { name: "editor.quit-action", title: "Cancel / quit mode", doc: "Dismiss popups/pickers or collapse multi-cursors", category: "Editor" })
     out.push(CommandInfo { name: "editor.exit", title: "Exit / detach client", doc: "Close standalone editor or detach from running daemon", category: "Editor" })
     out.push(CommandInfo { name: "daemon.shutdown", title: "Kill daemon", doc: "Shut down the background typo daemon and disconnect all clients", category: "Editor" })

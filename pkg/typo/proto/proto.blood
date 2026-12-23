@@ -189,6 +189,7 @@ pub struct ViewFrame {
     pub cols: u32
     pub rows: u32
     pub show_line_numbers: bool
+    pub show_git_gutter: bool
     pub theme_name: str
     pub tabs: Vec<BufferTab>
     pub layout: LayoutView
