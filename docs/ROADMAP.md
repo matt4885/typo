@@ -41,7 +41,7 @@ The roadmap is structured so that **`typo` becomes usable for editing its own Bl
 
 ---
 
-## Milestone 2 (v0.2) — "Helix Glass" UI, Multi-Buffer, Splits & Multi-Cursor
+## Milestone 2 (v0.2) — "Helix Glass" UI, Multi-Buffer, Splits & Multi-Cursor (Completed)
 
 **Goal**: Deliver the signature Emacs + Helix experience.
 

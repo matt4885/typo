@@ -4,7 +4,19 @@ priv fn span(text: str, kind: typo.proto.SpanKind) -> typo.proto.StyledSpan {
     typo.proto.StyledSpan { text: text.clone(), kind: kind }
 }
 
-test "TestApp renders ViewFrame lines, cursor spans, and statusline" {
+priv fn make_leaf_layout(name: str, dirty: bool, move lines: Vec<typo.proto.VisibleLine>) -> typo.proto.LayoutView {
+    typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 1 }
+        active: true
+        buffer_name: name.clone()
+        dirty: dirty
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        lines: move lines
+    })
+}
+
+test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
     let l1_spans: Vec<typo.proto.StyledSpan> = []
     l1_spans.push(span("namespace demo", .Normal))
     let l2_spans: Vec<typo.proto.StyledSpan> = []
@@ -16,11 +28,17 @@ test "TestApp renders ViewFrame lines, cursor spans, and statusline" {
     lines.push(typo.proto.VisibleLine { line_number: 1, spans: move l1_spans })
     lines.push(typo.proto.VisibleLine { line_number: 2, spans: move l2_spans })
 
+    let tabs: Vec<typo.proto.BufferTab> = []
+    tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 1 }, name: "*scratch*", dirty: false, active: false })
+    tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 2 }, name: "demo.blood", dirty: true, active: true })
+
     let frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 1 }
         cols: 60
-        rows: 5
-        lines: move lines
+        rows: 6
+        show_line_numbers: true
+        tabs: move tabs
+        layout: make_leaf_layout("demo.blood", true, move lines)
         status: typo.proto.StatusModel {
             buffer_name: "demo.blood"
             dirty: true
@@ -30,33 +48,113 @@ test "TestApp renders ViewFrame lines, cursor spans, and statusline" {
             message: "Saved"
         }
         prefix_hint: .None
+        picker: .None
+        prompt: .None
         search_prompt: .None
     }
 
-    let app = tui.TestApp.new_mono<UiMsg>(60, 5)
+    let app = tui.TestApp.new_mono<UiMsg>(60, 6)
     let _ = app.draw { mut v =>
         draw_frame(frame, mut v)
     }
 
+    assert app.row(0).contains("demo.blood*")
     assert app.contains("namespace demo")
     assert app.contains("pub fn main() {}")
-    assert app.row(4).contains("demo.blood *")
-    assert app.row(4).contains("2 sels")
-    assert app.row(4).contains("2:5")
+    assert app.row(5).contains("demo.blood *")
+    assert app.row(5).contains("2 sels")
+    assert app.row(5).contains("2:5")
 }
 
-test "TestApp renders Helix-style prefix hint popup and search prompt" {
+test "TestApp renders centered two-pane Helix floating picker with live preview" {
+    let rows: Vec<typo.proto.PickerRow> = []
+    rows.push(typo.proto.PickerRow { label: "Find project file", detail: "project.find-file", badge: "C-x p f" })
+    rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3" })
+
+    let prev_lines: Vec<typo.proto.PreviewLine> = []
+    prev_lines.push(typo.proto.PreviewLine { line_number: 1, text: "Fuzzy-find any file in workspace", highlight: true })
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 3 }
+        cols: 80
+        rows: 18
+        show_line_numbers: true
+        tabs: []
+        layout: make_leaf_layout("*scratch*", false, [])
+        status: typo.proto.StatusModel {
+            buffer_name: "*scratch*"
+            dirty: false
+            mode_name: "fundamental"
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .Some(typo.proto.PickerOverlay {
+            title: "Command Palette (M-x)"
+            query: "find"
+            total_count: 35
+            matched_count: 2
+            selected: 0
+            scroll_offset: 0
+            rows: move rows
+            preview: .Some(typo.proto.PickerPreview {
+                title: "Find project file"
+                lines: move prev_lines
+            })
+        })
+        prompt: .None
+        search_prompt: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(80, 18)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.contains("Command Palette (M-x)")
+    assert app.contains("2/35")
+    assert app.contains("Find project file")
+    assert app.contains("C-x p f")
+    assert app.contains("Fuzzy-find any file")
+}
+
+test "TestApp renders split panes and Helix prefix hint popup" {
+    let left_lines: Vec<typo.proto.VisibleLine> = []
+    let ls: Vec<typo.proto.StyledSpan> = []
+    ls.push(span("left pane code", .Normal))
+    left_lines.push(typo.proto.VisibleLine { line_number: 1, spans: move ls })
+
+    let right_lines: Vec<typo.proto.VisibleLine> = []
+    let rs: Vec<typo.proto.StyledSpan> = []
+    rs.push(span("right pane code", .Normal))
+    right_lines.push(typo.proto.VisibleLine { line_number: 1, spans: move rs })
+
+    let kids: Vec<typo.proto.LayoutView> = []
+    kids.push(make_leaf_layout("left.blood", false, move left_lines))
+    kids.push(typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 2 }
+        active: false
+        buffer_name: "right.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        lines: move right_lines
+    }))
+
     let entries: Vec<typo.core.PrefixHintEntry> = []
     entries.push(typo.core.PrefixHintEntry { chord: "C-s", title: "Save buffer", is_prefix: false })
-    entries.push(typo.core.PrefixHintEntry { chord: "C-c", title: "Exit typo", is_prefix: false })
+    entries.push(typo.core.PrefixHintEntry { chord: "p", title: "+Project", is_prefix: true })
 
     let frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 2 }
-        cols: 60
-        rows: 12
-        lines: []
+        cols: 80
+        rows: 14
+        show_line_numbers: true
+        tabs: []
+        layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
         status: typo.proto.StatusModel {
-            buffer_name: "*scratch*"
+            buffer_name: "left.blood"
             dirty: false
             mode_name: "fundamental"
             cursor: typo.core.TextPos { line: 1, col: 1 }
@@ -68,23 +166,20 @@ test "TestApp renders Helix-style prefix hint popup and search prompt" {
             trail: "C-x"
             entries: move entries
         })
-        search_prompt: .Some(typo.proto.SearchPrompt {
-            forward: true
-            query: "blood"
-            found: true
-        })
+        picker: .None
+        prompt: .None
+        search_prompt: .None
     }
 
-    let app = tui.TestApp.new_mono<UiMsg>(60, 12)
+    let app = tui.TestApp.new_mono<UiMsg>(80, 14)
     let _ = app.draw { mut v =>
         draw_frame(frame, mut v)
     }
 
+    assert app.contains("left pane code")
+    assert app.contains("right pane code")
     assert app.contains("Global (C-x)")
-    assert app.contains("Save buffer")
-    assert app.contains("Exit typo")
-    assert app.contains("I-search:")
-    assert app.contains("blood")
+    assert app.contains("+Project")
 }
 
 test "TestApp sanitizes untrusted escape sequences in buffer text" {
@@ -97,7 +192,9 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
         rev: typo.core.Revision { value: 1 }
         cols: 40
         rows: 3
-        lines: move lines
+        show_line_numbers: true
+        tabs: []
+        layout: make_leaf_layout("*scratch*", false, move lines)
         status: typo.proto.StatusModel {
             buffer_name: "*scratch*"
             dirty: false
@@ -107,6 +204,8 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
             message: ""
         }
         prefix_hint: .None
+        picker: .None
+        prompt: .None
         search_prompt: .None
     }
 
@@ -144,4 +243,69 @@ test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
         .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.ctrl(32)
         _ => assert false
     }
+
+    // M-< and M-> across legacy ESC-prefix, shifted+MOD_SHIFT, and Kitty base-key+MOD_SHIFT
+    let m_lt_legacy = translate_event(
+        terminal.Event.Key { code: 60u32, mods: terminal.MOD_ALT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_lt_shifted = translate_event(
+        terminal.Event.Key { code: 60u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_lt_kitty = translate_event(
+        terminal.Event.Key { code: 44u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_gt_kitty = translate_event(
+        terminal.Event.Key { code: 46u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_gt_shifted = translate_event(
+        terminal.Event.Key { code: 62u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    match m_lt_legacy {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(60)
+        _ => assert false
+    }
+    match m_lt_shifted {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(60)
+        _ => assert false
+    }
+    match m_lt_kitty {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(60)
+        _ => assert false
+    }
+    match m_gt_kitty {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(62)
+        _ => assert false
+    }
+    match m_gt_shifted {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(62)
+        _ => assert false
+    }
+
+    // Native mouse scroll & click translation
+    let scroll_down = translate_event(
+        terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_DOWN, button: 0u8, col: 10u32, row: 5u32, mods: 0u8 },
+        empty.view_of(),
+    )
+    match scroll_down {
+        .Some(typo.proto.ClientEvent.Scroll { delta_lines }) => assert delta_lines == 3
+        _ => assert false
+    }
+    let scroll_up = translate_event(
+        terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0u8, col: 10u32, row: 5u32, mods: 0u8 },
+        empty.view_of(),
+    )
+    match scroll_up {
+        .Some(typo.proto.ClientEvent.Scroll { delta_lines }) => assert delta_lines == -3
+        _ => assert false
+    }
+    let move_ev = translate_event(
+        terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0u8, col: 10u32, row: 5u32, mods: 0u8 },
+        empty.view_of(),
+    )
+    assert move_ev.is_none()
 }

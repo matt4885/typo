@@ -1,0 +1,124 @@
+namespace typo.server
+
+pub struct KeyOverride {
+    pub sequence: str
+    pub command: str
+}
+
+pub struct EditorConfig {
+    pub tab_width: u64 = 4
+    pub use_tabs: bool = false
+    pub scrolloff: u64 = 3
+    pub line_numbers: bool = true
+    pub key_overrides: Vec<KeyOverride>
+}
+
+pub fn EditorConfig.default_config() -> EditorConfig {
+    EditorConfig {
+        tab_width: 4
+        use_tabs: false
+        scrolloff: 3
+        line_numbers: true
+        key_overrides: []
+    }
+}
+
+pub fn EditorConfig.tab_text(config: EditorConfig) -> str {
+    if config.use_tabs {
+        return "\t"
+    }
+    let w = if config.tab_width == 0 { 4 } else if config.tab_width > 16 { 16 } else { config.tab_width }
+    std.text.repeat(" ", w)
+}
+
+/// Parse a `config.toml` document into `EditorConfig`. Invalid fields fall back to defaults.
+pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
+    let doc = toml.parse(text)?
+    let cfg = EditorConfig.default_config()
+
+    if doc.get_table("editor") is .Some(ed) {
+        if ed.get_int("tab_width") is .Some(w) {
+            if w > 0 && w <= 16 {
+                cfg.tab_width = w.to_u64()
+            }
+        }
+        if ed.get_bool("use_tabs") is .Some(u) {
+            cfg.use_tabs = u
+        }
+        if ed.get_int("scrolloff") is .Some(so) {
+            if so >= 0 && so <= 20 {
+                cfg.scrolloff = so.to_u64()
+            }
+        }
+        if ed.get_bool("line_numbers") is .Some(ln) {
+            cfg.line_numbers = ln
+        }
+    }
+
+    if doc.get_table("keys") is .Some(keys_val) {
+        match keys_val {
+            toml.Value.Table { entries } => {
+                for entry in entries {
+                    match entry.value {
+                        toml.Value.Str { v } => {
+                            cfg.key_overrides.push(KeyOverride {
+                                sequence: entry.key.clone()
+                                command: v.clone()
+                            })
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    cfg
+}
+
+/// Load config from `.typo.toml` in workspace or `$HOME/.config/typo/config.toml` if present.
+pub fn load_config_from_env() -> EditorConfig needs { std.sys.Fs, std.sys.Env } {
+    if (std.sys.Fs.exists(".typo.toml") ?? false) {
+        let local: Option<EditorConfig> = try {
+            let text = std.sys.Fs.read_text(".typo.toml")?
+            .Some(parse_config_toml(text)?)
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } | toml.Error { .. } => .None
+        }
+        if local is .Some(cfg) {
+            return cfg
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let user_path = std.path.join(home, ".config/typo/config.toml")
+        if (std.sys.Fs.exists(user_path) ?? false) {
+            let global_cfg: Option<EditorConfig> = try {
+                let text = std.sys.Fs.read_text(user_path)?
+                .Some(parse_config_toml(text)?)
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } | toml.Error { .. } => .None
+            }
+            if global_cfg is .Some(cfg) {
+                return cfg
+            }
+        }
+    }
+    EditorConfig.default_config()
+}
+
+pub fn apply_key_overrides(mut km: typo.core.KeymapTrie, config: EditorConfig) {
+    let cmds = typo.core.builtin_commands()
+    for ov in config.key_overrides {
+        if typo.core.parse_chord_sequence(ov.sequence) is .Some(seq) {
+            let title = for c in cmds {
+                if c.name == ov.command {
+                    break c.title.clone()
+                }
+            } else {
+                ov.command.clone()
+            }
+            km.bind_sequence(seq.view_of(), ov.command.clone(), move title)
+        }
+    }
+}

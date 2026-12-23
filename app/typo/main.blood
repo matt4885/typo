@@ -1,7 +1,7 @@
 namespace typo
 
 pub fn banner() -> str {
-    "typo 0.1.0 (Emacs ergonomics, Helix glass — built in Blood)\n"
+    "typo 0.2.0 (Emacs ergonomics, Helix glass — built in Blood)\n"
 }
 
 priv struct AppState {
@@ -9,7 +9,7 @@ priv struct AppState {
     frame: typo.proto.ViewFrame
 }
 
-priv fn run_live_tui(initial_file: Option<str>) -> i32 needs {
+priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
     terminal.HostSys,
@@ -17,8 +17,9 @@ priv fn run_live_tui(initial_file: Option<str>) -> i32 needs {
     std.os.Libc,
     std.os.ExitCleanup,
 } {
-    let session = typo.server.Session.new()
-    if initial_file is .Some(path) {
+    let cfg = typo.server.load_config_from_env()
+    let session = typo.server.Session.new_with_config(move cfg)
+    for path in initial_files {
         let _ = try {
             session.open_file(path)?
             true
@@ -37,7 +38,7 @@ priv fn run_live_tui(initial_file: Option<str>) -> i32 needs {
     let caps = terminal.caps_from_env()
     let config = tui.RunConfig {
         alt_screen: true
-        mouse: false
+        mouse: true
         kitty: true
         probes: true
         title: "typo"
@@ -109,7 +110,7 @@ pub fn main() -> u8 {
             return if ok { 0u8 } else { 1u8 }
         }
         if args.len() > 0 && (args[0] == "--help" || args[0] == "-h") {
-            let help = "${banner()}Usage: typo [FILE]\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b   Emacs motion\n  C-Space, C-w, M-w, C-k/y  Mark, region & kill ring\n  C-/  C-M-/                Undo / redo\n  C-s  C-r                  Incremental search\n  C-x                       Global prefix popup (C-x C-s save, C-x C-c quit)\n  C-g                       Cancel / quit action\n"
+            let help = "${banner()}Usage: typo [FILES...]\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b     Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n"
             let ok = try {
                 std.sys.Stdio.write_out(help)?
                 true
@@ -118,8 +119,7 @@ pub fn main() -> u8 {
             }
             return if ok { 0u8 } else { 1u8 }
         }
-        let target: Option<str> = if args.len() > 0 { .Some(args[0].clone()) } else { .None }
-        let code = run_live_tui(target)
+        let code = run_live_tui(args)
         if code == 0i32 { 0u8 } else { 1u8 }
     }
 }

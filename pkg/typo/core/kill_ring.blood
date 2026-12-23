@@ -73,3 +73,14 @@ pub fn KillRing.latest(kr: KillRing) -> Option<KillEntry> {
     }
     .Some(kr.entries[kr.entries.len() - 1].clone_entry())
 }
+
+/// Return kill-ring entries from newest to oldest for the `M-y` picker.
+pub fn KillRing.entries_newest_first(kr: KillRing) -> Vec<KillEntry> {
+    let out: Vec<KillEntry> = []
+    let i = kr.entries.len()
+    while i > 0 {
+        i = i - 1
+        out.push(kr.entries[i].clone_entry())
+    }
+    out
+}

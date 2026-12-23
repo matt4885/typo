@@ -1,0 +1,61 @@
+namespace typo.core
+
+pub struct CommandInfo {
+    pub name: str
+    pub title: str
+    pub doc: str
+    pub category: str
+}
+
+pub fn builtin_commands() -> Vec<CommandInfo> {
+    let out: Vec<CommandInfo> = []
+    // File & Project
+    out.push(CommandInfo { name: "file.find", title: "Find file", doc: "Browse or create a file by path with live preview", category: "File" })
+    out.push(CommandInfo { name: "file.save", title: "Save buffer", doc: "Write the current buffer to disk", category: "File" })
+    out.push(CommandInfo { name: "file.save-all", title: "Save all buffers", doc: "Write every modified file buffer to disk", category: "File" })
+    out.push(CommandInfo { name: "project.find-file", title: "Find project file", doc: "Fuzzy-find any file in the workspace with preview", category: "Project" })
+    out.push(CommandInfo { name: "project.grep", title: "Project grep", doc: "Search across workspace files with live preview", category: "Project" })
+
+    // Buffers
+    out.push(CommandInfo { name: "buffer.switch", title: "Switch buffer", doc: "Fuzzy-switch open buffers with live preview", category: "Buffer" })
+    out.push(CommandInfo { name: "buffer.kill", title: "Kill buffer", doc: "Close the current buffer", category: "Buffer" })
+
+    // Windows / Panes
+    out.push(CommandInfo { name: "window.split-horizontal", title: "Split horizontal", doc: "Split active pane top/bottom", category: "Window" })
+    out.push(CommandInfo { name: "window.split-vertical", title: "Split vertical", doc: "Split active pane left/right", category: "Window" })
+    out.push(CommandInfo { name: "window.close", title: "Close pane", doc: "Close the active split pane", category: "Window" })
+    out.push(CommandInfo { name: "window.only", title: "Only this pane", doc: "Close all other split panes", category: "Window" })
+    out.push(CommandInfo { name: "window.other", title: "Other pane", doc: "Cycle focus to the next split pane", category: "Window" })
+
+    // Search & Multi-Cursor
+    out.push(CommandInfo { name: "search.forward", title: "Incremental search forward", doc: "Search forward interactively in the current buffer", category: "Search" })
+    out.push(CommandInfo { name: "search.backward", title: "Incremental search backward", doc: "Search backward interactively in the current buffer", category: "Search" })
+    out.push(CommandInfo { name: "search.occur", title: "Occur (buffer lines)", doc: "Fuzzy-filter lines in the current buffer with preview", category: "Search" })
+    out.push(CommandInfo { name: "cursor.add-next-match", title: "Add cursor at next match", doc: "Spawn a new cursor on the next occurrence of word/selection", category: "Cursor" })
+    out.push(CommandInfo { name: "cursor.select-regex", title: "Select regex matches", doc: "Spawn cursors on every regex match inside active region", category: "Cursor" })
+    out.push(CommandInfo { name: "cursor.split-lines", title: "Split region into line cursors", doc: "Place one cursor on each line covered by active region", category: "Cursor" })
+
+    // Goto & Motion
+    out.push(CommandInfo { name: "goto.line", title: "Goto line", doc: "Jump cursor to a 1-based line number", category: "Goto" })
+    out.push(CommandInfo { name: "cursor.buffer-start", title: "Start of buffer", doc: "Jump to the beginning of the buffer", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.buffer-end", title: "End of buffer", doc: "Jump to the end of the buffer", category: "Motion" })
+    out.push(CommandInfo { name: "view.recenter", title: "Recenter viewport", doc: "Cycle cursor line between center, top, and bottom", category: "View" })
+
+    // Editing & Kill Ring
+    out.push(CommandInfo { name: "edit.undo", title: "Undo", doc: "Step backward in the buffer undo tree", category: "Edit" })
+    out.push(CommandInfo { name: "edit.redo", title: "Redo", doc: "Step forward along the active undo branch", category: "Edit" })
+    out.push(CommandInfo { name: "edit.kill-line", title: "Kill line", doc: "Kill from point to end of line", category: "Edit" })
+    out.push(CommandInfo { name: "edit.kill-region", title: "Kill region", doc: "Cut active region into the kill ring", category: "Edit" })
+    out.push(CommandInfo { name: "edit.copy-region", title: "Copy region", doc: "Copy active region into the kill ring", category: "Edit" })
+    out.push(CommandInfo { name: "edit.yank", title: "Yank", doc: "Paste the latest entry from the kill ring", category: "Edit" })
+    out.push(CommandInfo { name: "edit.yank-picker", title: "Kill ring picker", doc: "Browse and preview the kill ring before yanking", category: "Edit" })
+    out.push(CommandInfo { name: "selection.toggle-mark", title: "Set / toggle mark", doc: "Activate or deactivate region selection", category: "Selection" })
+    out.push(CommandInfo { name: "selection.swap-point-mark", title: "Swap point & mark", doc: "Exchange anchor and head on all cursors", category: "Selection" })
+    out.push(CommandInfo { name: "selection.select-all", title: "Select whole buffer", doc: "Select all text in the active buffer", category: "Selection" })
+
+    // Editor
+    out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })
+    out.push(CommandInfo { name: "editor.quit-action", title: "Cancel / quit mode", doc: "Dismiss popups/pickers or collapse multi-cursors", category: "Editor" })
+    out.push(CommandInfo { name: "editor.exit", title: "Exit typo", doc: "Close the editor", category: "Editor" })
+    out
+}

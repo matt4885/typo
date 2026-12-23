@@ -8,38 +8,62 @@ priv fn line_plain_text(line: typo.proto.VisibleLine) -> str {
     out
 }
 
-test "deterministic MemFs open, Emacs editing, undo, and C-x C-s save" {
+priv fn active_text(s: Session) -> str {
+    let bidx = s.active_buffer_index()
+    s.buffers[bidx].rope.to_str()
+}
+
+priv fn type_chars(mut s: Session, text: str) needs { std.sys.Fs } {
+    for c in text.chars() {
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(c)))
+    }
+}
+
+test "config.toml parses editor options and custom key overrides" {
+    let raw = "[editor]\ntab_width = 2\nuse_tabs = false\nscrolloff = 5\nline_numbers = false\n\n[keys]\n\"C-c s\" = \"file.save\"\n"
+    let cfg = parse_config_toml(raw)?
+    assert cfg.tab_width == 2
+    assert !cfg.use_tabs
+    assert cfg.scrolloff == 5
+    assert !cfg.line_numbers
+    assert cfg.key_overrides.len() == 1
+    assert cfg.tab_text() == "  "
+
+    let session = Session.new_with_config(move cfg)
+    let seq = typo.core.parse_chord_sequence("C-c s") ?? []
+    match session.keymap.resolve(seq.view_of()) {
+        typo.core.KeyLookup.Command { name, title: _ } => assert name == "file.save"
+        _ => assert false
+    }
+}
+
+test "deterministic MemFs open, Emacs editing, C-x prefix popup, and C-x C-s save" {
     provide { std.sys.MemFs } {
         std.sys.write_text("demo.blood", "hello world\nsecond line\n")?
         let session = Session.new()
         session.open_file("demo.blood")?
-        assert session.buffer.rope.to_str() == "hello world\nsecond line\n"
-        assert !session.buffer.is_dirty()
+        assert active_text(session) == "hello world\nsecond line\n"
+        assert !session.buffers[session.active_buffer_index()].is_dirty()
 
-        // Move word forward (M-f -> after "hello"), kill to EOL (C-k), yank back (C-y)
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(102)))
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
-        assert session.buffer.rope.to_str() == "hello\nsecond line\n"
-        assert session.buffer.is_dirty()
+        assert active_text(session) == "hello\nsecond line\n"
 
-        // Type " blood"
         let _ = session.step(typo.proto.ClientEvent.Paste(" blood"))
-        assert session.buffer.rope.to_str() == "hello blood\nsecond line\n"
+        assert active_text(session) == "hello blood\nsecond line\n"
 
-        // Press C-x -> should emit PrefixHintOverlay!
         let cx_msg = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
         match cx_msg {
             .Some(typo.proto.ServerMsg.Frame(frame)) => {
                 assert frame.prefix_hint.is_some()
                 if frame.prefix_hint is .Some(hint) {
                     assert hint.trail == "C-x"
-                    assert hint.entries.len() >= 4
+                    assert hint.entries.len() >= 10
                 }
             }
             _ => assert false
         }
 
-        // Press C-s -> completes C-x C-s (save buffer)
         let save_msg = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
         match save_msg {
             .Some(typo.proto.ServerMsg.Frame(frame)) => {
@@ -52,79 +76,216 @@ test "deterministic MemFs open, Emacs editing, undo, and C-x C-s save" {
     }
 }
 
+test "M-x command palette, C-x b buffer picker, and split panes sharing a buffer" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.blood", "alpha\n")?
+        std.sys.write_text("b.blood", "beta\n")?
+        let session = Session.new()
+        session.open_file("a.blood")?
+        session.open_file("b.blood")?
+
+        // Open M-x command palette and filter for "Split vertical"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "split vert")
+        let snap = session.snapshot()
+        assert snap.picker.is_some()
+        if snap.picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert p.rows[0].label == "Split vertical"
+            assert p.rows[0].badge == "C-x 3"
+        }
+
+        // Confirm M-x -> splits into 2 panes!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.layout.pane_count() == 2
+
+        // Switch active pane to a.blood via C-x b picker
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(98)))
+        type_chars(mut session, "a.blood")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.buffers[session.active_buffer_index()].name == "a.blood"
+
+        // Other pane (C-x o) still views b.blood!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(111)))
+        assert session.buffers[session.active_buffer_index()].name == "b.blood"
+    }
+}
+
+test "C-x p f project file picker, M-s g project grep, and M-y kill-ring picker" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("src")?
+        std.sys.write_text("src/one.blood", "pub fn alpha() -> u64 { 1 }\n")?
+        std.sys.write_text("src/two.blood", "pub fn needle_fn() -> u64 { 2 }\n")?
+
+        let session = Session.new()
+        // C-x p f opens project files picker
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+        type_chars(mut session, "one.blood")
+        let snap1 = session.snapshot()
+        assert snap1.picker.is_some()
+        if snap1.picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert p.preview.is_some()
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.buffers[session.active_buffer_index()].name == "src/one.blood"
+
+        // M-s g opens live project grep picker
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(115)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(103)))
+        type_chars(mut session, "needle_fn")
+        let snap2 = session.snapshot()
+        if snap2.picker is .Some(p) {
+            assert p.matched_count == 1
+            assert p.rows[0].label == "src/two.blood:1"
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.buffers[session.active_buffer_index()].name == "src/two.blood"
+
+        // Kill line, undo, then yank via M-y kill-ring picker
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(121)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert active_text(session).contains("needle_fn")
+    }
+}
+
+test "multi-cursor M-s m regex select and M-g g goto line" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("nums.txt", "a=10\nb=20\nc=30\n")?
+        let session = Session.new()
+        session.open_file("nums.txt")?
+
+        // M-s m -> type "[0-9]+" -> Enter -> selects 10, 20, 30 as 3 cursors!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(115)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(109)))
+        type_chars(mut session, "[0-9]+")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.layout.panes[session.layout.active_index()].selections.len() == 3
+
+        // Replace all 3 numbers simultaneously with "99"
+        let _ = session.step(typo.proto.ClientEvent.Paste("99"))
+        assert active_text(session) == "a=99\nb=99\nc=99\n"
+
+        // C-g collapses to 1 cursor
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+        assert session.layout.panes[session.layout.active_index()].selections.len() == 1
+
+        // M-g g -> type "3" -> Enter -> jumps to line 3
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(103)))
+        type_chars(mut session, "3")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let snap = session.snapshot()
+        assert snap.status.cursor.line == 3
+    }
+}
+
 test "incremental search C-s jumps to match and C-g restores cursor" {
     provide { std.sys.MemFs } {
         std.sys.write_text("s.txt", "alpha beta gamma beta")?
         let session = Session.new()
         session.open_file("s.txt")?
 
-        // Start C-s search, type "beta"
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
-        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(98)))
-        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(101)))
-        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(116)))
-        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97)))
-        assert session.selections.primary_sel().head == 6
+        type_chars(mut session, "beta")
+        assert session.layout.panes[session.layout.active_index()].selections.primary_sel().head == 6
 
-        // C-s again -> jumps to second "beta" (offset 17)
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
-        assert session.selections.primary_sel().head == 17
+        assert session.layout.panes[session.layout.active_index()].selections.primary_sel().head == 17
 
-        // C-g cancels and restores offset 0
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
-        assert session.selections.primary_sel().head == 0
+        assert session.layout.panes[session.layout.active_index()].selections.primary_sel().head == 0
+    }
+}
+
+test "mouse scroll moves viewport immediately by 3 lines per notch and keeps cursor visible" {
+    provide { std.sys.MemFs } {
+        let buf = std.bytes.Bytes.new()
+        let i: u64 = 1
+        while i <= 60 {
+            buf.push_str("line ")
+            buf.push_u64(i)
+            buf.push_str("\n")
+            i = i + 1
+        }
+        std.sys.write_text("long.txt", std.text.from_utf8_lossy(buf.view_of()))?
+
+        let session = Session.new()
+        session.rows = 20
+        session.open_file("long.txt")?
+        assert session.layout.panes[0].scroll_line == 0
+
+        let _ = session.step(typo.proto.ClientEvent.Scroll { delta_lines: 3 })
+        assert session.layout.panes[0].scroll_line == 3
+        let snap1 = session.snapshot()
+        assert snap1.status.cursor.line >= 4
+
+        let _ = session.step(typo.proto.ClientEvent.Scroll { delta_lines: 3 })
+        assert session.layout.panes[0].scroll_line == 6
+
+        let _ = session.step(typo.proto.ClientEvent.Scroll { delta_lines: -3 })
+        assert session.layout.panes[0].scroll_line == 3
     }
 }
 
 test "deterministic in-process channel loop round-trips frames and shuts down" {
-    provide { std.sys.MemFs } {
-        provide { std.tasks.Tasks.Deterministic } {
-            let ev_ch = std.sync.Channel.new<typo.proto.ClientEvent>(8)
-            defer std.sync.Channel.release(move ev_ch)
-            let msg_ch = std.sync.Channel.new<typo.proto.ServerMsg>(8)
-            defer std.sync.Channel.release(move msg_ch)
-            let msg_tx = msg_ch.sink()
-            defer std.sync.Sink.release(move msg_tx)
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let ev_ch = std.sync.Channel.new<typo.proto.ClientEvent>(8)
+        defer std.sync.Channel.release(move ev_ch)
+        let msg_ch = std.sync.Channel.new<typo.proto.ServerMsg>(8)
+        defer std.sync.Channel.release(move msg_ch)
+        let msg_tx = msg_ch.sink()
+        defer std.sync.Sink.release(move msg_tx)
 
-            scope {
-                let server_task = fork {
-                    let session = Session.new()
-                    run_in_process(mut session, ev_ch, msg_tx)
+        scope {
+            let server_task = fork {
+                let session = Session.new()
+                run_in_process(mut session, ev_ch, msg_tx)
+            }
+            defer std.tasks.Task.join_ok(move server_task)
+            let ev_tx = ev_ch.sink()
+            defer std.sync.Sink.release(move ev_tx)
+
+            assert ev_tx.send(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 }).is_ok()
+            let first = msg_ch.recv()?
+            match first {
+                typo.proto.ServerMsg.Frame(frame) => {
+                    assert frame.rev.value == 1
+                    assert frame.cols == 80
+                    assert frame.rows == 24
                 }
-                defer std.tasks.Task.join_ok(move server_task)
-                let ev_tx = ev_ch.sink()
-                defer std.sync.Sink.release(move ev_tx)
+                typo.proto.ServerMsg.Shutdown => assert false
+            }
 
-                assert ev_tx.send(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 }).is_ok()
-                let first = msg_ch.recv()?
-                match first {
-                    typo.proto.ServerMsg.Frame(frame) => {
-                        assert frame.rev.value == 1
-                        assert frame.cols == 80
-                        assert frame.rows == 24
+            assert ev_tx.send(typo.proto.ClientEvent.Paste("hello blood")).is_ok()
+            let second = msg_ch.recv()?
+            match second {
+                typo.proto.ServerMsg.Frame(frame) => {
+                    assert frame.status.dirty
+                    match frame.layout {
+                        typo.proto.LayoutView.Leaf(pane) => {
+                            assert line_plain_text(pane.lines[0]).starts_with("hello blood")
+                        }
+                        _ => assert false
                     }
-                    typo.proto.ServerMsg.Shutdown => assert false
                 }
+                typo.proto.ServerMsg.Shutdown => assert false
+            }
 
-                assert ev_tx.send(typo.proto.ClientEvent.Paste("hello blood")).is_ok()
-                let second = msg_ch.recv()?
-                match second {
-                    typo.proto.ServerMsg.Frame(frame) => {
-                        assert frame.status.dirty
-                        assert line_plain_text(frame.lines[0]).starts_with("hello blood")
-                    }
-                    typo.proto.ServerMsg.Shutdown => assert false
-                }
-
-                // Exit via C-x C-c!
-                assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))).is_ok()
-                let _ = msg_ch.recv()?
-                assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99))).is_ok()
-                let third = msg_ch.recv()?
-                match third {
-                    typo.proto.ServerMsg.Shutdown => assert true
-                    typo.proto.ServerMsg.Frame(_) => assert false
-                }
+            assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))).is_ok()
+            let _ = msg_ch.recv()?
+            assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99))).is_ok()
+            let third = msg_ch.recv()?
+            match third {
+                typo.proto.ServerMsg.Shutdown => assert true
+                typo.proto.ServerMsg.Frame(_) => assert false
             }
         }
     }

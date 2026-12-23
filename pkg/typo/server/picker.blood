@@ -1,0 +1,317 @@
+namespace typo.server
+
+priv const MAX_WALK_FILES: u64 = 1500
+priv const MAX_GREP_HITS: u64 = 400
+priv const MAX_PICKER_VISIBLE_ROWS: u64 = 18
+
+@derive(Copy, Eq)
+pub enum PickerKind {
+    Commands
+    Buffers
+    FindFile
+    ProjectFiles
+    ProjectGrep
+    BufferOccur
+    KillRing
+}
+
+pub struct PickerCandidate {
+    pub label: str
+    pub detail: str
+    pub badge: str
+    pub search_text: str
+    pub target_path: Option<str>
+    pub target_buffer: Option<typo.core.BufferId>
+    pub target_line: u64
+    pub target_command: Option<str>
+    pub kill_index: Option<u64>
+    pub preview_text: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct RankedCandidate {
+    pub index: u64
+    pub score: i64
+}
+
+pub struct PickerState {
+    pub kind: PickerKind
+    pub title: str
+    pub query: str
+    pub candidates: Vec<PickerCandidate>
+    pub filtered: Vec<RankedCandidate>
+    pub selected: u64
+    pub scroll_offset: u64
+}
+
+priv fn should_skip_dir(name: str) -> bool {
+    name == ".git"
+        || name == ".blood"
+        || name == "target"
+        || name == "node_modules"
+        || name == ".cache"
+        || name == "dist"
+        || name == "build"
+}
+
+priv fn walk_dir_recursive(dir: str, prefix: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 12 || out.len() >= MAX_WALK_FILES {
+        return
+    }
+    let entries = std.sys.Fs.list(dir) ?? []
+    for entry in entries {
+        if out.len() >= MAX_WALK_FILES {
+            break
+        }
+        let rel = if prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            "${prefix}/${entry.name}"
+        }
+        match entry.kind {
+            std.sys.FileKind.Dir => {
+                if !should_skip_dir(entry.name) {
+                    let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
+                    walk_dir_recursive(sub_dir, rel, depth + 1, mut out)
+                }
+            }
+            std.sys.FileKind.File => {
+                if entry.name != "typo" {
+                    out.push(move rel)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk_dir_recursive(root, "", 0, mut out)
+    out.sort()
+    out
+}
+
+priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) -> Vec<RankedCandidate> {
+    let out: Vec<RankedCandidate> = []
+    if query.is_empty() {
+        let i: u64 = 0
+        while i < candidates.len() {
+            out.push(RankedCandidate { index: i, score: 0 })
+            i = i + 1
+        }
+        return out
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let needle = std.bytes.of_str(query)
+    let i: u64 = 0
+    for cand in candidates {
+        let hay = std.bytes.of_str(cand.search_text)
+        if matcher.score_only(needle.view_of(), hay.view_of()) is .Some(sc) {
+            out.push(RankedCandidate { index: i, score: sc })
+        }
+        i = i + 1
+    }
+    // Sort descending by score (insertion/built-in sort)
+    out.sort_by { a, b =>
+        if a.score > b.score {
+            Ordering.Less
+        } else if a.score < b.score {
+            Ordering.Greater
+        } else if a.index < b.index {
+            Ordering.Less
+        } else if a.index > b.index {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    out
+}
+
+pub fn PickerState.refilter(mut p: PickerState) {
+    p.filtered = fuzzy_filter_candidates(p.candidates, p.query)
+    p.selected = 0
+    p.scroll_offset = 0
+}
+
+pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { std.sys.Fs } {
+    p.candidates.clear()
+    p.filtered.clear()
+    p.selected = 0
+    p.scroll_offset = 0
+    if p.query.is_empty() {
+        return
+    }
+    let files = walk_workspace_files(root)
+    let compiled: Option<regex.Matcher> = try {
+        .Some(regex.Matcher.compile(p.query, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+
+    for path in files {
+        if p.candidates.len() >= MAX_GREP_HITS {
+            break
+        }
+        let content_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(path)?)
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None
+        }
+        if content_opt is .Some(text) {
+            let lines = text.lines()
+            let line_no: u64 = 1
+            for line in lines {
+                if p.candidates.len() >= MAX_GREP_HITS {
+                    break
+                }
+                let matched = match compiled {
+                    .Some(m) => regex.find(m, line).is_some()
+                    .None => line.contains(p.query)
+                }
+                if matched {
+                    let trimmed = line.trim()
+                    let label = "${path}:${line_no}"
+                    p.candidates.push(PickerCandidate {
+                        label: move label
+                        detail: trimmed.clone()
+                        badge: ""
+                        search_text: "${path}:${line_no} ${trimmed}"
+                        target_path: .Some(path.clone())
+                        target_buffer: .None
+                        target_line: line_no
+                        target_command: .None
+                        kill_index: .None
+                        preview_text: .None
+                    })
+                    let idx = p.candidates.len() - 1
+                    p.filtered.push(RankedCandidate { index: idx, score: 0 })
+                }
+                line_no = line_no + 1
+            }
+        }
+    }
+}
+
+pub fn PickerState.move_selection(mut p: PickerState, delta: i64) {
+    let total = p.filtered.len()
+    if total == 0 {
+        p.selected = 0
+        p.scroll_offset = 0
+        return
+    }
+    let cur = p.selected.to_i64()
+    let next = cur + delta
+    let clamped = if next < 0 {
+        0u64
+    } else if next.to_u64() >= total {
+        total - 1
+    } else {
+        next.to_u64()
+    }
+    p.selected = clamped
+    if p.selected < p.scroll_offset {
+        p.scroll_offset = p.selected
+    } else if p.selected >= p.scroll_offset + MAX_PICKER_VISIBLE_ROWS {
+        p.scroll_offset = p.selected + 1 - MAX_PICKER_VISIBLE_ROWS
+    }
+}
+
+pub fn PickerState.selected_candidate_index(p: PickerState) -> Option<u64> {
+    if p.filtered.is_empty() || p.selected >= p.filtered.len() {
+        return .None
+    }
+    .Some(p.filtered[p.selected].index)
+}
+
+priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u64) -> typo.proto.PickerPreview {
+    let raw_lines = text.lines()
+    let total = raw_lines.len()
+    let focus = if target_line > 0 { target_line - 1 } else { 0 }
+    let half = max_lines / 2
+    let start = if focus > half { focus - half } else { 0 }
+    let out: Vec<typo.proto.PreviewLine> = []
+    let i = start
+    while i < total && out.len() < max_lines {
+        out.push(typo.proto.PreviewLine {
+            line_number: i + 1
+            text: raw_lines[i].clone()
+            highlight: target_line > 0 && (i + 1) == target_line
+        })
+        i = i + 1
+    }
+    if out.is_empty() {
+        out.push(typo.proto.PreviewLine { line_number: 1, text: "(empty)", highlight: false })
+    }
+    typo.proto.PickerPreview { title: title.clone(), lines: move out }
+}
+
+pub fn build_picker_overlay(
+    p: PickerState,
+    buffers: Vec<typo.core.Buffer>,
+    max_rows: u64,
+) -> typo.proto.PickerOverlay needs { std.sys.Fs } {
+    let visible_limit = if max_rows < 4 { 4 } else if max_rows > MAX_PICKER_VISIBLE_ROWS { MAX_PICKER_VISIBLE_ROWS } else { max_rows }
+    let rows: Vec<typo.proto.PickerRow> = []
+    let start = p.scroll_offset
+    let i = start
+    while i < p.filtered.len() && rows.len() < visible_limit {
+        let cand_idx = p.filtered[i].index
+        let cand = p.candidates[cand_idx]
+        rows.push(typo.proto.PickerRow {
+            label: cand.label.clone()
+            detail: cand.detail.clone()
+            badge: cand.badge.clone()
+        })
+        i = i + 1
+    }
+
+    let preview: Option<typo.proto.PickerPreview> = if p.selected_candidate_index() is .Some(cidx) {
+        let cand = p.candidates[cidx]
+        if cand.preview_text is .Some(pt) {
+            .Some(build_text_preview(cand.label, pt, cand.target_line, visible_limit))
+        } else if cand.target_buffer is .Some(bid) {
+            let found_text: Option<(str, str)> = for b in buffers {
+                if b.id == bid {
+                    break .Some((b.name.clone(), b.rope.to_str()))
+                }
+            } else {
+                .None
+            }
+            match move found_text {
+                .Some((bname, btext)) => .Some(build_text_preview(bname, btext, cand.target_line, visible_limit))
+                .None => .None
+            }
+        } else if cand.target_path is .Some(path) {
+            let disk: Option<str> = try {
+                .Some(std.sys.Fs.read_text(path)?)
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => .None
+            }
+            match move disk {
+                .Some(content) => .Some(build_text_preview(path, content, cand.target_line, visible_limit))
+                .None => .Some(build_text_preview(path, "(unreadable or binary file)", 0, visible_limit))
+            }
+        } else {
+            .None
+        }
+    } else if p.kind == .FindFile && !p.query.is_empty() {
+        .Some(build_text_preview(p.query, "(Press Ret to create new file)", 0, visible_limit))
+    } else {
+        .None
+    }
+
+    let rel_selected = if p.selected >= p.scroll_offset { p.selected - p.scroll_offset } else { 0 }
+
+    typo.proto.PickerOverlay {
+        title: p.title.clone()
+        query: p.query.clone()
+        total_count: p.candidates.len()
+        matched_count: p.filtered.len()
+        selected: rel_selected
+        scroll_offset: p.scroll_offset
+        rows: move rows
+        preview: move preview
+    }
+}

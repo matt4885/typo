@@ -34,11 +34,87 @@ priv fn span_style(kind: typo.proto.SpanKind) -> tui.Style {
     }
 }
 
+priv fn draw_pane<Msg>(
+    pane: typo.proto.PaneView,
+    show_header: bool,
+    show_line_numbers: bool,
+    mut v: tui.View<Msg>,
+) {
+    v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+        if show_header {
+            let dirty_mark = if pane.dirty { " *" } else { "" }
+            let marker = if pane.active { ">" } else { " " }
+            let hdr = "${marker} ${pane.buffer_name}${dirty_mark}  ${pane.cursor.line}:${pane.cursor.col}"
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+                v.text_untrusted(
+                    hdr,
+                    tui.TextOptions { width: .Fill, bold: pane.active, dim: !pane.active, underline: pane.active },
+                )
+            }
+        }
+        v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+            for line in pane.lines {
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                    if show_line_numbers {
+                        v.text(
+                            "${line.line_number}",
+                            tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: true },
+                        )
+                    }
+                    v.rich(tui.TextOptions { width: .Fill }) { mut v =>
+                        for sp in line.spans {
+                            let clean = safe_span_text(sp.text)
+                            v.span(clean, span_style(sp.kind))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_layout<Msg>(
+    layout: typo.proto.LayoutView,
+    is_split: bool,
+    show_line_numbers: bool,
+    mut v: tui.View<Msg>,
+) {
+    match layout {
+        typo.proto.LayoutView.Leaf(pane) => {
+            draw_pane(pane, is_split, show_line_numbers, mut v)
+        }
+        typo.proto.LayoutView.Split { axis, children } => {
+            match axis {
+                typo.core.SplitAxis.Horizontal => {
+                    v.col(tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
+                        let idx: u64 = 0
+                        for child in children {
+                            if idx > 0 {
+                                v.divider(tui.DividerOptions {})
+                            }
+                            draw_layout(child, true, show_line_numbers, mut v)
+                            idx = idx + 1
+                        }
+                    }
+                }
+                typo.core.SplitAxis.Vertical => {
+                    v.row(tui.Box { width: .Fill, height: .Fill, gap: 1u8 }) { mut v =>
+                        for child in children {
+                            draw_layout(child, true, show_line_numbers, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_prefix_hint<Msg>(hint: typo.proto.PrefixHintOverlay, frame_cols: u32, frame_rows: u32, mut v: tui.View<Msg>) {
-    // Size the Helix-style popup cleanly and anchor it bottom-right above the statusline
-    let popup_w: u16 = 34u16
+    let popup_w: u16 = 36u16
     let entry_rows = hint.entries.len().to_u16()
-    let popup_h: u16 = entry_rows + 4u16
+    let max_h = if frame_rows > 4 { (frame_rows - 3).to_u16() } else { 4u16 }
+    let raw_h: u16 = entry_rows + 4u16
+    let popup_h = if raw_h < max_h { raw_h } else { max_h }
     let fc = frame_cols.to_u16()
     let fr = frame_rows.to_u16()
     let x: i16 = if fc > popup_w + 1u16 { (fc - popup_w - 1u16).to_i16() } else { 0i16 }
@@ -69,26 +145,134 @@ priv fn draw_prefix_hint<Msg>(hint: typo.proto.PrefixHintOverlay, frame_cols: u3
     }
 }
 
-pub fn draw_frame<Msg>(frame: typo.proto.ViewFrame, mut v: tui.View<Msg>) {
-    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
-        v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
-            for line in frame.lines {
-                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
-                    v.text(
-                        "${line.line_number}",
-                        tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: true },
-                    )
-                    v.rich(tui.TextOptions { width: .Fill }) { mut v =>
-                        for sp in line.spans {
-                            let clean = safe_span_text(sp.text)
-                            v.span(clean, span_style(sp.kind))
+/// Helix-style centered floating two-pane fuzzy picker with live preview.
+priv fn draw_picker<Msg>(picker: typo.proto.PickerOverlay, frame_cols: u32, frame_rows: u32, mut v: tui.View<Msg>) {
+    let fc = frame_cols.to_u16()
+    let fr = frame_rows.to_u16()
+    let modal_w: u16 = if fc > 10u16 {
+        let scaled = (fc * 85u16) / 100u16
+        if scaled < 44u16 { fc - 2u16 } else if scaled > 120u16 { 120u16 } else { scaled }
+    } else {
+        fc
+    }
+    let modal_h: u16 = if fr > 8u16 {
+        let scaled = (fr * 75u16) / 100u16
+        if scaled < 10u16 { fr - 2u16 } else if scaled > 28u16 { 28u16 } else { scaled }
+    } else {
+        fr
+    }
+    let show_preview = picker.preview.is_some() && modal_w >= 54u16
+
+    v.overlay(
+        "floating-picker",
+        tui.Overlay {
+            width: .Fixed { cells: modal_w }
+            height: .Fixed { cells: modal_h }
+            anchor: .Center
+            border: .Rounded
+            padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
+            backdrop: true
+            backdrop_alpha: 120u8
+            trap_focus: true
+        },
+    ) { mut v =>
+        // Title bar with live match count
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+            v.text(picker.title, tui.TextOptions { width: .Fill, bold: true })
+            v.text(
+                "${picker.matched_count}/${picker.total_count}",
+                tui.TextOptions { align: .End, dim: true },
+            )
+        }
+        // Fuzzy query input row
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+            v.text("> ", tui.TextOptions { bold: true })
+            v.text_untrusted("${picker.query}_", tui.TextOptions { width: .Fill })
+        }
+        v.divider(tui.DividerOptions {})
+
+        // Two-pane body: candidate list (left) + live preview (right)
+        v.row(tui.Box { width: .Fill, height: .Fill, gap: 2u8 }) { mut v =>
+            v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+                if picker.rows.is_empty() {
+                    v.text("  (no matches)", tui.TextOptions { dim: true })
+                } else {
+                    let row_idx: u64 = 0
+                    for row in picker.rows {
+                        let is_sel = row_idx == picker.selected
+                        let prefix = if is_sel { "> " } else { "  " }
+                        let line_label = if row.detail.is_empty() {
+                            "${prefix}${row.label}"
+                        } else {
+                            "${prefix}${row.label}  ${row.detail}"
+                        }
+                        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                            v.text_untrusted(
+                                line_label,
+                                tui.TextOptions { width: .Fill, reverse: is_sel, bold: is_sel },
+                            )
+                            if !row.badge.is_empty() {
+                                v.text(
+                                    row.badge,
+                                    tui.TextOptions { align: .End, reverse: is_sel, dim: !is_sel },
+                                )
+                            }
+                        }
+                        row_idx = row_idx + 1
+                    }
+                }
+            }
+
+            if show_preview {
+                if picker.preview is .Some(prev) {
+                    v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+                        v.text_untrusted(prev.title, tui.TextOptions { width: .Fill, bold: true, underline: true })
+                        for pl in prev.lines {
+                            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                                v.text(
+                                    "${pl.line_number}",
+                                    tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: !pl.highlight, bold: pl.highlight },
+                                )
+                                v.text_untrusted(
+                                    pl.text,
+                                    tui.TextOptions { width: .Fill, reverse: pl.highlight, bold: pl.highlight },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        if frame.search_prompt is .Some(sp) {
+pub fn draw_frame<Msg>(frame: typo.proto.ViewFrame, mut v: tui.View<Msg>) {
+    let is_split = match frame.layout {
+        typo.proto.LayoutView.Leaf(_) => false
+        typo.proto.LayoutView.Split { axis: _, children: _ } => true
+    }
+
+    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+        if !frame.tabs.is_empty() {
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2u8 }) { mut v =>
+                for tab in frame.tabs {
+                    let dirty = if tab.dirty { "*" } else { "" }
+                    v.text_untrusted(
+                        " ${tab.name}${dirty} ",
+                        tui.TextOptions { reverse: tab.active, bold: tab.active, dim: !tab.active },
+                    )
+                }
+            }
+        }
+
+        draw_layout(frame.layout, is_split, frame.show_line_numbers, mut v)
+
+        if frame.prompt is .Some(pr) {
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+                v.text(pr.label, tui.TextOptions { bold: true })
+                v.text_untrusted("${pr.input}_", tui.TextOptions { width: .Fill })
+            }
+        } else if frame.search_prompt is .Some(sp) {
             let label = if sp.forward {
                 if sp.found { "I-search: " } else { "Failing I-search: " }
             } else {
@@ -108,9 +292,25 @@ pub fn draw_frame<Msg>(frame: typo.proto.ViewFrame, mut v: tui.View<Msg>) {
         }
     }
 
-    if frame.prefix_hint is .Some(hint) {
+    if frame.picker is .Some(picker) {
+        draw_picker(picker, frame.cols, frame.rows, mut v)
+    } else if frame.prefix_hint is .Some(hint) {
         draw_prefix_hint(hint, frame.cols, frame.rows, mut v)
     }
+}
+
+priv fn shifted_punct(code: u32) -> Option<u32> {
+    if code == 44u32 { return .Some(60u32) } // , -> <
+    if code == 46u32 { return .Some(62u32) } // . -> >
+    if code == 45u32 { return .Some(95u32) } // - -> _
+    if code == 47u32 { return .Some(63u32) } // / -> ?
+    if code == 59u32 { return .Some(58u32) } // ; -> :
+    if code == 61u32 { return .Some(43u32) } // = -> +
+    .None
+}
+
+priv fn is_already_shifted_symbol(code: u32) -> bool {
+    code == 60u32 || code == 62u32 || code == 95u32 || code == 63u32 || code == 58u32 || code == 43u32
 }
 
 /// Translate a `pkg/terminal` input event into a semantic `typo.proto.ClientEvent`.
@@ -170,21 +370,41 @@ pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.Client
             if code == terminal.KEY_PAGE_DOWN {
                 return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .PageDown, mods: km }))
             }
-            // Classic terminals send NUL (0) for Ctrl-Space
             if code == 0u32 {
                 return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
             }
-            // Printable or chorded Unicode scalar
             if code > 0u32 && code < 1114112u32 {
-                // Normalize uppercase letter with Ctrl to lowercase so C-X matches C-x
-                let norm = if (ctrl || meta) && code >= 65u32 && code <= 90u32 {
-                    code + 32u32
-                } else {
-                    code
+                let norm = code
+                let norm_shift = shift
+                if shift {
+                    if (ctrl || meta) {
+                        if shifted_punct(code) is .Some(sym) {
+                            // Kitty reports base key (e.g. `,` + MOD_ALT | MOD_SHIFT) for M-<
+                            norm = sym
+                            norm_shift = false
+                        } else if is_already_shifted_symbol(code) {
+                            // Terminals reporting `<` + MOD_ALT | MOD_SHIFT
+                            norm_shift = false
+                        }
+                    } else if is_already_shifted_symbol(code) {
+                        norm_shift = false
+                    }
+                }
+                if (ctrl || meta) && norm >= 65u32 && norm <= 90u32 {
+                    norm = norm + 32u32
+                }
+                if !ctrl && !meta && !super_key {
+                    // For plain text characters, shift is already baked into the scalar
+                    norm_shift = false
                 }
                 return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent {
                     code: typo.core.KeyCode.Char(norm)
-                    mods: km
+                    mods: typo.core.KeyMods {
+                        ctrl: ctrl
+                        meta: meta
+                        shift: norm_shift
+                        super_key: super_key
+                    }
                 }))
             }
             .None
@@ -198,6 +418,18 @@ pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.Client
             } else {
                 .None
             }
+        }
+        terminal.Event.Mouse { kind, button, col, row, mods: _, sub_x: _, sub_y: _ } => {
+            if kind == terminal.MOUSE_SCROLL_UP {
+                return .Some(typo.proto.ClientEvent.Scroll { delta_lines: -3 })
+            }
+            if kind == terminal.MOUSE_SCROLL_DOWN {
+                return .Some(typo.proto.ClientEvent.Scroll { delta_lines: 3 })
+            }
+            if kind == terminal.MOUSE_PRESS && button == 0u8 {
+                return .Some(typo.proto.ClientEvent.MouseClick { col: col, row: row })
+            }
+            .None
         }
         terminal.Event.Resize { cols, rows, width: _, height: _, inband: _ } => {
             .Some(typo.proto.ClientEvent.Resize { cols: cols, rows: rows })

@@ -1,9 +1,14 @@
 Package {
     name: "typo.server"
     version: "0.1.0"
+    caps: [.Fs, .Env]
+    test_caps: [.Scheduler]
     deps: [
         Dep { name: "typo.core" }
         Dep { name: "typo.proto" }
         Dep { name: "typo.std" }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "toml", source: .Blood }
     ]
 }

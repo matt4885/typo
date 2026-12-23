@@ -89,6 +89,98 @@ pub fn KeyEvent.format_label(ev: KeyEvent) -> str {
     out
 }
 
+/// Parse a single Emacs chord token like `"C-x"`, `"M-f"`, `"C-M-/"`, `"C-Space"`, `"Ret"`.
+pub fn parse_chord(token: str) -> Option<KeyEvent> {
+    let cur = token.trim()
+    if cur.is_empty() {
+        return .None
+    }
+    let mods = KeyMods {}
+    loop {
+        if cur.starts_with("C-") {
+            mods.ctrl = true
+            cur = cur.strip_prefix("C-") ?? ""
+        } else if cur.starts_with("M-") {
+            mods.meta = true
+            cur = cur.strip_prefix("M-") ?? ""
+        } else if cur.starts_with("S-") {
+            mods.shift = true
+            cur = cur.strip_prefix("S-") ?? ""
+        } else if cur.starts_with("s-") {
+            mods.super_key = true
+            cur = cur.strip_prefix("s-") ?? ""
+        } else {
+            break
+        }
+    }
+    if cur.is_empty() {
+        return .None
+    }
+    let code = if cur == "Space" || cur == "SPC" {
+        KeyCode.Char(32)
+    } else if cur == "Ret" || cur == "Enter" || cur == "RET" {
+        KeyCode.Enter
+    } else if cur == "Bksp" || cur == "Backspace" || cur == "DEL" {
+        KeyCode.Backspace
+    } else if cur == "Del" || cur == "Delete" {
+        KeyCode.Delete
+    } else if cur == "Tab" || cur == "TAB" {
+        KeyCode.Tab
+    } else if cur == "Esc" || cur == "Escape" || cur == "ESC" {
+        KeyCode.Escape
+    } else if cur == "Left" {
+        KeyCode.Left
+    } else if cur == "Right" {
+        KeyCode.Right
+    } else if cur == "Up" {
+        KeyCode.Up
+    } else if cur == "Down" {
+        KeyCode.Down
+    } else if cur == "Home" {
+        KeyCode.Home
+    } else if cur == "End" {
+        KeyCode.End
+    } else if cur == "PgUp" || cur == "PageUp" {
+        KeyCode.PageUp
+    } else if cur == "PgDn" || cur == "PageDown" {
+        KeyCode.PageDown
+    } else {
+        // Single Unicode scalar
+        let first_char: Option<u32> = .None
+        let count: u64 = 0
+        for ch in cur.chars() {
+            if count == 0 {
+                first_char = .Some(ch)
+            }
+            count = count + 1
+        }
+        if count != 1 {
+            return .None
+        }
+        match first_char {
+            .Some(c) => KeyCode.Char(c)
+            .None => return .None
+        }
+    }
+    .Some(KeyEvent { code: code, mods: mods })
+}
+
+/// Parse a space-separated sequence like `"C-x p f"` into `Vec<KeyEvent>`.
+pub fn parse_chord_sequence(spec: str) -> Option<Vec<KeyEvent>> {
+    let parts = spec.split(" ")
+    let out: Vec<KeyEvent> = []
+    for part in parts {
+        let trimmed = part.trim()
+        if !trimmed.is_empty() {
+            match parse_chord(trimmed) {
+                .Some(ev) => out.push(ev)
+                .None => return .None
+            }
+        }
+    }
+    if out.is_empty() { .None } else { .Some(move out) }
+}
+
 pub struct PrefixHintEntry {
     pub chord: str
     pub title: str
@@ -125,6 +217,40 @@ pub fn KeymapTrie.bind_prefix(
     move children: std.OrderedMap<KeyEvent, KeyBinding>,
 ) {
     km.root.insert(prefix, KeyBinding.Prefix { title: move title, children: move children })
+}
+
+priv fn bind_in_map(
+    mut map: std.OrderedMap<KeyEvent, KeyBinding>,
+    trail: [KeyEvent],
+    idx: u64,
+    move name: str,
+    move title: str,
+) {
+    if idx >= trail.len() {
+        return
+    }
+    let key = trail[idx]
+    if idx + 1 == trail.len() {
+        map.insert(key, KeyBinding.Command { name: move name, title: move title })
+        return
+    }
+    let existing = map.remove(key)
+    let sub = match move existing {
+        .Some(KeyBinding.Prefix { title: ptitle, children }) => {
+            bind_in_map(mut children, trail, idx + 1, move name, move title)
+            KeyBinding.Prefix { title: move ptitle, children: move children }
+        }
+        _ => {
+            let children = std.OrderedMap.new<KeyEvent, KeyBinding>()
+            bind_in_map(mut children, trail, idx + 1, move name, move title)
+            KeyBinding.Prefix { title: key.format_label(), children: move children }
+        }
+    }
+    map.insert(key, move sub)
+}
+
+pub fn KeymapTrie.bind_sequence(mut km: KeymapTrie, trail: [KeyEvent], move name: str, move title: str) {
+    bind_in_map(mut km.root, trail, 0, move name, move title)
 }
 
 priv fn collect_hints(children: std.OrderedMap<KeyEvent, KeyBinding>) -> Vec<PrefixHintEntry> {
@@ -186,7 +312,44 @@ pub fn KeymapTrie.resolve(km: KeymapTrie, trail: [KeyEvent]) -> KeyLookup {
     resolve_in(km.root, trail, 0)
 }
 
-/// Pure Emacs default keymap with Helix-discoverable prefixes.
+priv fn find_binding_in(
+    map: std.OrderedMap<KeyEvent, KeyBinding>,
+    prefix_str: str,
+    target_cmd: str,
+    mut out: Option<str>,
+) {
+    if out.is_some() {
+        return
+    }
+    map.for_each { k, v =>
+        if out.is_none() {
+            let label = if prefix_str.is_empty() {
+                k.format_label()
+            } else {
+                "${prefix_str} ${k.format_label()}"
+            }
+            match v {
+                KeyBinding.Command { name, title: _ } => {
+                    if name == target_cmd {
+                        out = .Some(move label)
+                    }
+                }
+                KeyBinding.Prefix { title: _, children } => {
+                    find_binding_in(children, label, target_cmd, mut out)
+                }
+            }
+        }
+    }
+}
+
+/// Find the primary key sequence bound to `command_name` (used to annotate `M-x`).
+pub fn KeymapTrie.binding_for_command(km: KeymapTrie, command_name: str) -> Option<str> {
+    let out: Option<str> = .None
+    find_binding_in(km.root, "", command_name, mut out)
+    out
+}
+
+/// Pure Emacs default keymap with Helix-discoverable prefixes and nested submenus.
 pub fn default_emacs_keymap() -> KeymapTrie {
     let km = KeymapTrie.new()
 
@@ -228,29 +391,57 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.ctrl(119), "edit.kill-region", "Kill region")           // C-w
     km.bind(KeyEvent.meta(119), "edit.copy-region", "Copy region")           // M-w
     km.bind(KeyEvent.ctrl(121), "edit.yank", "Yank")                         // C-y
+    km.bind(KeyEvent.meta(121), "edit.yank-picker", "Kill ring picker")      // M-y
     km.bind(KeyEvent.ctrl(47), "edit.undo", "Undo")                          // C-/
     km.bind(KeyEvent.ctrl(95), "edit.undo", "Undo")                          // C-_
     km.bind(KeyEvent.ctrl_meta(47), "edit.redo", "Redo")                     // C-M-/
     km.bind(KeyEvent.ctrl_meta(95), "edit.redo", "Redo")                     // C-M-_
 
-    // Search & cancel
+    // Command palette, search & cancel
+    km.bind(KeyEvent.meta(120), "editor.command-palette", "Command palette") // M-x
     km.bind(KeyEvent.ctrl(115), "search.forward", "Search forward")          // C-s
     km.bind(KeyEvent.ctrl(114), "search.backward", "Search backward")        // C-r
     km.bind(KeyEvent.ctrl(103), "editor.quit-action", "Cancel / quit mode")  // C-g
 
-    // C-x global prefix (triggers Helix-style prefix hint popup!)
+    // Nested C-x p project submenu
+    let cxp = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cxp.insert(KeyEvent.char_key(102), KeyBinding.Command { name: "project.find-file", title: "Find project file" })
+    cxp.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "project.grep", title: "Project grep" })
+    cxp.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
+
+    // C-x global prefix
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cx.insert(KeyEvent.ctrl(102), KeyBinding.Command { name: "file.find", title: "Find file" })
     cx.insert(KeyEvent.ctrl(115), KeyBinding.Command { name: "file.save", title: "Save buffer" })
+    cx.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "file.save-all", title: "Save all buffers" })
+    cx.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
+    cx.insert(KeyEvent.char_key(107), KeyBinding.Command { name: "buffer.kill", title: "Kill buffer" })
+    cx.insert(KeyEvent.char_key(50), KeyBinding.Command { name: "window.split-horizontal", title: "Split horizontal" })
+    cx.insert(KeyEvent.char_key(51), KeyBinding.Command { name: "window.split-vertical", title: "Split vertical" })
+    cx.insert(KeyEvent.char_key(48), KeyBinding.Command { name: "window.close", title: "Close pane" })
+    cx.insert(KeyEvent.char_key(49), KeyBinding.Command { name: "window.only", title: "Only this pane" })
+    cx.insert(KeyEvent.char_key(111), KeyBinding.Command { name: "window.other", title: "Other pane" })
+    cx.insert(KeyEvent.char_key(112), KeyBinding.Prefix { title: "Project", children: move cxp })
     cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
     cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
     cx.insert(KeyEvent.ctrl(99), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
     km.bind_prefix(KeyEvent.ctrl(120), "Global (C-x)", move cx)
 
+    // M-s search & multi-cursor prefix
+    let ms = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    ms.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "project.grep", title: "Project grep" })
+    ms.insert(KeyEvent.char_key(111), KeyBinding.Command { name: "search.occur", title: "Occur (buffer lines)" })
+    ms.insert(KeyEvent.char_key(110), KeyBinding.Command { name: "cursor.add-next-match", title: "Add cursor next match" })
+    ms.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "cursor.select-regex", title: "Select regex matches" })
+    ms.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "cursor.split-lines", title: "Split region into lines" })
+    km.bind_prefix(KeyEvent.meta(115), "Search & Cursors (M-s)", move ms)
+
     // M-g goto prefix
     let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
-    mg.insert(KeyEvent.char_key(101), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
+    mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
+    mg.insert(KeyEvent.char_key(62), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
     km.bind_prefix(KeyEvent.meta(103), "Goto (M-g)", move mg)
 
     km

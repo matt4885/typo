@@ -1,0 +1,209 @@
+namespace typo.core
+
+@derive(Copy, Eq)
+pub enum SplitAxis {
+    Horizontal
+    Vertical
+}
+
+pub struct Pane {
+    pub id: PaneId
+    pub buffer_id: BufferId
+    pub selections: Selections
+    pub scroll_line: u64
+    pub recenter_phase: u8
+}
+
+pub fn Pane.new(id: PaneId, buffer_id: BufferId) -> Pane {
+    Pane {
+        id: id
+        buffer_id: buffer_id
+        selections: Selections.single(0)
+        scroll_line: 0
+        recenter_phase: 0u8
+    }
+}
+
+pub enum PaneNode {
+    Leaf(PaneId)
+    Split { axis: SplitAxis, children: Vec<PaneNode> }
+}
+
+pub struct PaneLayout {
+    pub root: PaneNode
+    pub panes: Vec<Pane>
+    pub active: PaneId
+    priv next_id: u64
+}
+
+pub fn PaneLayout.single(buffer_id: BufferId) -> PaneLayout {
+    let id = PaneId { raw: 1 }
+    let panes: Vec<Pane> = []
+    panes.push(Pane.new(id, buffer_id))
+    PaneLayout {
+        root: PaneNode.Leaf(id)
+        panes: move panes
+        active: id
+        next_id: 2
+    }
+}
+
+pub fn PaneLayout.pane_count(l: PaneLayout) -> u64 {
+    l.panes.len()
+}
+
+pub fn PaneLayout.find_pane_index(l: PaneLayout, id: PaneId) -> Option<u64> {
+    let i: u64 = 0
+    for p in l.panes {
+        if p.id == id {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+pub fn PaneLayout.active_index(l: PaneLayout) -> u64 {
+    l.find_pane_index(l.active) ?? 0
+}
+
+priv fn split_leaf_in_node(move node: PaneNode, target: PaneId, new_id: PaneId, axis: SplitAxis) -> PaneNode {
+    match move node {
+        PaneNode.Leaf(id) => {
+            if id == target {
+                let kids: Vec<PaneNode> = []
+                kids.push(PaneNode.Leaf(id))
+                kids.push(PaneNode.Leaf(new_id))
+                PaneNode.Split { axis: axis, children: move kids }
+            } else {
+                PaneNode.Leaf(id)
+            }
+        }
+        PaneNode.Split { axis: cur_axis, children } => {
+            let next: Vec<PaneNode> = []
+            for child in move children {
+                next.push(split_leaf_in_node(move child, target, new_id, axis))
+            }
+            PaneNode.Split { axis: cur_axis, children: move next }
+        }
+    }
+}
+
+priv fn remove_leaf_in_node(move node: PaneNode, target: PaneId) -> Option<PaneNode> {
+    match move node {
+        PaneNode.Leaf(id) => {
+            if id == target { .None } else { .Some(PaneNode.Leaf(id)) }
+        }
+        PaneNode.Split { axis, children } => {
+            let kept: Vec<PaneNode> = []
+            for child in move children {
+                if remove_leaf_in_node(move child, target) is .Some(n) {
+                    kept.push(move n)
+                }
+            }
+            if kept.is_empty() {
+                .None
+            } else if kept.len() == 1 {
+                let only = kept.pop() ?? PaneNode.Leaf(PaneId { raw: 0 })
+                .Some(move only)
+            } else {
+                .Some(PaneNode.Split { axis: axis, children: move kept })
+            }
+        }
+    }
+}
+
+priv fn collect_leaf_order(node: PaneNode, mut out: Vec<PaneId>) {
+    match node {
+        PaneNode.Leaf(id) => out.push(id)
+        PaneNode.Split { axis: _, children } => {
+            for child in children {
+                collect_leaf_order(child, mut out)
+            }
+        }
+    }
+}
+
+pub fn PaneLayout.ordered_ids(l: PaneLayout) -> Vec<PaneId> {
+    let out: Vec<PaneId> = []
+    collect_leaf_order(l.root, mut out)
+    out
+}
+
+/// Split the active pane along `axis`, creating a new pane viewing the same buffer & selections.
+pub fn PaneLayout.split_active(mut l: PaneLayout, axis: SplitAxis) -> PaneId {
+    let cur_idx = l.active_index()
+    let cur_buf = l.panes[cur_idx].buffer_id
+    let cur_sels = l.panes[cur_idx].selections.clone_sels()
+    let cur_scroll = l.panes[cur_idx].scroll_line
+
+    let new_id = PaneId { raw: l.next_id }
+    l.next_id = l.next_id + 1
+
+    let new_pane = Pane {
+        id: new_id
+        buffer_id: cur_buf
+        selections: move cur_sels
+        scroll_line: cur_scroll
+        recenter_phase: 0u8
+    }
+    l.panes.push(move new_pane)
+
+    let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(new_id))
+    l.root = split_leaf_in_node(move old_root, l.active, new_id, axis)
+    l.active = new_id
+    new_id
+}
+
+/// Close the active pane if more than one pane exists. Returns `true` if closed.
+pub fn PaneLayout.close_active(mut l: PaneLayout) -> bool {
+    if l.panes.len() <= 1 {
+        return false
+    }
+    let doomed = l.active
+    let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(doomed))
+    let next_root = remove_leaf_in_node(move old_root, doomed)
+    match move next_root {
+        .Some(nr) => l.root = move nr
+        .None => return false
+    }
+    if l.find_pane_index(doomed) is .Some(idx) {
+        let _ = l.panes.remove(idx) ?? Pane.new(doomed, BufferId { raw: 1 })
+    }
+    let order = l.ordered_ids()
+    if !order.is_empty() {
+        l.active = order[0]
+    }
+    true
+}
+
+/// Close every pane except the active pane (`C-x 1`).
+pub fn PaneLayout.only_active(mut l: PaneLayout) {
+    let keep = l.active
+    let old_panes = std.mem.take(mut l.panes)
+    let kept: Vec<Pane> = []
+    for p in move old_panes {
+        if p.id == keep {
+            kept.push(move p)
+        }
+    }
+    l.panes = move kept
+    l.root = PaneNode.Leaf(keep)
+}
+
+/// Cycle focus to the next pane in visual tree order (`C-x o`).
+pub fn PaneLayout.focus_next(mut l: PaneLayout) {
+    let order = l.ordered_ids()
+    if order.len() <= 1 {
+        return
+    }
+    let idx: u64 = 0
+    for id in order {
+        if id == l.active {
+            let next = (idx + 1) % order.len()
+            l.active = order[next]
+            return
+        }
+        idx = idx + 1
+    }
+}

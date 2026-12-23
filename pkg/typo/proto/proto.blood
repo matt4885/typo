@@ -10,6 +10,8 @@ pub enum ClientEvent {
     Hello { kind: ClientKind, cols: u32, rows: u32 }
     Key(typo.core.KeyEvent)
     Paste(str)
+    Scroll { delta_lines: i32 }
+    MouseClick { col: u32, row: u32 }
     Resize { cols: u32, rows: u32 }
     Disconnect
 }
@@ -33,10 +35,65 @@ pub struct VisibleLine {
     pub spans: Vec<StyledSpan>
 }
 
+pub struct BufferTab {
+    pub id: typo.core.BufferId
+    pub name: str
+    pub dirty: bool
+    pub active: bool
+}
+
+pub struct PaneView {
+    pub id: typo.core.PaneId
+    pub active: bool
+    pub buffer_name: str
+    pub dirty: bool
+    pub cursor: typo.core.TextPos
+    pub selection_count: u64
+    pub lines: Vec<VisibleLine>
+}
+
+pub enum LayoutView {
+    Leaf(PaneView)
+    Split { axis: typo.core.SplitAxis, children: Vec<LayoutView> }
+}
+
 pub struct PrefixHintOverlay {
     pub title: str
     pub trail: str
     pub entries: Vec<typo.core.PrefixHintEntry>
+}
+
+pub struct PickerRow {
+    pub label: str
+    pub detail: str
+    pub badge: str
+}
+
+pub struct PreviewLine {
+    pub line_number: u64
+    pub text: str
+    pub highlight: bool
+}
+
+pub struct PickerPreview {
+    pub title: str
+    pub lines: Vec<PreviewLine>
+}
+
+pub struct PickerOverlay {
+    pub title: str
+    pub query: str
+    pub total_count: u64
+    pub matched_count: u64
+    pub selected: u64
+    pub scroll_offset: u64
+    pub rows: Vec<PickerRow>
+    pub preview: Option<PickerPreview>
+}
+
+pub struct PromptOverlay {
+    pub label: str
+    pub input: str
 }
 
 pub struct SearchPrompt {
@@ -58,9 +115,13 @@ pub struct ViewFrame {
     pub rev: typo.core.Revision
     pub cols: u32
     pub rows: u32
-    pub lines: Vec<VisibleLine>
+    pub show_line_numbers: bool
+    pub tabs: Vec<BufferTab>
+    pub layout: LayoutView
     pub status: StatusModel
     pub prefix_hint: Option<PrefixHintOverlay>
+    pub picker: Option<PickerOverlay>
+    pub prompt: Option<PromptOverlay>
     pub search_prompt: Option<SearchPrompt>
 }
 

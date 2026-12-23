@@ -97,11 +97,40 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(cx_only.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Global (C-x)"
-            assert hints.len() >= 4
-            assert hints[0].chord == "C-s"
-            assert hints[0].title == "Save buffer"
+            assert hints.len() >= 10
+            assert hints[0].chord == "C-f"
+            assert hints[0].title == "Find file"
         }
         _ => assert false
+    }
+
+    // Nested C-x p submenu
+    let cxp: Vec<KeyEvent> = []
+    cxp.push(KeyEvent.ctrl(120))
+    cxp.push(KeyEvent.char_key(112))
+    match km.resolve(cxp.view_of()) {
+        KeyLookup.Prefix { title, hints } => {
+            assert title == "Project"
+            assert hints.len() == 3
+            assert hints[0].chord == "f"
+        }
+        _ => assert false
+    }
+
+    // Reverse lookup for M-x annotations
+    assert km.binding_for_command("project.find-file") == .Some("C-x p f")
+    assert km.binding_for_command("file.save") == .Some("C-x C-s")
+
+    // Chord sequence parser for config.toml overrides
+    if parse_chord_sequence("C-c s") is .Some(seq) {
+        assert seq.len() == 2
+        km.bind_sequence(seq.view_of(), "file.save", "Save")
+        match km.resolve(seq.view_of()) {
+            KeyLookup.Command { name, title: _ } => assert name == "file.save"
+            _ => assert false
+        }
+    } else {
+        assert false
     }
 
     let cx_cs: Vec<KeyEvent> = []
@@ -111,6 +140,53 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
         KeyLookup.Command { name, title: _ } => assert name == "file.save"
         _ => assert false
     }
+}
+
+test "pane layout split, cycle, close, and only" {
+    let layout = PaneLayout.single(BufferId { raw: 1 })
+    assert layout.pane_count() == 1
+    let p1 = layout.active
+    let p2 = layout.split_active(.Vertical)
+    assert layout.pane_count() == 2
+    assert layout.active == p2
+    layout.focus_next()
+    assert layout.active == p1
+    let p3 = layout.split_active(.Horizontal)
+    assert layout.pane_count() == 3
+    assert layout.active == p3
+    assert layout.close_active()
+    assert layout.pane_count() == 2
+    layout.only_active()
+    assert layout.pane_count() == 1
+}
+
+test "multi-cursor add_cursor_next_match and split_region_into_lines" {
+    let b = Buffer.from_file(BufferId { raw: 9 }, "mc.blood", "foo bar\nfoo baz\nfoo qux")
+    let sels = Selections.single(1)
+    // First M-s n selects word "foo" at 0..3
+    sels = b.add_cursor_next_match(sels)
+    assert sels.len() == 1
+    assert sels.items[0].active
+    assert sels.items[0].start() == 0
+    assert sels.items[0].end() == 3
+    // Second M-s n adds second "foo" at 8..11
+    sels = b.add_cursor_next_match(sels)
+    assert sels.len() == 2
+    assert sels.items[1].start() == 8
+    assert sels.items[1].end() == 11
+    // Third M-s n adds third "foo" at 16..19
+    sels = b.add_cursor_next_match(sels)
+    assert sels.len() == 3
+
+    // Replace all 3 occurrences simultaneously!
+    sels = b.insert_text(sels, "hello")?
+    assert b.rope.to_str() == "hello bar\nhello baz\nhello qux"
+
+    // Split whole buffer selection into 3 per-line cursors
+    let all_items: Vec<Selection> = []
+    all_items.push(Selection { anchor: 0, head: b.rope.byte_len(), active: true, sticky_col: 0 })
+    let line_sels = b.split_region_into_lines(Selections { items: move all_items, primary: 0 })
+    assert line_sels.len() == 3
 }
 
 test "property: undo/redo round-trip preserves buffer content and dirty state" {
