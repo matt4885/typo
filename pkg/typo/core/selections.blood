@@ -99,13 +99,19 @@ pub fn Selections.normalize(move raw: Vec<Selection>, primary_idx: u64) -> Selec
                 let lo = if last.start() <= entry.sel.start() { last.start() } else { entry.sel.start() }
                 let hi = if last.end() >= entry.sel.end() { last.end() } else { entry.sel.end() }
                 let active = last.active || entry.sel.active
-                let forward = entry.sel.head >= entry.sel.anchor
-                let combined = if !active {
-                    Selection.caret(hi)
-                } else if forward {
-                    Selection { anchor: lo, head: hi, active: true, sticky_col: entry.sel.sticky_col }
+                let entry_is_caret = entry.sel.anchor == entry.sel.head
+                let forward = if entry_is_caret && last.active {
+                    last.head >= last.anchor
                 } else {
-                    Selection { anchor: hi, head: lo, active: true, sticky_col: entry.sel.sticky_col }
+                    entry.sel.head >= entry.sel.anchor
+                }
+                let keep_sticky = if entry_is_caret && last.sticky_col > 0 { last.sticky_col } else { entry.sel.sticky_col }
+                let combined = if !active {
+                    Selection { anchor: hi, head: hi, active: false, sticky_col: keep_sticky }
+                } else if forward {
+                    Selection { anchor: lo, head: hi, active: true, sticky_col: keep_sticky }
+                } else {
+                    Selection { anchor: hi, head: lo, active: true, sticky_col: keep_sticky }
                 }
                 let _ = std.Vec.replace(mut merged, last_idx, combined) ?? combined
                 if entry.is_primary {
@@ -196,7 +202,7 @@ priv fn is_word_byte(b: u8) -> bool {
 pub fn move_char_forward(s: Selections, r: Rope) -> Selections {
     let out: Vec<Selection> = []
     for sel in s.items {
-        let next = r.next_char_boundary(sel.head)
+        let next = r.next_grapheme_boundary(sel.head)
         out.push(move_sel_head(sel, next, 0))
     }
     Selections.normalize(move out, s.primary)
@@ -205,7 +211,7 @@ pub fn move_char_forward(s: Selections, r: Rope) -> Selections {
 pub fn move_char_backward(s: Selections, r: Rope) -> Selections {
     let out: Vec<Selection> = []
     for sel in s.items {
-        let prev = r.prev_char_boundary(sel.head)
+        let prev = r.prev_grapheme_boundary(sel.head)
         out.push(move_sel_head(sel, prev, 0))
     }
     Selections.normalize(move out, s.primary)
@@ -231,13 +237,14 @@ pub fn move_line_end(s: Selections, r: Rope) -> Selections {
     Selections.normalize(move out, s.primary)
 }
 
-pub fn move_line_delta(s: Selections, r: Rope, delta: i64) -> Selections {
+pub fn move_line_delta_with_tab(s: Selections, r: Rope, delta: i64, tab_width: u64) -> Selections {
     let lc = r.line_count()
     let out: Vec<Selection> = []
     for sel in s.items {
-        let pos = r.byte_to_pos(sel.head) ?? TextPos { line: 0, col: 0 }
-        let target_col = if sel.sticky_col > 0 { sel.sticky_col.to_u64() } else { pos.col }
-        let raw_line = pos.line.to_i64() + delta
+        let cur_line = r.byte_to_line(sel.head) ?? 0
+        let cur_disp_col = r.byte_to_display_col(sel.head, tab_width)
+        let target_col = if sel.sticky_col > 0 { sel.sticky_col.to_u64() } else { cur_disp_col }
+        let raw_line = cur_line.to_i64() + delta
         let target_line = if raw_line < 0 {
             0u64
         } else if raw_line.to_u64() >= lc {
@@ -245,11 +252,15 @@ pub fn move_line_delta(s: Selections, r: Rope, delta: i64) -> Selections {
         } else {
             raw_line.to_u64()
         }
-        let new_head = r.pos_to_byte(TextPos { line: target_line, col: target_col }) ?? sel.head
+        let new_head = r.display_col_to_byte(target_line, target_col, tab_width) ?? sel.head
         let keep_col = if target_col > 0 { target_col.to_u32() } else { 0u32 }
         out.push(move_sel_head(sel, new_head, keep_col))
     }
     Selections.normalize(move out, s.primary)
+}
+
+pub fn move_line_delta(s: Selections, r: Rope, delta: i64) -> Selections {
+    move_line_delta_with_tab(s, r, delta, 4)
 }
 
 pub fn move_buffer_start(s: Selections) -> Selections {

@@ -88,6 +88,8 @@ pub fn Rope.apply_changeset(mut r: Rope, cs: ChangeSet) -> ChangeSet fails { Err
 
 /// Map a pre-edit byte offset forward into post-edit coordinates.
 /// When `assoc_after` is true, an offset at an insertion point moves after the inserted text.
+/// An offset sitting at `e.start` of a non-empty replacement `e.start < e.end` belongs to the
+/// boundary *before* `e` (preventing adjacent selections `[0..2]` and `[2..4]` from colliding).
 pub fn ChangeSet.map_offset(cs: ChangeSet, offset: u64, assoc_after: bool) -> u64 {
     let delta: i64 = 0
     for e in cs.edits {
@@ -102,10 +104,13 @@ pub fn ChangeSet.map_offset(cs: ChangeSet, offset: u64, assoc_after: bool) -> u6
                 break
             }
             delta = delta + ins_len.to_i64()
+        } else if offset == e.start {
+            // Exact boundary before a replacement: do not jump past the replacement
+            break
         } else if offset >= e.end {
             delta = delta + ins_len.to_i64() - del_len.to_i64()
         } else {
-            // Offset fell strictly inside replaced range
+            // Offset fell strictly inside replaced range (e.start < offset < e.end)
             let post_start = (e.start.to_i64() + delta).to_u64()
             return if assoc_after { post_start + ins_len } else { post_start }
         }

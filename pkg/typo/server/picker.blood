@@ -2,7 +2,19 @@ namespace typo.server
 
 priv const MAX_WALK_FILES: u64 = 1500
 priv const MAX_GREP_HITS: u64 = 400
-priv const MAX_PICKER_VISIBLE_ROWS: u64 = 18
+
+/// Exact visible row count inside the centered picker modal — kept in sync with `typo.tui.draw_picker`.
+pub fn picker_visible_rows(term_rows: u32) -> u64 {
+    let fr = term_rows.to_u64()
+    let modal_h = if fr > 8 {
+        let scaled = (fr * 75) / 100
+        if scaled < 10 { fr - 2 } else if scaled > 28 { 28 } else { scaled }
+    } else {
+        fr
+    }
+    // Subtract top/bottom border (2) + title (1) + query (1) + divider (1) = 5 rows of chrome
+    if modal_h > 6 { modal_h - 5 } else { 1 }
+}
 
 @derive(Copy, Eq)
 pub enum PickerKind {
@@ -76,7 +88,7 @@ priv fn walk_dir_recursive(dir: str, prefix: str, depth: u64, mut out: Vec<str>)
                 }
             }
             std.sys.FileKind.File => {
-                if entry.name != "typo" {
+                if !(depth == 0 && entry.name == "typo") {
                     out.push(move rel)
                 }
             }
@@ -90,6 +102,14 @@ pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
     walk_dir_recursive(root, "", 0, mut out)
     out.sort()
     out
+}
+
+priv fn resolve_workspace_path(root: str, rel: str) -> str {
+    if root == "." || root.is_empty() {
+        rel.clone()
+    } else {
+        std.path.join(root, rel)
+    }
 }
 
 priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) -> Vec<RankedCandidate> {
@@ -112,7 +132,6 @@ priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) ->
         }
         i = i + 1
     }
-    // Sort descending by score (insertion/built-in sort)
     out.sort_by { a, b =>
         if a.score > b.score {
             Ordering.Less
@@ -130,7 +149,51 @@ priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) ->
 }
 
 pub fn PickerState.refilter(mut p: PickerState) {
+    // Strip any synthetic "Create new file" candidate from previous query in FindFile mode
+    if p.kind == .FindFile {
+        while !p.candidates.is_empty() {
+            let last = p.candidates.len() - 1
+            if p.candidates[last].badge == "[new]" {
+                let _ = p.candidates.pop() ?? PickerCandidate {
+                    label: "", detail: "", badge: "", search_text: "",
+                    target_path: .None, target_buffer: .None, target_line: 0,
+                    target_command: .None, kill_index: .None, preview_text: .None,
+                }
+            } else {
+                break
+            }
+        }
+    }
+
     p.filtered = fuzzy_filter_candidates(p.candidates, p.query)
+
+    // In FindFile (C-x C-f), always allow creating a new file when the typed path doesn't exist verbatim
+    if p.kind == .FindFile && !p.query.is_empty() {
+        let exact = for cand in p.candidates {
+            if cand.label == p.query {
+                break true
+            }
+        } else {
+            false
+        }
+        if !exact {
+            let new_idx = p.candidates.len()
+            p.candidates.push(PickerCandidate {
+                label: p.query.clone()
+                detail: "Create new file"
+                badge: "[new]"
+                search_text: p.query.clone()
+                target_path: .Some(p.query.clone())
+                target_buffer: .None
+                target_line: 0
+                target_command: .None
+                kill_index: .None
+                preview_text: .Some("(Press Ret to create new file '${p.query}')")
+            })
+            p.filtered.push(RankedCandidate { index: new_idx, score: -1000000 })
+        }
+    }
+
     p.selected = 0
     p.scroll_offset = 0
 }
@@ -150,12 +213,13 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
         regex.Refused { .. } => .None
     }
 
-    for path in files {
+    for rel_path in files {
         if p.candidates.len() >= MAX_GREP_HITS {
             break
         }
+        let disk_path = resolve_workspace_path(root, rel_path)
         let content_opt: Option<str> = try {
-            .Some(std.sys.Fs.read_text(path)?)
+            .Some(std.sys.Fs.read_text(disk_path)?)
         } catch {
             std.sys.IoError { .. } | std.Malformed { .. } => .None
         }
@@ -172,13 +236,13 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
                 }
                 if matched {
                     let trimmed = line.trim()
-                    let label = "${path}:${line_no}"
+                    let label = "${rel_path}:${line_no}"
                     p.candidates.push(PickerCandidate {
                         label: move label
                         detail: trimmed.clone()
                         badge: ""
-                        search_text: "${path}:${line_no} ${trimmed}"
-                        target_path: .Some(path.clone())
+                        search_text: "${rel_path}:${line_no} ${trimmed}"
+                        target_path: .Some(disk_path.clone())
                         target_buffer: .None
                         target_line: line_no
                         target_command: .None
@@ -194,13 +258,14 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
     }
 }
 
-pub fn PickerState.move_selection(mut p: PickerState, delta: i64) {
+pub fn PickerState.move_selection(mut p: PickerState, delta: i64, visible_rows: u64) {
     let total = p.filtered.len()
     if total == 0 {
         p.selected = 0
         p.scroll_offset = 0
         return
     }
+    let vis = if visible_rows == 0 { 1 } else { visible_rows }
     let cur = p.selected.to_i64()
     let next = cur + delta
     let clamped = if next < 0 {
@@ -213,8 +278,8 @@ pub fn PickerState.move_selection(mut p: PickerState, delta: i64) {
     p.selected = clamped
     if p.selected < p.scroll_offset {
         p.scroll_offset = p.selected
-    } else if p.selected >= p.scroll_offset + MAX_PICKER_VISIBLE_ROWS {
-        p.scroll_offset = p.selected + 1 - MAX_PICKER_VISIBLE_ROWS
+    } else if p.selected >= p.scroll_offset + vis {
+        p.scroll_offset = p.selected + 1 - vis
     }
 }
 
@@ -225,7 +290,38 @@ pub fn PickerState.selected_candidate_index(p: PickerState) -> Option<u64> {
     .Some(p.filtered[p.selected].index)
 }
 
-priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u64) -> typo.proto.PickerPreview {
+priv fn expand_tabs_for_preview(line: str, tab_width: u64) -> str {
+    let tw = if tab_width == 0 { 4 } else { tab_width }
+    let has_tab = for i: u64 in 0..line.len() {
+        if line.byte(i) == 9u8 { break true }
+    } else {
+        false
+    }
+    if !has_tab {
+        return line.clone()
+    }
+    let out = ""
+    let col: u64 = 0
+    let pos: u64 = 0
+    let n = line.len()
+    while pos < n {
+        let next = std.text.next_grapheme(line, pos)
+        if next <= pos { break }
+        let g: view str = line[pos..next]
+        if g.len() == 1 && g.byte(0) == 9u8 {
+            let spaces = tw - (col % tw)
+            out.push(std.text.repeat(" ", spaces))
+            col = col + spaces
+        } else {
+            out.push(g)
+            col = col + std.text.grapheme_width(g)
+        }
+        pos = next
+    }
+    out
+}
+
+priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u64, tab_width: u64) -> typo.proto.PickerPreview {
     let raw_lines = text.lines()
     let total = raw_lines.len()
     let focus = if target_line > 0 { target_line - 1 } else { 0 }
@@ -236,7 +332,7 @@ priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u
     while i < total && out.len() < max_lines {
         out.push(typo.proto.PreviewLine {
             line_number: i + 1
-            text: raw_lines[i].clone()
+            text: expand_tabs_for_preview(raw_lines[i], tab_width)
             highlight: target_line > 0 && (i + 1) == target_line
         })
         i = i + 1
@@ -250,13 +346,14 @@ priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u
 pub fn build_picker_overlay(
     p: PickerState,
     buffers: Vec<typo.core.Buffer>,
-    max_rows: u64,
+    visible_rows: u64,
+    tab_width: u64,
 ) -> typo.proto.PickerOverlay needs { std.sys.Fs } {
-    let visible_limit = if max_rows < 4 { 4 } else if max_rows > MAX_PICKER_VISIBLE_ROWS { MAX_PICKER_VISIBLE_ROWS } else { max_rows }
+    let vis = if visible_rows == 0 { 1 } else { visible_rows }
     let rows: Vec<typo.proto.PickerRow> = []
     let start = p.scroll_offset
     let i = start
-    while i < p.filtered.len() && rows.len() < visible_limit {
+    while i < p.filtered.len() && rows.len() < vis {
         let cand_idx = p.filtered[i].index
         let cand = p.candidates[cand_idx]
         rows.push(typo.proto.PickerRow {
@@ -270,7 +367,7 @@ pub fn build_picker_overlay(
     let preview: Option<typo.proto.PickerPreview> = if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
         if cand.preview_text is .Some(pt) {
-            .Some(build_text_preview(cand.label, pt, cand.target_line, visible_limit))
+            .Some(build_text_preview(cand.label, pt, cand.target_line, vis, tab_width))
         } else if cand.target_buffer is .Some(bid) {
             let found_text: Option<(str, str)> = for b in buffers {
                 if b.id == bid {
@@ -280,24 +377,37 @@ pub fn build_picker_overlay(
                 .None
             }
             match move found_text {
-                .Some((bname, btext)) => .Some(build_text_preview(bname, btext, cand.target_line, visible_limit))
+                .Some((bname, btext)) => .Some(build_text_preview(bname, btext, cand.target_line, vis, tab_width))
                 .None => .None
             }
         } else if cand.target_path is .Some(path) {
-            let disk: Option<str> = try {
-                .Some(std.sys.Fs.read_text(path)?)
-            } catch {
-                std.sys.IoError { .. } | std.Malformed { .. } => .None
+            // Prefer live in-memory buffer content if file is already open!
+            let open_text: Option<str> = for b in buffers {
+                if b.path is .Some(bp) {
+                    if bp == path {
+                        break .Some(b.rope.to_str())
+                    }
+                }
+            } else {
+                .None
             }
-            match move disk {
-                .Some(content) => .Some(build_text_preview(path, content, cand.target_line, visible_limit))
-                .None => .Some(build_text_preview(path, "(unreadable or binary file)", 0, visible_limit))
+            match move open_text {
+                .Some(mem_content) => .Some(build_text_preview(path, mem_content, cand.target_line, vis, tab_width))
+                .None => {
+                    let disk: Option<str> = try {
+                        .Some(std.sys.Fs.read_text(path)?)
+                    } catch {
+                        std.sys.IoError { .. } | std.Malformed { .. } => .None
+                    }
+                    match move disk {
+                        .Some(content) => .Some(build_text_preview(path, content, cand.target_line, vis, tab_width))
+                        .None => .Some(build_text_preview(path, "(unreadable or binary file)", 0, vis, tab_width))
+                    }
+                }
             }
         } else {
             .None
         }
-    } else if p.kind == .FindFile && !p.query.is_empty() {
-        .Some(build_text_preview(p.query, "(Press Ret to create new file)", 0, visible_limit))
     } else {
         .None
     }

@@ -16,6 +16,7 @@ pub enum UiMsg {
 pub struct PaneBinding {
     pub pane_id: typo.core.PaneId
     pub node_id: tui.Id
+    pub gutter_cells: u64
 }
 
 pub struct PaneHitMap {
@@ -33,7 +34,7 @@ pub struct MouseTracker {
     pub last_click_col: u32
     pub last_click_row: u32
     pub click_count: u8
-    pub last_picker_row: Option<u64>
+    pub last_picker_abs_row: Option<u64>
     pub last_picker_ns: u64
 }
 
@@ -44,7 +45,7 @@ pub fn MouseTracker.new() -> MouseTracker {
         last_click_col: 0
         last_click_row: 0
         click_count: 0u8
-        last_picker_row: .None
+        last_picker_abs_row: .None
         last_picker_ns: 0
     }
 }
@@ -52,6 +53,7 @@ pub fn MouseTracker.new() -> MouseTracker {
 pub fn MouseTracker.resolve_ui_msg(
     mut tracker: MouseTracker,
     msg: UiMsg,
+    picker_scroll_offset: u64,
     now_ns: u64,
 ) -> Option<typo.proto.ClientEvent> {
     match msg {
@@ -66,16 +68,17 @@ pub fn MouseTracker.resolve_ui_msg(
         }
         UiMsg.PickerRowClick { visible_row } => {
             tracker.dragging_pane = .None
-            let is_double = match tracker.last_picker_row {
-                .Some(prev) => prev == visible_row && now_ns >= tracker.last_picker_ns && (now_ns - tracker.last_picker_ns) <= DOUBLE_CLICK_NS
+            let abs_row = picker_scroll_offset + visible_row
+            let is_double = match tracker.last_picker_abs_row {
+                .Some(prev) => prev == abs_row && now_ns >= tracker.last_picker_ns && (now_ns - tracker.last_picker_ns) <= DOUBLE_CLICK_NS
                 .None => false
             }
             if is_double {
-                tracker.last_picker_row = .None
+                tracker.last_picker_abs_row = .None
                 tracker.last_picker_ns = 0
                 .Some(typo.proto.ClientEvent.PickerClick { visible_row: visible_row, confirm: true })
             } else {
-                tracker.last_picker_row = .Some(visible_row)
+                tracker.last_picker_abs_row = .Some(abs_row)
                 tracker.last_picker_ns = now_ns
                 .Some(typo.proto.ClientEvent.PickerClick { visible_row: visible_row, confirm: false })
             }
@@ -86,7 +89,7 @@ pub fn MouseTracker.resolve_ui_msg(
         }
         UiMsg.DismissOverlay => {
             tracker.dragging_pane = .None
-            tracker.last_picker_row = .None
+            tracker.last_picker_abs_row = .None
             .Some(typo.proto.ClientEvent.DismissOverlay)
         }
     }
@@ -105,25 +108,28 @@ priv fn find_pane_at(
     row: u32,
     hit_map: PaneHitMap,
     rt: tui.Runtime<UiMsg>,
-) -> Option<(typo.core.PaneId, ui.tokens.Area)> {
+) -> Option<(PaneBinding, ui.tokens.Area)> {
     for b in hit_map.panes {
         if rt.node_inner_rect(b.node_id) is .Some(area) {
             if point_in_area(col, row, area) {
-                return .Some((b.pane_id, area))
+                return .Some((b, area))
             }
         }
     }
     .None
 }
 
-priv fn find_pane_area(
+priv fn find_pane_binding(
     pane_id: typo.core.PaneId,
     hit_map: PaneHitMap,
     rt: tui.Runtime<UiMsg>,
-) -> Option<ui.tokens.Area> {
+) -> Option<(PaneBinding, ui.tokens.Area)> {
     for b in hit_map.panes {
         if b.pane_id == pane_id {
-            return rt.node_inner_rect(b.node_id)
+            if rt.node_inner_rect(b.node_id) is .Some(area) {
+                return .Some((b, area))
+            }
+            return .None
         }
     }
     .None
@@ -133,7 +139,7 @@ priv fn local_coords_in_area(
     col: u32,
     row: u32,
     area: ui.tokens.Area,
-    show_line_numbers: bool,
+    gutter_cells: u64,
 ) -> (u64, u64, i32) {
     let x0 = area.x.to_u32()
     let y0 = area.y.to_u32()
@@ -147,19 +153,20 @@ priv fn local_coords_in_area(
         ((row - y0).to_u64(), 0i32)
     }
 
-    let gutter: u64 = if show_line_numbers { 5 } else { 0 }
     let local_col: u64 = if col > x0 { (col - x0).to_u64() } else { 0 }
-    let col_in_text: u64 = if local_col > gutter { local_col - gutter } else { 0 }
+    let col_in_text: u64 = if local_col > gutter_cells { local_col - gutter_cells } else { 0 }
     (line_in_view, col_in_text, auto_scroll)
 }
 
 /// Resolve a raw `terminal.Event.Mouse` against laid-out pane rects in `rt`.
+/// When `modal_open` is true, only scroll-wheel events are emitted (preventing clicks inside
+/// modal chrome from starting pane drags underneath).
 pub fn MouseTracker.resolve_pane_mouse(
     mut tracker: MouseTracker,
     ev: terminal.Event,
     hit_map: PaneHitMap,
     rt: tui.Runtime<UiMsg>,
-    show_line_numbers: bool,
+    modal_open: bool,
     now_ns: u64,
 ) -> Option<typo.proto.ClientEvent> {
     match ev {
@@ -173,21 +180,26 @@ pub fn MouseTracker.resolve_pane_mouse(
 
             if kind == terminal.MOUSE_SCROLL_UP {
                 let target_pane: Option<typo.core.PaneId> = match find_pane_at(col, row, hit_map, rt) {
-                    .Some((pid, _)) => .Some(pid)
+                    .Some((binding, _)) => .Some(binding.pane_id)
                     .None => .None
                 }
                 return .Some(typo.proto.ClientEvent.PaneScroll { pane: target_pane, delta_lines: -3 })
             }
             if kind == terminal.MOUSE_SCROLL_DOWN {
                 let target_pane: Option<typo.core.PaneId> = match find_pane_at(col, row, hit_map, rt) {
-                    .Some((pid, _)) => .Some(pid)
+                    .Some((binding, _)) => .Some(binding.pane_id)
                     .None => .None
                 }
                 return .Some(typo.proto.ClientEvent.PaneScroll { pane: target_pane, delta_lines: 3 })
             }
 
+            if modal_open {
+                tracker.dragging_pane = .None
+                return .None
+            }
+
             if kind == terminal.MOUSE_PRESS && button == 0u8 {
-                if find_pane_at(col, row, hit_map, rt) is .Some((pid, area)) {
+                if find_pane_at(col, row, hit_map, rt) is .Some((binding, area)) {
                     let same_spot = col == tracker.last_click_col
                         && row == tracker.last_click_row
                         && now_ns >= tracker.last_click_ns
@@ -201,11 +213,11 @@ pub fn MouseTracker.resolve_pane_mouse(
                     tracker.last_click_col = col
                     tracker.last_click_row = row
                     tracker.click_count = clicks
-                    tracker.dragging_pane = if clicks == 1u8 && !km.ctrl && !km.meta { .Some(pid) } else { .None }
+                    tracker.dragging_pane = if clicks == 1u8 && !km.ctrl && !km.meta { .Some(binding.pane_id) } else { .None }
 
-                    let (line_in_view, col_in_text, _) = local_coords_in_area(col, row, area, show_line_numbers)
+                    let (line_in_view, col_in_text, _) = local_coords_in_area(col, row, area, binding.gutter_cells)
                     return .Some(typo.proto.ClientEvent.PaneMouse {
-                        pane: pid
+                        pane: binding.pane_id
                         action: .Press
                         line_in_view: line_in_view
                         col_in_text: col_in_text
@@ -220,8 +232,8 @@ pub fn MouseTracker.resolve_pane_mouse(
 
             if kind == terminal.MOUSE_DRAG {
                 if tracker.dragging_pane is .Some(pid) {
-                    if find_pane_area(pid, hit_map, rt) is .Some(area) {
-                        let (line_in_view, col_in_text, auto_scroll) = local_coords_in_area(col, row, area, show_line_numbers)
+                    if find_pane_binding(pid, hit_map, rt) is .Some((binding, area)) {
+                        let (line_in_view, col_in_text, auto_scroll) = local_coords_in_area(col, row, area, binding.gutter_cells)
                         return .Some(typo.proto.ClientEvent.PaneMouse {
                             pane: pid
                             action: .Drag
@@ -239,8 +251,8 @@ pub fn MouseTracker.resolve_pane_mouse(
             if kind == terminal.MOUSE_RELEASE {
                 if tracker.dragging_pane is .Some(pid) {
                     tracker.dragging_pane = .None
-                    if find_pane_area(pid, hit_map, rt) is .Some(area) {
-                        let (line_in_view, col_in_text, _) = local_coords_in_area(col, row, area, show_line_numbers)
+                    if find_pane_binding(pid, hit_map, rt) is .Some((binding, area)) {
+                        let (line_in_view, col_in_text, _) = local_coords_in_area(col, row, area, binding.gutter_cells)
                         return .Some(typo.proto.ClientEvent.PaneMouse {
                             pane: pid
                             action: .Release
@@ -286,6 +298,7 @@ priv fn span_style(kind: typo.proto.SpanKind) -> tui.Style {
         typo.proto.SpanKind.SearchMatch => tui.Style { bold: true, underline: true }
         typo.proto.SpanKind.PrimaryCursor => tui.Style { reverse: true }
         typo.proto.SpanKind.SecondaryCursor => tui.Style { reverse: true, underline: true }
+        typo.proto.SpanKind.InactiveCursor => tui.Style { dim: true, underline: true }
     }
 }
 
@@ -296,6 +309,8 @@ priv fn draw_pane(
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
+    let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
+    let gutter_cells = if gw_digits > 0 { gw_digits + 1 } else { 0 }
     v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
         if show_header {
             let dirty_mark = if pane.dirty { " *" } else { "" }
@@ -310,13 +325,13 @@ priv fn draw_pane(
             }
         }
         v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
-            hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id() })
+            hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id(), gutter_cells: gutter_cells })
             for line in pane.lines {
                 v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
-                    if show_line_numbers {
+                    if gw_digits > 0 {
                         v.text(
                             "${line.line_number}",
-                            tui.TextOptions { width: .Fixed { cells: 4 }, align: .End, dim: true },
+                            tui.TextOptions { width: .Fixed { cells: gw_digits.to_u16() }, align: .End, dim: true },
                         )
                     }
                     v.rich(tui.TextOptions { width: .Fill }) { mut v =>
@@ -357,9 +372,14 @@ priv fn draw_layout(
                     }
                 }
                 typo.core.SplitAxis.Vertical => {
-                    v.row(tui.Box { width: .Fill, height: .Fill, gap: 1u8 }) { mut v =>
+                    v.row(tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
+                        let idx: u64 = 0
                         for child in children {
+                            if idx > 0 {
+                                v.divider(tui.DividerOptions { axis: .Vertical })
+                            }
                             draw_layout(child, true, show_line_numbers, mut v, mut hit_map)
+                            idx = idx + 1
                         }
                     }
                 }
@@ -369,13 +389,14 @@ priv fn draw_layout(
 }
 
 priv fn draw_prefix_hint(hint: typo.proto.PrefixHintOverlay, frame_cols: u32, frame_rows: u32, mut v: tui.View<UiMsg>) {
-    let popup_w: u16 = 36u16
+    let fc = frame_cols.to_u16()
+    let fr = frame_rows.to_u16()
+    let max_w = if fc > 4u16 { fc - 2u16 } else { fc }
+    let popup_w: u16 = if 38u16 < max_w { 38u16 } else { max_w }
     let entry_rows = hint.entries.len().to_u16()
     let max_h = if frame_rows > 4 { (frame_rows - 3).to_u16() } else { 4u16 }
     let raw_h: u16 = entry_rows + 4u16
     let popup_h = if raw_h < max_h { raw_h } else { max_h }
-    let fc = frame_cols.to_u16()
-    let fr = frame_rows.to_u16()
     let x: i16 = if fc > popup_w + 1u16 { (fc - popup_w - 1u16).to_i16() } else { 0i16 }
     let y: i16 = if fr > popup_h + 1u16 { (fr - popup_h - 1u16).to_i16() } else { 0i16 }
 
@@ -393,7 +414,7 @@ priv fn draw_prefix_hint(hint: typo.proto.PrefixHintOverlay, frame_cols: u32, fr
             trap_focus: false
         },
     ) { mut v =>
-        v.text("${hint.title}", tui.TextOptions { width: .Fill, bold: true })
+        v.text("${hint.title} [${hint.trail}]", tui.TextOptions { width: .Fill, bold: true })
         v.divider(tui.DividerOptions {})
         let idx: u64 = 0
         for entry in hint.entries {
@@ -674,6 +695,7 @@ pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.Client
                 }
                 if (ctrl || meta) && norm >= 65u32 && norm <= 90u32 {
                     norm = norm + 32u32
+                    norm_shift = false
                 }
                 if !ctrl && !meta && !super_key {
                     norm_shift = false

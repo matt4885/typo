@@ -42,6 +42,46 @@ test "rope utf8 multibyte and utf16 lsp metrics" {
         Error.OverlappingEdits => false
     }
     assert bad
+
+    // Empty rope prev_char_boundary does not underflow, large utf16 col clamps cleanly
+    let empty = Rope.new()
+    assert empty.prev_char_boundary(5) == 0
+    assert r.utf16_pos_to_byte(TextPos { line: 1, col: 999999999999 })? == r.byte_len()
+}
+
+test "rope grapheme clusters, wide emoji display columns, tabs, and CRLF" {
+    // Compound ZWJ family emoji + heart with variation selector + flag + wide crab
+    let r = Rope.from_str("a👨‍👩‍👧‍👦❤️🦀b")
+    let p1 = r.next_grapheme_boundary(0)
+    assert p1 == 1
+    let p2 = r.next_grapheme_boundary(p1)
+    assert r.slice(p1, p2)? == "👨‍👩‍👧‍👦"
+    assert r.prev_grapheme_boundary(p2) == p1
+    let p3 = r.next_grapheme_boundary(p2)
+    assert r.slice(p2, p3)? == "❤️"
+    assert r.prev_grapheme_boundary(p3) == p2
+    let p4 = r.next_grapheme_boundary(p3)
+    assert r.slice(p3, p4)? == "🦀"
+    assert r.prev_grapheme_boundary(p4) == p3
+
+    // Display-width columns: "🦀hi" -> '🦀' occupies cols 0..2, 'h' is at col 2!
+    let w = Rope.from_str("🦀hi\n\tx")
+    assert w.byte_to_display_col(0, 4) == 0
+    assert w.byte_to_display_col(4, 4) == 2
+    assert w.display_col_to_byte(0, 2, 4)? == 4
+    // Line 1 starts with '\t' (cols 0..4), 'x' is at display col 4
+    let x_off = w.line_to_byte(1)? + 1
+    assert w.byte_to_display_col(x_off, 4) == 4
+    assert w.display_col_to_byte(1, 4, 4)? == x_off
+
+    // CRLF handling: line_end_byte strips \r\n cleanly
+    let crlf = Rope.from_str("first\r\nsecond\r\n")
+    assert crlf.line_count() == 3
+    assert crlf.line_str(0)? == "first"
+    assert crlf.line_str(1)? == "second"
+    assert crlf.line_end_byte(0)? == 5
+    assert crlf.next_grapheme_boundary(5) == 7
+    assert crlf.prev_grapheme_boundary(7) == 5
 }
 
 test "rope large multi-leaf edits and line lookups" {

@@ -12,6 +12,8 @@ priv fn make_leaf_layout(name: str, dirty: bool, move lines: Vec<typo.proto.Visi
         dirty: dirty
         cursor: typo.core.TextPos { line: 1, col: 1 }
         selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
         lines: move lines
     })
 }
@@ -139,6 +141,8 @@ test "TestApp renders split panes and Helix prefix hint popup" {
         dirty: false
         cursor: typo.core.TextPos { line: 1, col: 1 }
         selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
         lines: move right_lines
     }))
 
@@ -326,6 +330,8 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         dirty: false
         cursor: typo.core.TextPos { line: 1, col: 1 }
         selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
         lines: move right_lines
     }))
 
@@ -367,7 +373,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
     assert tab_ix.is_some()
     if tab_ix is .Some(ix) {
         if app.rt.msg_at(ix) is .Some(msg) {
-            match tracker.resolve_ui_msg(msg, 1000) {
+            match tracker.resolve_ui_msg(msg, 0, 1000) {
                 .Some(typo.proto.ClientEvent.SelectTab(bid)) => assert bid == typo.core.BufferId { raw: 2 }
                 _ => assert false
             }
@@ -384,7 +390,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         row: 2u32
         mods: 0u8
     }
-    match tracker.resolve_pane_mouse(press_ev, hit_map, app.rt, true, 1000000) {
+    match tracker.resolve_pane_mouse(press_ev, hit_map, app.rt, false, 1000000) {
         .Some(typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text: _, mods: _, clicks, auto_scroll: _ }) => {
             assert pane == typo.core.PaneId { raw: 2 }
             assert action == .Press
@@ -402,7 +408,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         row: 2u32
         mods: 0u8
     }
-    match tracker.resolve_pane_mouse(drag_ev, hit_map, app.rt, true, 1050000) {
+    match tracker.resolve_pane_mouse(drag_ev, hit_map, app.rt, false, 1050000) {
         .Some(typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view: _, col_in_text: _, mods: _, clicks: _, auto_scroll }) => {
             assert pane == typo.core.PaneId { raw: 2 }
             assert action == .Drag
@@ -419,12 +425,15 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         row: 2u32
         mods: 0u8
     }
-    match tracker.resolve_pane_mouse(press2, hit_map, app.rt, true, 200000000) {
+    match tracker.resolve_pane_mouse(press2, hit_map, app.rt, false, 200000000) {
         .Some(typo.proto.ClientEvent.PaneMouse { pane: _, action: .Press, line_in_view: _, col_in_text: _, mods: _, clicks, auto_scroll: _ }) => {
             assert clicks == 2u8
         }
         _ => assert false
     }
+
+    // Modal open blocks pane clicks while still allowing scroll wheel
+    assert tracker.resolve_pane_mouse(press_ev, hit_map, app.rt, true, 250000000).is_none()
 
     // Scroll wheel over right pane targets pane 2 specifically
     let scroll_right = terminal.Event.Mouse {
@@ -434,7 +443,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         row: 3u32
         mods: 0u8
     }
-    match tracker.resolve_pane_mouse(scroll_right, hit_map, app.rt, true, 300000000) {
+    match tracker.resolve_pane_mouse(scroll_right, hit_map, app.rt, false, 300000000) {
         .Some(typo.proto.ClientEvent.PaneScroll { pane, delta_lines }) => {
             assert pane == .Some(typo.core.PaneId { raw: 2 })
             assert delta_lines == 3
@@ -442,15 +451,23 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         _ => assert false
     }
 
-    // Picker single-click selects, double-click confirms
-    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 1000000) {
+    // Picker single-click selects, double-click on SAME scroll-adjusted row confirms,
+    // while clicking same visible_row after scroll does NOT falsely confirm
+    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 0, 1000000) {
         .Some(typo.proto.ClientEvent.PickerClick { visible_row, confirm }) => {
             assert visible_row == 1
             assert !confirm
         }
         _ => assert false
     }
-    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 200000000) {
+    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 5, 100000000) {
+        .Some(typo.proto.ClientEvent.PickerClick { visible_row, confirm }) => {
+            assert visible_row == 1
+            assert !confirm
+        }
+        _ => assert false
+    }
+    match tracker.resolve_ui_msg(UiMsg.PickerRowClick { visible_row: 1 }, 5, 200000000) {
         .Some(typo.proto.ClientEvent.PickerClick { visible_row, confirm }) => {
             assert visible_row == 1
             assert confirm

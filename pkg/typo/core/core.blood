@@ -68,6 +68,6 @@ pub fn Selection.swap(s: Selection) -> Selection {
         anchor: s.head
         head: s.anchor
         active: s.active
-        sticky_col: s.sticky_col
+        sticky_col: 0
     }
 }

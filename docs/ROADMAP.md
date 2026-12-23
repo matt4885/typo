@@ -66,10 +66,13 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Kitty keyboard protocol compatibility (`M-<` / `M->` shifted chords, ignoring standalone modifier/functional PUA keycodes)
 - [x] **Zero-compile `config.toml`**:
   - [x] `.typo.toml` / `~/.config/typo/config.toml` parsing (`tab_width`, `use_tabs`, `scrolloff`, `line_numbers`, `[keys]` overrides)
+- [x] **Emoji, Unicode, & Stability Polish Pass**:
+  - [x] Full grapheme-cluster motion/deletion & wide-character display-column support (ZWJ/skin-tone emojis, CJK, literal `\t` expansion, exact mouse click & `sticky_col` alignment, CRLF `\r\n`)
+  - [x] Rope B-tree uniform balancing, undo typing coalescing, multi-cursor safety (adjacent cursors, same-line kills, `M-s n` wraparound), backward kill prepend
+  - [x] Dirty-buffer safety (`C-x C-c` / `C-x k` confirmation, `SaveAs` for `*scratch*`), paste routing into pickers/prompts/search, per-pane horizontal & vertical scrolling, dynamic line-number gutter, per-buffer cursor memory, vertical split dividers
 - [ ] **Remaining Polish (can fold into M3)**:
   - [ ] Configurable color themes in `config.toml` (pairs with Milestone 3 syntax highlighting)
   - [ ] Async background streaming for huge-repo file/grep pickers (`std.tasks`)
-  - [ ] Full grapheme-cluster & wide-character display-column support (ZWJ/skin-tone emojis, CJK mouse click & `sticky_col` alignment)
 
 ---
 

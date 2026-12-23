@@ -7,6 +7,7 @@ pub struct Buffer {
     pub rope: Rope
     pub undo: UndoTree
     pub rev: Revision
+    pub read_only: bool
 }
 
 pub fn Buffer.new_scratch(id: BufferId) -> Buffer {
@@ -17,6 +18,7 @@ pub fn Buffer.new_scratch(id: BufferId) -> Buffer {
         rope: Rope.new()
         undo: UndoTree.new()
         rev: Revision.zero()
+        read_only: false
     }
 }
 
@@ -28,15 +30,37 @@ pub fn Buffer.from_file(id: BufferId, path: str, content: str) -> Buffer {
         rope: Rope.from_str(content)
         undo: UndoTree.new()
         rev: Revision.zero()
+        read_only: false
+    }
+}
+
+pub fn Buffer.new_readonly(id: BufferId, name: str, content: str) -> Buffer {
+    Buffer {
+        id: id
+        name: name.clone()
+        path: .None
+        rope: Rope.from_str(content)
+        undo: UndoTree.new()
+        rev: Revision.zero()
+        read_only: true
     }
 }
 
 pub fn Buffer.is_dirty(b: Buffer) -> bool {
-    b.undo.is_dirty()
+    !b.read_only && b.undo.is_dirty()
 }
 
 pub fn Buffer.mark_saved(mut b: Buffer) {
     b.undo.mark_saved()
+}
+
+/// Append a log line to a read-only virtual buffer (e.g. `*messages*`), resetting its undo tree
+/// so offsets can never desync.
+pub fn Buffer.append_readonly_log(mut b: Buffer, line: str) {
+    let end = b.rope.byte_len()
+    b.rope.insert(end, line) ?? ()
+    b.undo = UndoTree.new()
+    b.rev = Revision.next(b.rev)
 }
 
 pub fn Buffer.apply_edit(
@@ -46,7 +70,7 @@ pub fn Buffer.apply_edit(
     after_sels: Selections,
     group: EditGroup,
 ) fails { Error } {
-    if cs.is_empty() {
+    if b.read_only || cs.is_empty() {
         return
     }
     let inv = b.rope.apply_changeset(cs)?
@@ -60,13 +84,54 @@ pub fn Buffer.apply_edit(
     b.rev = Revision.next(b.rev)
 }
 
+/// Merge sorted/unsorted deletion ranges `(start, end)` into non-overlapping `Edit`s so
+/// multi-cursor kills on the same line or same word never fail with `Error.OverlappingEdits`.
+priv fn coalesce_delete_edits(move raw: Vec<(u64, u64)>) -> Vec<Edit> {
+    if raw.is_empty() {
+        return []
+    }
+    raw.sort_by { a, b =>
+        if a.0 < b.0 { Ordering.Less }
+        else if a.0 > b.0 { Ordering.Greater }
+        else if a.1 < b.1 { Ordering.Less }
+        else if a.1 > b.1 { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    let out: Vec<Edit> = []
+    for pair in move raw {
+        if pair.0 >= pair.1 {
+            // skip empty
+        } else if out.is_empty() {
+            out.push(Edit { start: pair.0, end: pair.1, inserted: "" })
+        } else {
+            let last_idx = out.len() - 1
+            if pair.0 <= out[last_idx].end {
+                if pair.1 > out[last_idx].end {
+                    out[last_idx].end = pair.1
+                }
+            } else {
+                out.push(Edit { start: pair.0, end: pair.1, inserted: "" })
+            }
+        }
+    }
+    out
+}
+
 /// Insert `text` at every selection (replacing any active region), returning updated selections.
 pub fn Buffer.insert_text(mut b: Buffer, sels: Selections, text: str) -> Selections fails { Error } {
+    if b.read_only {
+        return sels.clone_sels()
+    }
     let edits: Vec<Edit> = []
     for sel in sels.items {
         let lo = if sel.active { sel.start() } else { sel.head }
         let hi = if sel.active { sel.end() } else { sel.head }
-        edits.push(Edit { start: lo, end: hi, inserted: text.clone() })
+        if lo < hi || !text.is_empty() {
+            edits.push(Edit { start: lo, end: hi, inserted: text.clone() })
+        }
+    }
+    if edits.is_empty() {
+        return sels.clone_sels()
     }
     let cs = ChangeSet { edits: move edits }
     let next_items: Vec<Selection> = []
@@ -80,17 +145,21 @@ pub fn Buffer.insert_text(mut b: Buffer, sels: Selections, text: str) -> Selecti
     after
 }
 
-/// Backspace at every selection: deletes active region if active, else previous character.
+/// Backspace at every selection: deletes active region if active, else previous grapheme cluster.
 pub fn Buffer.delete_backward(mut b: Buffer, sels: Selections) -> Selections fails { Error } {
-    let edits: Vec<Edit> = []
+    if b.read_only {
+        return sels.clone_sels()
+    }
+    let ranges: Vec<(u64, u64)> = []
     for sel in sels.items {
         if sel.active && sel.start() < sel.end() {
-            edits.push(Edit { start: sel.start(), end: sel.end(), inserted: "" })
+            ranges.push((sel.start(), sel.end()))
         } else if sel.head > 0 {
-            let prev = b.rope.prev_char_boundary(sel.head)
-            edits.push(Edit { start: prev, end: sel.head, inserted: "" })
+            let prev = b.rope.prev_grapheme_boundary(sel.head)
+            ranges.push((prev, sel.head))
         }
     }
+    let edits = coalesce_delete_edits(move ranges)
     if edits.is_empty() {
         return sels.clone_sels()
     }
@@ -106,18 +175,22 @@ pub fn Buffer.delete_backward(mut b: Buffer, sels: Selections) -> Selections fai
     after
 }
 
-/// Delete forward (`C-d`): deletes active region if active, else next character.
+/// Delete forward (`C-d`): deletes active region if active, else next grapheme cluster.
 pub fn Buffer.delete_forward(mut b: Buffer, sels: Selections) -> Selections fails { Error } {
+    if b.read_only {
+        return sels.clone_sels()
+    }
     let doc_len = b.rope.byte_len()
-    let edits: Vec<Edit> = []
+    let ranges: Vec<(u64, u64)> = []
     for sel in sels.items {
         if sel.active && sel.start() < sel.end() {
-            edits.push(Edit { start: sel.start(), end: sel.end(), inserted: "" })
+            ranges.push((sel.start(), sel.end()))
         } else if sel.head < doc_len {
-            let next = b.rope.next_char_boundary(sel.head)
-            edits.push(Edit { start: sel.head, end: next, inserted: "" })
+            let next = b.rope.next_grapheme_boundary(sel.head)
+            ranges.push((sel.head, next))
         }
     }
+    let edits = coalesce_delete_edits(move ranges)
     if edits.is_empty() {
         return sels.clone_sels()
     }
@@ -132,10 +205,13 @@ pub fn Buffer.delete_forward(mut b: Buffer, sels: Selections) -> Selections fail
     after
 }
 
-/// Emacs `C-k`: kill to end of line, or kill the newline if already at end of line.
+/// Emacs `C-k`: kill to end of line, or kill the line break (`\r\n` / `\n`) if already at EOL.
 pub fn Buffer.kill_line(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+    if b.read_only {
+        return (sels.clone_sels(), [])
+    }
     let doc_len = b.rope.byte_len()
-    let edits: Vec<Edit> = []
+    let ranges: Vec<(u64, u64)> = []
     let killed: Vec<str> = []
     for sel in sels.items {
         let line = b.rope.byte_to_line(sel.head)?
@@ -143,18 +219,18 @@ pub fn Buffer.kill_line(mut b: Buffer, sels: Selections) -> (Selections, Vec<str
         let kill_end = if sel.head < line_end {
             line_end
         } else if sel.head < doc_len {
-            b.rope.next_char_boundary(sel.head)
+            b.rope.next_grapheme_boundary(sel.head)
         } else {
             sel.head
         }
         if sel.head < kill_end {
-            let text = b.rope.slice(sel.head, kill_end)?
-            killed.push(move text)
-            edits.push(Edit { start: sel.head, end: kill_end, inserted: "" })
+            killed.push(b.rope.slice(sel.head, kill_end)?)
+            ranges.push((sel.head, kill_end))
         } else {
             killed.push("")
         }
     }
+    let edits = coalesce_delete_edits(move ranges)
     if edits.is_empty() {
         return (sels.clone_sels(), move killed)
     }
@@ -184,16 +260,20 @@ pub fn Buffer.copy_region(b: Buffer, sels: Selections) -> Vec<str> fails { Error
 
 /// Emacs `C-w`: kill active regions.
 pub fn Buffer.kill_region(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
-    let edits: Vec<Edit> = []
+    if b.read_only {
+        return (sels.clone_sels(), [])
+    }
+    let ranges: Vec<(u64, u64)> = []
     let killed: Vec<str> = []
     for sel in sels.items {
         if sel.active && sel.start() < sel.end() {
             killed.push(b.rope.slice(sel.start(), sel.end())?)
-            edits.push(Edit { start: sel.start(), end: sel.end(), inserted: "" })
+            ranges.push((sel.start(), sel.end()))
         } else {
             killed.push("")
         }
     }
+    let edits = coalesce_delete_edits(move ranges)
     if edits.is_empty() {
         return (sels.clone_sels(), move killed)
     }
@@ -210,17 +290,21 @@ pub fn Buffer.kill_region(mut b: Buffer, sels: Selections) -> (Selections, Vec<s
 
 /// Emacs `M-d`: kill word forward at every cursor.
 pub fn Buffer.kill_word_forward(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
-    let edits: Vec<Edit> = []
+    if b.read_only {
+        return (sels.clone_sels(), [])
+    }
+    let ranges: Vec<(u64, u64)> = []
     let killed: Vec<str> = []
     for sel in sels.items {
         let end = word_forward_from(b.rope, sel.head)
         if sel.head < end {
             killed.push(b.rope.slice(sel.head, end)?)
-            edits.push(Edit { start: sel.head, end: end, inserted: "" })
+            ranges.push((sel.head, end))
         } else {
             killed.push("")
         }
     }
+    let edits = coalesce_delete_edits(move ranges)
     if edits.is_empty() {
         return (sels.clone_sels(), move killed)
     }
@@ -237,17 +321,21 @@ pub fn Buffer.kill_word_forward(mut b: Buffer, sels: Selections) -> (Selections,
 
 /// Emacs `M-Backspace`: kill word backward at every cursor.
 pub fn Buffer.kill_word_backward(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
-    let edits: Vec<Edit> = []
+    if b.read_only {
+        return (sels.clone_sels(), [])
+    }
+    let ranges: Vec<(u64, u64)> = []
     let killed: Vec<str> = []
     for sel in sels.items {
         let start = word_backward_from(b.rope, sel.head)
         if start < sel.head {
             killed.push(b.rope.slice(start, sel.head)?)
-            edits.push(Edit { start: start, end: sel.head, inserted: "" })
+            ranges.push((start, sel.head))
         } else {
             killed.push("")
         }
     }
+    let edits = coalesce_delete_edits(move ranges)
     if edits.is_empty() {
         return (sels.clone_sels(), move killed)
     }
@@ -264,19 +352,24 @@ pub fn Buffer.kill_word_backward(mut b: Buffer, sels: Selections) -> (Selections
 
 /// Emacs `C-y`: yank kill entry (1-to-1 when slot count matches selection count, else joined with `\n`).
 pub fn Buffer.yank(mut b: Buffer, sels: Selections, entry: KillEntry) -> Selections fails { Error } {
-    if entry.slots.is_empty() {
+    if b.read_only || entry.slots.is_empty() {
         return sels.clone_sels()
     }
-    let joined = std.text.join(entry.slots, "\n")
     let one_to_one = entry.slots.len() == sels.items.len()
+    let joined = if one_to_one { "" } else { std.text.join(entry.slots, "\n") }
     let edits: Vec<Edit> = []
     let i: u64 = 0
     for sel in sels.items {
         let lo = if sel.active { sel.start() } else { sel.head }
         let hi = if sel.active { sel.end() } else { sel.head }
         let piece = if one_to_one { entry.slots[i].clone() } else { joined.clone() }
-        edits.push(Edit { start: lo, end: hi, inserted: move piece })
+        if lo < hi || !piece.is_empty() {
+            edits.push(Edit { start: lo, end: hi, inserted: move piece })
+        }
         i = i + 1
+    }
+    if edits.is_empty() {
+        return sels.clone_sels()
     }
     let cs = ChangeSet { edits: move edits }
     let next_items: Vec<Selection> = []
@@ -291,6 +384,9 @@ pub fn Buffer.yank(mut b: Buffer, sels: Selections, entry: KillEntry) -> Selecti
 }
 
 pub fn Buffer.undo(mut b: Buffer) -> Option<Selections> fails { Error } {
+    if b.read_only {
+        return .None
+    }
     let res = b.undo.undo(mut b.rope)?
     if res.is_some() {
         b.rev = Revision.next(b.rev)
@@ -299,6 +395,9 @@ pub fn Buffer.undo(mut b: Buffer) -> Option<Selections> fails { Error } {
 }
 
 pub fn Buffer.redo(mut b: Buffer) -> Option<Selections> fails { Error } {
+    if b.read_only {
+        return .None
+    }
     let res = b.undo.redo(mut b.rope)?
     if res.is_some() {
         b.rev = Revision.next(b.rev)
@@ -312,7 +411,8 @@ pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64,
         return .None
     }
     let full = b.rope.to_str()
-    let start_pos = if from_offset <= full.len() { from_offset } else { full.len() }
+    let raw_pos = if from_offset <= full.len() { from_offset } else { full.len() }
+    let start_pos = full.floor_char_boundary(raw_pos)
     let hit: Option<(u64, u64)> = try {
         let idx = full.find_from(query, start_pos)?
         .Some((idx, idx + query.len()))
@@ -322,7 +422,6 @@ pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64,
     if hit.is_some() {
         return hit
     }
-    // Wrap around from 0
     try {
         let idx = full.find(query)?
         .Some((idx, idx + query.len()))
@@ -331,17 +430,21 @@ pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64,
     }
 }
 
-/// Backward substring search (wrapping around to end of buffer if needed).
+/// Backward substring search (wrapping around to end of buffer if needed, UTF-8 boundary safe).
 pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u64, u64)> {
     if query.is_empty() {
         return .None
     }
     let full = b.rope.to_str()
-    let limit = if before_offset <= full.len() { before_offset } else { full.len() }
+    let full_len = full.len()
+    let limit = if before_offset <= full_len { before_offset } else { full_len }
     let best: Option<u64> = .None
     let last_overall: Option<u64> = .None
     let pos: u64 = 0
     loop {
+        if pos > full_len {
+            break
+        }
         let found: Option<u64> = try {
             let idx = full.find_from(query, pos)?
             .Some(idx)
@@ -352,12 +455,19 @@ pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u6
             .Some(idx) => {
                 if idx < limit {
                     best = .Some(idx)
-                }
-                last_overall = .Some(idx)
-                pos = idx + 1
-                if pos > full.len() {
+                } else if best.is_some() {
+                    // Already found the closest match strictly before `limit`
                     break
                 }
+                last_overall = .Some(idx)
+                let next_pos = idx + 1
+                while next_pos < full_len && !full.is_char_boundary(next_pos) {
+                    next_pos = next_pos + 1
+                }
+                if next_pos <= pos {
+                    break
+                }
+                pos = next_pos
             }
             .None => break
         }
@@ -420,8 +530,18 @@ pub fn Buffer.word_at(b: Buffer, offset: u64) -> Option<(u64, u64)> {
     if start < end { .Some((start, end)) } else { .None }
 }
 
+priv fn overlaps_any(sels: Selections, ms: u64, me: u64) -> bool {
+    for sel in sels.items {
+        if ms < sel.end() && me > sel.start() {
+            return true
+        }
+    }
+    false
+}
+
 /// Multi-cursor `M-s n`: select the word under primary cursor if no region is active,
-/// otherwise add a new selection at the next occurrence of the primary selection's text.
+/// otherwise add a new selection at the next non-overlapping occurrence of the primary selection's text
+/// (wrapping cleanly past already-selected matches without stalling).
 pub fn Buffer.add_cursor_next_match(b: Buffer, sels: Selections) -> Selections {
     let primary = sels.primary_sel()
     if !primary.active || primary.start() == primary.end() {
@@ -445,19 +565,38 @@ pub fn Buffer.add_cursor_next_match(b: Buffer, sels: Selections) -> Selections {
     if needle.is_empty() {
         return sels.clone_sels()
     }
-    let last_end = sels.items[sels.items.len() - 1].end()
-    if b.find_next(needle, last_end) is .Some((ms, me)) {
-        // Avoid adding a duplicate of an existing selection
-        let dup = for sel in sels.items {
-            if sel.start() == ms && sel.end() == me {
-                break true
+    let full = b.rope.to_str()
+    let full_len = full.len()
+    let search_from = primary.end()
+    let tried: u64 = 0
+    let max_tries = sels.items.len() + 2
+    while tried < max_tries {
+        let hit: Option<(u64, u64)> = try {
+            let idx = full.find_from(needle, search_from)?
+            .Some((idx, idx + needle.len()))
+        } catch {
+            NotFound => try {
+                let idx = full.find(needle)?
+                .Some((idx, idx + needle.len()))
+            } catch {
+                NotFound => .None
             }
-        } else {
-            false
         }
-        if !dup {
-            return sels.add_selection(Selection { anchor: ms, head: me, active: true, sticky_col: 0 })
+        match hit {
+            .None => break
+            .Some((ms, me)) => {
+                if !overlaps_any(sels, ms, me) {
+                    return sels.add_selection(Selection { anchor: ms, head: me, active: true, sticky_col: 0 })
+                }
+                let next_from = me
+                if next_from >= full_len {
+                    search_from = 0
+                } else {
+                    search_from = next_from
+                }
+            }
         }
+        tried = tried + 1
     }
     sels.clone_sels()
 }
@@ -465,7 +604,12 @@ pub fn Buffer.add_cursor_next_match(b: Buffer, sels: Selections) -> Selections {
 /// Multi-cursor `M-s l`: turn each active selection into one cursor per covered line.
 pub fn Buffer.split_region_into_lines(b: Buffer, sels: Selections) -> Selections {
     let out: Vec<Selection> = []
+    let new_primary: u64 = 0
+    let idx: u64 = 0
     for sel in sels.items {
+        if idx == sels.primary {
+            new_primary = out.len()
+        }
         if !sel.active || sel.start() == sel.end() {
             out.push(sel)
         } else {
@@ -486,6 +630,7 @@ pub fn Buffer.split_region_into_lines(b: Buffer, sels: Selections) -> Selections
                 line = line + 1
             }
         }
+        idx = idx + 1
     }
-    Selections.normalize(move out, 0)
+    Selections.normalize(move out, new_primary)
 }

@@ -70,9 +70,9 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                 let vw = v.width().to_u32()
                 let vh = v.height().to_u32()
                 if vw > 0u32 && vh > 0u32 && (session.cols != vw || session.rows != vh) {
-                    session.cols = vw
-                    session.rows = vh
-                    frame = session.snapshot()
+                    if session.step(typo.proto.ClientEvent.Resize { cols: vw, rows: vh }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
+                        frame = move rf
+                    }
                 }
                 typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
             }
@@ -91,10 +91,13 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         if (ready & terminal.WAIT_RESIZE) != 0 {
             let cur_ws = h.size()
             if cur_ws.ws_col > 0u16 && cur_ws.ws_row > 0u16 {
-                session.cols = cur_ws.ws_col.to_u32()
-                session.rows = cur_ws.ws_row.to_u32()
-                frame = session.snapshot()
-                rt.mark_dirty()
+                if session.step(typo.proto.ClientEvent.Resize {
+                    cols: cur_ws.ws_col.to_u32()
+                    rows: cur_ws.ws_row.to_u32()
+                }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
+                    frame = move rf
+                    rt.mark_dirty()
+                }
             }
         }
 
@@ -102,14 +105,19 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         let now = h.now()
         rt.step_bytes(empty_bytes, now, mut events)
         for ev in events {
+            let picker_scroll = match frame.picker {
+                .Some(p) => p.scroll_offset
+                .None => 0u64
+            }
+            let modal_open = frame.picker.is_some() || frame.prompt.is_some()
             let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
                 .Some(ix) => match rt.msg_at(ix) {
-                    .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, now)
+                    .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
                     .None => .None
                 }
                 .None => match ev {
                     terminal.Event.Mouse { .. } => {
-                        mouse.resolve_pane_mouse(ev, hit_map, rt, frame.show_line_numbers, now)
+                        mouse.resolve_pane_mouse(ev, hit_map, rt, modal_open, now)
                     }
                     _ => typo.tui.translate_event(ev, rt.rx.view_of())
                 }

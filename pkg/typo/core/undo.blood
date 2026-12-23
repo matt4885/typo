@@ -51,6 +51,14 @@ pub fn UndoTree.node_count(tree: UndoTree) -> u64 {
     tree.nodes.len()
 }
 
+priv fn is_coalescable_typing_piece(s: str) -> bool {
+    if s.is_empty() || s.len() > 8 {
+        return false
+    }
+    let b0 = s.byte(0)
+    b0 != 10u8 && b0 != 13u8 && b0 != 32u8 && b0 != 9u8
+}
+
 pub fn UndoTree.record(
     mut tree: UndoTree,
     move forward: ChangeSet,
@@ -60,6 +68,33 @@ pub fn UndoTree.record(
     group: EditGroup,
 ) {
     let parent_idx = tree.current
+    // Coalesce contiguous single-cursor word typing into one undo node
+    // (never coalesce across root, saved_node, or existing branches)
+    if group == .Typing
+        && parent_idx != 0
+        && parent_idx != tree.saved_node
+        && tree.nodes[parent_idx].children.is_empty()
+        && tree.nodes[parent_idx].group == .Typing
+        && tree.nodes[parent_idx].forward.edits.len() == 1
+        && forward.edits.len() == 1
+        && tree.nodes[parent_idx].inverse.edits.len() == 1
+        && inverse.edits.len() == 1
+    {
+        let prev_e = tree.nodes[parent_idx].forward.edits[0]
+        let next_e = forward.edits[0]
+        if prev_e.start == prev_e.end
+            && next_e.start == next_e.end
+            && next_e.start == prev_e.start + prev_e.inserted.len()
+            && is_coalescable_typing_piece(next_e.inserted)
+        {
+            tree.nodes[parent_idx].forward.edits[0].inserted.push(next_e.inserted)
+            tree.nodes[parent_idx].inverse.edits[0].end =
+                tree.nodes[parent_idx].inverse.edits[0].end + next_e.inserted.len()
+            tree.nodes[parent_idx].after_sels = move after_sels
+            return
+        }
+    }
+
     let new_idx = tree.nodes.len()
     tree.nodes.push(UndoNode {
         parent: .Some(parent_idx)
@@ -85,9 +120,8 @@ pub fn UndoTree.undo(mut tree: UndoTree, mut rope: Rope) -> Option<Selections> f
         .Some(p) => p
         .None => return .None
     }
-    let inv = tree.nodes[idx].inverse.clone_cs()
+    let _ = rope.apply_changeset(tree.nodes[idx].inverse)?
     let restored = tree.nodes[idx].before_sels.clone_sels()
-    let _ = rope.apply_changeset(inv)?
     tree.current = parent
     .Some(move restored)
 }
@@ -98,9 +132,8 @@ pub fn UndoTree.redo(mut tree: UndoTree, mut rope: Rope) -> Option<Selections> f
         .Some(c) => c
         .None => return .None
     }
-    let fwd = tree.nodes[next_idx].forward.clone_cs()
+    let _ = rope.apply_changeset(tree.nodes[next_idx].forward)?
     let restored = tree.nodes[next_idx].after_sels.clone_sels()
-    let _ = rope.apply_changeset(fwd)?
     tree.current = next_idx
     .Some(move restored)
 }

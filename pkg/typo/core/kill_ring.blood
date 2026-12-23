@@ -36,7 +36,14 @@ pub fn KillRing.break_chain(mut kr: KillRing) {
     kr.last_was_kill = false
 }
 
-pub fn KillRing.push(mut kr: KillRing, move slots: Vec<str>, allow_append: bool) {
+@derive(Copy, Eq)
+pub enum KillMode {
+    Fresh
+    Append
+    Prepend
+}
+
+pub fn KillRing.push_mode(mut kr: KillRing, move slots: Vec<str>, mode: KillMode) {
     let all_empty = for s in slots {
         if !s.is_empty() {
             break false
@@ -48,12 +55,19 @@ pub fn KillRing.push(mut kr: KillRing, move slots: Vec<str>, allow_append: bool)
         return
     }
 
-    if allow_append && kr.last_was_kill && !kr.entries.is_empty() {
+    let allow_chain = mode != .Fresh
+    if allow_chain && kr.last_was_kill && !kr.entries.is_empty() {
         let last_idx = kr.entries.len() - 1
         if kr.entries[last_idx].slots.len() == slots.len() {
             let i: u64 = 0
             while i < slots.len() {
-                kr.entries[last_idx].slots[i].push(slots[i])
+                if mode == .Prepend {
+                    let combined = slots[i].clone()
+                    combined.push(kr.entries[last_idx].slots[i])
+                    let _ = std.Vec.replace(mut kr.entries[last_idx].slots, i, move combined) ?? ""
+                } else {
+                    kr.entries[last_idx].slots[i].push(slots[i])
+                }
                 i = i + 1
             }
             return
@@ -64,7 +78,12 @@ pub fn KillRing.push(mut kr: KillRing, move slots: Vec<str>, allow_append: bool)
         let _ = kr.entries.remove(0) ?? KillEntry { slots: [] }
     }
     kr.entries.push(KillEntry { slots: move slots })
-    kr.last_was_kill = true
+    kr.last_was_kill = allow_chain
+}
+
+pub fn KillRing.push(mut kr: KillRing, move slots: Vec<str>, allow_append: bool) {
+    let mode = if allow_append { KillMode.Append } else { KillMode.Fresh }
+    kr.push_mode(move slots, mode)
 }
 
 pub fn KillRing.latest(kr: KillRing) -> Option<KillEntry> {

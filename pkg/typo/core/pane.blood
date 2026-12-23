@@ -11,6 +11,9 @@ pub struct Pane {
     pub buffer_id: BufferId
     pub selections: Selections
     pub scroll_line: u64
+    pub scroll_col: u64
+    pub last_rows: u64
+    pub last_cols: u64
     pub recenter_phase: u8
 }
 
@@ -20,6 +23,9 @@ pub fn Pane.new(id: PaneId, buffer_id: BufferId) -> Pane {
         buffer_id: buffer_id
         selections: Selections.single(0)
         scroll_line: 0
+        scroll_col: 0
+        last_rows: 22
+        last_cols: 75
         recenter_phase: 0u8
     }
 }
@@ -145,6 +151,9 @@ pub fn PaneLayout.split_active(mut l: PaneLayout, axis: SplitAxis) -> PaneId {
         buffer_id: cur_buf
         selections: move cur_sels
         scroll_line: cur_scroll
+        scroll_col: l.panes[cur_idx].scroll_col
+        last_rows: l.panes[cur_idx].last_rows
+        last_cols: l.panes[cur_idx].last_cols
         recenter_phase: 0u8
     }
     l.panes.push(move new_pane)
@@ -179,16 +188,30 @@ pub fn PaneLayout.close_active(mut l: PaneLayout) -> bool {
 
 /// Close every pane except the active pane (`C-x 1`).
 pub fn PaneLayout.only_active(mut l: PaneLayout) {
+    if l.panes.len() <= 1 {
+        return
+    }
     let keep = l.active
     let old_panes = std.mem.take(mut l.panes)
     let kept: Vec<Pane> = []
+    let fallback: Option<Pane> = .None
     for p in move old_panes {
         if p.id == keep {
             kept.push(move p)
+        } else if fallback.is_none() {
+            fallback = .Some(move p)
         }
     }
+    if kept.is_empty() {
+        if fallback is .Some(fb) {
+            l.active = fb.id
+            l.root = PaneNode.Leaf(fb.id)
+            kept.push(move fb)
+        }
+    } else {
+        l.root = PaneNode.Leaf(keep)
+    }
     l.panes = move kept
-    l.root = PaneNode.Leaf(keep)
 }
 
 /// Cycle focus to the next pane in visual tree order (`C-x o`).

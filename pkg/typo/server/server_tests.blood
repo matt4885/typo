@@ -345,6 +345,18 @@ test "deterministic in-process channel loop round-trips frames and shuts down" {
                 typo.proto.ServerMsg.Shutdown => assert false
             }
 
+            // Buffer is dirty -> first C-x C-c warns, second C-x C-c confirms force quit!
+            assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))).is_ok()
+            let _ = msg_ch.recv()?
+            assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99))).is_ok()
+            let warn = msg_ch.recv()?
+            match warn {
+                typo.proto.ServerMsg.Frame(frame) => {
+                    assert frame.status.message.contains("Unsaved changes")
+                }
+                typo.proto.ServerMsg.Shutdown => assert false
+            }
+
             assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))).is_ok()
             let _ = msg_ch.recv()?
             assert ev_tx.send(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99))).is_ok()
@@ -354,5 +366,73 @@ test "deterministic in-process channel loop round-trips frames and shuts down" {
                 typo.proto.ServerMsg.Frame(_) => assert false
             }
         }
+    }
+}
+
+test "polish regressions: paste into picker/search, wide-emoji click, tab expansion, horizontal scroll, per-buffer cursor, SaveAs" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("wide.txt", "🦀hello\n\tindented\n0123456789012345678901234567890123456789\n")?
+        std.sys.write_text("two.txt", "second file\n")?
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 25, rows: 16 })
+        session.open_file("./wide.txt")?
+        // Path deduplication: opening "wide.txt" reuses the exact same buffer!
+        let buf_count_before = session.buffers.len()
+        session.open_file("wide.txt")?
+        assert session.buffers.len() == buf_count_before
+        let wide_bid = session.active_buffer_id()
+
+        // 1. Clicking at display col 2 on "🦀hello" lands on 'h' (byte 4, NOT byte 5!)
+        let p1 = session.layout.active
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: p1, action: .Press, line_in_view: 0, col_in_text: 2, mods: typo.core.KeyMods {}, clicks: 1u8, auto_scroll: 0
+        })
+        assert session.layout.panes[0].selections.primary_sel().head == 4
+
+        // 2. Switching to two.txt and back via SelectTab preserves cursor offset 4!
+        session.open_file("two.txt")?
+        let _ = session.step(typo.proto.ClientEvent.SelectTab(wide_bid))
+        assert session.layout.panes[0].selections.primary_sel().head == 4
+
+        // 3. Literal '\t' on line 1 expands to spaces in rendered VisibleLine spans
+        let snap = session.snapshot()
+        match snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert line_plain_text(pv.lines[1]).starts_with("    indented")
+            }
+            _ => assert false
+        }
+
+        // 4. Moving to end of long line 2 triggers horizontal scroll_col > 0
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(103)))
+        type_chars(mut session, "3")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        assert session.layout.panes[0].scroll_col > 0
+
+        // 5. Pasting while M-x picker is open goes into picker query, NOT the background buffer!
+        let before_paste = active_text(session)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        let _ = session.step(typo.proto.ClientEvent.Paste("split vert"))
+        assert active_text(session) == before_paste
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "split vert"
+            assert p.matched_count >= 1
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+
+        // 6. C-x C-s on *scratch* opens SaveAs prompt and saves to disk
+        let scratch_id = typo.core.BufferId { raw: 1 }
+        let _ = session.step(typo.proto.ClientEvent.SelectTab(scratch_id))
+        let _ = session.step(typo.proto.ClientEvent.Paste("scratch notes"))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.snapshot().prompt.is_some()
+        type_chars(mut session, "saved_scratch.txt")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert std.sys.Fs.read_text("saved_scratch.txt")? == "scratch notes"
     }
 }

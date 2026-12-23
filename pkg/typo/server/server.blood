@@ -12,12 +12,19 @@ priv struct SearchState {
 priv enum PromptKind {
     GotoLine
     SelectRegex
+    SaveAs
 }
 
 priv struct PromptState {
     kind: PromptKind
     label: str
     input: str
+}
+
+priv struct SavedView {
+    selections: typo.core.Selections
+    scroll_line: u64
+    scroll_col: u64
 }
 
 pub struct Session {
@@ -35,8 +42,12 @@ pub struct Session {
     pub workspace_root: str
     priv next_buffer_id: u64
     priv search: Option<SearchState>
+    priv last_search_query: str
     priv picker: Option<PickerState>
     priv prompt: Option<PromptState>
+    priv saved_views: Map<u64, SavedView>
+    priv confirm_exit_pending: bool
+    priv confirm_kill_pending: bool
 }
 
 pub fn Session.new_with_config(move config: EditorConfig) -> Session {
@@ -47,11 +58,9 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
     let msg_id = typo.core.BufferId { raw: 2 }
     let buffers: Vec<typo.core.Buffer> = []
     buffers.push(typo.core.Buffer.new_scratch(scratch_id))
-    let msg_buf = typo.core.Buffer.from_file(msg_id, "*messages*", "typo started.\n")
-    msg_buf.path = .None
-    buffers.push(move msg_buf)
+    buffers.push(typo.core.Buffer.new_readonly(msg_id, "*messages*", "typo started.\n"))
 
-    Session {
+    let s = Session {
         config: move config
         buffers: move buffers
         layout: typo.core.PaneLayout.single(scratch_id)
@@ -66,9 +75,15 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         workspace_root: "."
         next_buffer_id: 3
         search: .None
+        last_search_query: ""
         picker: .None
         prompt: .None
+        saved_views: Map.new<u64, SavedView>()
+        confirm_exit_pending: false
+        confirm_kill_pending: false
     }
+    sync_pane_dimensions(mut s)
+    s
 }
 
 pub fn Session.new() -> Session {
@@ -83,8 +98,7 @@ priv fn log_message(mut s: Session, msg: str) {
     let i: u64 = 0
     while i < s.buffers.len() {
         if s.buffers[i].name == "*messages*" {
-            let end = s.buffers[i].rope.byte_len()
-            s.buffers[i].rope.insert(end, "${msg}\n") ?? ()
+            s.buffers[i].append_readonly_log("${msg}\n")
             break
         }
         i = i + 1
@@ -113,43 +127,84 @@ pub fn Session.active_buffer_id(s: Session) -> typo.core.BufferId {
     s.layout.panes[pidx].buffer_id
 }
 
-/// Clamp selections on sibling panes that share `buffer_id` after an edit so offsets never go out of bounds.
-priv fn clamp_sibling_panes(mut s: Session, buffer_id: typo.core.BufferId, active_pane: typo.core.PaneId) {
-    let bidx = s.find_buffer_index(buffer_id) ?? 0
+priv fn save_pane_view_state(mut s: Session, pidx: u64) {
+    let bid = s.layout.panes[pidx].buffer_id
+    let view = SavedView {
+        selections: s.layout.panes[pidx].selections.clone_sels()
+        scroll_line: s.layout.panes[pidx].scroll_line
+        scroll_col: s.layout.panes[pidx].scroll_col
+    }
+    s.saved_views.insert(bid.raw, move view)
+}
+
+priv fn switch_active_pane_to_buffer(mut s: Session, target_id: typo.core.BufferId) {
+    let pidx = s.layout.active_index()
+    if s.layout.panes[pidx].buffer_id == target_id {
+        return
+    }
+    save_pane_view_state(mut s, pidx)
+    s.layout.panes[pidx].buffer_id = target_id
+    if s.saved_views.get_view(target_id.raw) is .Some(sv) {
+        s.layout.panes[pidx].selections = sv.selections.clone_sels()
+        s.layout.panes[pidx].scroll_line = sv.scroll_line
+        s.layout.panes[pidx].scroll_col = sv.scroll_col
+    } else {
+        s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+        s.layout.panes[pidx].scroll_line = 0
+        s.layout.panes[pidx].scroll_col = 0
+    }
+    clamp_pane_selections(mut s, pidx)
+}
+
+priv fn clamp_pane_selections(mut s: Session, pidx: u64) {
+    let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
     let max_len = s.buffers[bidx].rope.byte_len()
+    let fixed: Vec<typo.core.Selection> = []
+    for sel in s.layout.panes[pidx].selections.items {
+        let h = if sel.head > max_len { max_len } else { sel.head }
+        while h > 0 && !s.buffers[bidx].rope.is_char_boundary(h) {
+            h = h - 1
+        }
+        let a = if sel.active {
+            let raw_a = if sel.anchor > max_len { max_len } else { sel.anchor }
+            while raw_a > 0 && !s.buffers[bidx].rope.is_char_boundary(raw_a) {
+                raw_a = raw_a - 1
+            }
+            raw_a
+        } else {
+            h
+        }
+        fixed.push(typo.core.Selection { anchor: a, head: h, active: sel.active, sticky_col: sel.sticky_col })
+    }
+    let prim = s.layout.panes[pidx].selections.primary
+    s.layout.panes[pidx].selections = typo.core.Selections.normalize(move fixed, prim)
+}
+
+priv fn clamp_sibling_panes(mut s: Session, buffer_id: typo.core.BufferId, active_pane: typo.core.PaneId) {
     let i: u64 = 0
     while i < s.layout.panes.len() {
         if s.layout.panes[i].id != active_pane && s.layout.panes[i].buffer_id == buffer_id {
-            let fixed: Vec<typo.core.Selection> = []
-            for sel in s.layout.panes[i].selections.items {
-                let h = if sel.head > max_len { max_len } else { sel.head }
-                while h > 0 && !s.buffers[bidx].rope.is_char_boundary(h) {
-                    h = h - 1
-                }
-                let a = if sel.active {
-                    let raw_a = if sel.anchor > max_len { max_len } else { sel.anchor }
-                    while raw_a > 0 && !s.buffers[bidx].rope.is_char_boundary(raw_a) {
-                        raw_a = raw_a - 1
-                    }
-                    raw_a
-                } else {
-                    h
-                }
-                fixed.push(typo.core.Selection { anchor: a, head: h, active: sel.active, sticky_col: sel.sticky_col })
-            }
-            let prim = s.layout.panes[i].selections.primary
-            s.layout.panes[i].selections = typo.core.Selections.normalize(move fixed, prim)
+            clamp_pane_selections(mut s, i)
         }
         i = i + 1
     }
 }
 
+priv fn normalize_file_path(path: str) -> str {
+    let norm = std.path.normalize(path)
+    if norm.starts_with("./") {
+        norm.strip_prefix("./") ?? norm
+    } else {
+        norm
+    }
+}
+
 /// Open `path` into an existing or newly created buffer and focus it in the active pane.
 pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    // Reuse existing buffer if already open
+    let norm_path = normalize_file_path(path)
     let existing: Option<typo.core.BufferId> = for b in s.buffers {
         if b.path is .Some(p) {
-            if p == path {
+            if normalize_file_path(p) == norm_path {
                 break .Some(b.id)
             }
         }
@@ -159,37 +214,38 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
 
     let target_id = match existing {
         .Some(bid) => {
-            log_message(mut s, "Switched to ${path}")
+            log_message(mut s, "Switched to ${norm_path}")
             bid
         }
         .None => {
             let new_id = typo.core.BufferId { raw: s.next_buffer_id }
             s.next_buffer_id = s.next_buffer_id + 1
-            let buf = if std.sys.Fs.exists(path)? {
-                let text = std.sys.Fs.read_text(path)?
-                log_message(mut s, "Opened ${path}")
-                typo.core.Buffer.from_file(new_id, path, text)
+            let buf = if std.sys.Fs.exists(norm_path)? {
+                let text = std.sys.Fs.read_text(norm_path)?
+                log_message(mut s, "Opened ${norm_path}")
+                typo.core.Buffer.from_file(new_id, norm_path, text)
             } else {
-                log_message(mut s, "New file ${path}")
-                typo.core.Buffer.from_file(new_id, path, "")
+                log_message(mut s, "New file ${norm_path}")
+                typo.core.Buffer.from_file(new_id, norm_path, "")
             }
             s.buffers.push(move buf)
             new_id
         }
     }
 
-    let pidx = s.layout.active_index()
-    s.layout.panes[pidx].buffer_id = target_id
-    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
-    s.layout.panes[pidx].scroll_line = 0
+    switch_active_pane_to_buffer(mut s, target_id)
     s.pending_keys.clear()
     s.search = .None
     s.picker = .None
     s.prompt = .None
+    s.confirm_exit_pending = false
+    s.confirm_kill_pending = false
+    sync_pane_dimensions(mut s)
+    ensure_cursor_visible(mut s)
     s.rev = typo.core.Revision.next(s.rev)
 }
 
-priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) {
+priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) -> u64 {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     let lc = s.buffers[bidx].rope.line_count()
@@ -203,6 +259,7 @@ priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) {
     let off = s.buffers[bidx].rope.line_to_byte(target_line) ?? 0
     s.layout.panes[pidx].selections = typo.core.Selections.single(off)
     ensure_cursor_visible(mut s)
+    target_line + 1
 }
 
 pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
@@ -212,7 +269,11 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
     let target = match s.buffers[bidx].path {
         .Some(p) => p.clone()
         .None => {
-            log_message(mut s, "Buffer ${s.buffers[bidx].name} has no file path")
+            if s.buffers[bidx].read_only {
+                log_message(mut s, "Buffer ${s.buffers[bidx].name} is read-only")
+                return false
+            }
+            s.prompt = .Some(PromptState { kind: .SaveAs, label: "Save as: ", input: "" })
             return false
         }
     }
@@ -252,8 +313,17 @@ pub fn Session.save_all_files(mut s: Session) needs { std.sys.Fs } {
     log_message(mut s, "Saved ${saved} buffer(s)")
 }
 
+priv fn count_dirty_buffers(s: Session) -> u64 {
+    let count: u64 = 0
+    for b in s.buffers {
+        if b.is_dirty() {
+            count = count + 1
+        }
+    }
+    count
+}
+
 priv fn has_tab_bar(s: Session) -> bool {
-    // Show subtle tab bar when more than 1 non-internal buffer exists
     let count: u64 = 0
     for b in s.buffers {
         if b.name != "*messages*" {
@@ -263,7 +333,7 @@ priv fn has_tab_bar(s: Session) -> bool {
     count > 1
 }
 
-priv fn viewport_height(s: Session) -> u64 {
+priv fn root_layout_area(s: Session) -> (u64, u64) {
     let reserved: u64 = 1
     if has_tab_bar(s) {
         reserved = reserved + 1
@@ -271,18 +341,94 @@ priv fn viewport_height(s: Session) -> u64 {
     if s.search.is_some() || s.prompt.is_some() {
         reserved = reserved + 1
     }
-    if s.layout.pane_count() > 1 {
-        // Account for per-pane header/split divider
-        reserved = reserved + 2
-    }
     let r = s.rows.to_u64()
-    if r > reserved { r - reserved } else { 1 }
+    let h = if r > reserved { r - reserved } else { 1 }
+    let w = if s.cols > 0 { s.cols.to_u64() } else { 80 }
+    (h, w)
+}
+
+priv fn sync_node_dims(
+    mut panes: Vec<typo.core.Pane>,
+    node: typo.core.PaneNode,
+    avail_rows: u64,
+    avail_cols: u64,
+    is_split: bool,
+) {
+    match node {
+        typo.core.PaneNode.Leaf(pid) => {
+            let body_rows = if is_split && avail_rows > 1 { avail_rows - 1 } else if avail_rows > 0 { avail_rows } else { 1 }
+            let body_cols = if avail_cols > 0 { avail_cols } else { 1 }
+            let i: u64 = 0
+            while i < panes.len() {
+                if panes[i].id == pid {
+                    panes[i].last_rows = body_rows
+                    panes[i].last_cols = body_cols
+                    break
+                }
+                i = i + 1
+            }
+        }
+        typo.core.PaneNode.Split { axis, children } => {
+            let n = if children.is_empty() { 1 } else { children.len() }
+            let div_count = if n > 1 { n - 1 } else { 0 }
+            match axis {
+                typo.core.SplitAxis.Horizontal => {
+                    let usable = if avail_rows > div_count { avail_rows - div_count } else { n }
+                    let per = if usable >= n { usable / n } else { 1 }
+                    for child in children {
+                        sync_node_dims(mut panes, child, per, avail_cols, true)
+                    }
+                }
+                typo.core.SplitAxis.Vertical => {
+                    let usable = if avail_cols > div_count { avail_cols - div_count } else { n }
+                    let per = if usable >= n { usable / n } else { 1 }
+                    for child in children {
+                        sync_node_dims(mut panes, child, avail_rows, per, true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn sync_pane_dimensions(mut s: Session) {
+    let (h, w) = root_layout_area(s)
+    let is_split = s.layout.pane_count() > 1
+    let root_copy = s.layout.root
+    sync_node_dims(mut s.layout.panes, root_copy, h, w, is_split)
+}
+
+priv fn digits_u64(n: u64) -> u64 {
+    if n < 10 { return 1 }
+    let d: u64 = 0
+    let v = n
+    while v > 0 {
+        d = d + 1
+        v = v / 10
+    }
+    d
+}
+
+priv fn compute_gutter_digits(line_count: u64) -> u64 {
+    let d = digits_u64(line_count)
+    if d < 4 { 4 } else { d }
+}
+
+priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
+    let total = s.layout.panes[pidx].last_cols
+    let gutter: u64 = if s.config.line_numbers {
+        compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1
+    } else {
+        0
+    }
+    if total > gutter + 1 { total - gutter } else { 1 }
 }
 
 priv fn ensure_cursor_visible(mut s: Session) {
-    let vh = viewport_height(s)
+    sync_pane_dimensions(mut s)
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
+    let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
     let primary = s.layout.panes[pidx].selections.primary_sel()
     let cursor_line = s.buffers[bidx].rope.byte_to_line(primary.head) ?? 0
     let margin = if vh > s.config.scrolloff * 2 { s.config.scrolloff } else { 0 }
@@ -294,12 +440,25 @@ priv fn ensure_cursor_visible(mut s: Session) {
         let want = cursor_line + margin + 1
         s.layout.panes[pidx].scroll_line = if want > vh { want - vh } else { 0 }
     }
+
+    // Horizontal scrolling for long lines & narrow vertical splits
+    let text_w = pane_text_cols(s, pidx, bidx)
+    let cursor_col = s.buffers[bidx].rope.byte_to_display_col(primary.head, s.config.tab_width)
+    let h_margin: u64 = if text_w > 10 { 4 } else { 0 }
+    let sc_col = s.layout.panes[pidx].scroll_col
+    if cursor_col < sc_col + h_margin {
+        s.layout.panes[pidx].scroll_col = if cursor_col > h_margin { cursor_col - h_margin } else { 0 }
+    } else if cursor_col + h_margin + 1 >= sc_col + text_w {
+        let want_col = cursor_col + h_margin + 2
+        s.layout.panes[pidx].scroll_col = if want_col > text_w { want_col - text_w } else { 0 }
+    }
 }
 
 priv fn recenter_viewport(mut s: Session) {
-    let vh = viewport_height(s)
+    sync_pane_dimensions(mut s)
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
+    let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
     let primary = s.layout.panes[pidx].selections.primary_sel()
     let cursor_line = s.buffers[bidx].rope.byte_to_line(primary.head) ?? 0
     let phase = s.layout.panes[pidx].recenter_phase
@@ -324,37 +483,57 @@ priv fn format_trail(keys: Vec<typo.core.KeyEvent>) -> str {
     std.text.join(parts, " ")
 }
 
-priv fn style_at_offset(
+priv fn style_at_cluster(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
-    byte_off: u64,
+    cluster_start: u64,
+    cluster_end: u64,
 ) -> typo.proto.SpanKind {
-    if is_active_pane {
-        let i: u64 = 0
-        for sel in pane.selections.items {
-            if sel.head == byte_off {
-                if i == pane.selections.primary {
-                    return .PrimaryCursor
-                }
-                return .SecondaryCursor
+    let i: u64 = 0
+    for sel in pane.selections.items {
+        if sel.head >= cluster_start && (sel.head < cluster_end || (cluster_start == cluster_end && sel.head == cluster_start)) {
+            if !is_active_pane {
+                return .InactiveCursor
             }
-            i = i + 1
+            if i == pane.selections.primary {
+                return .PrimaryCursor
+            }
+            return .SecondaryCursor
         }
+        i = i + 1
+    }
+    if is_active_pane {
         if search is .Some(st) {
             if st.active_match is .Some((ms, me)) {
-                if byte_off >= ms && byte_off < me {
+                if cluster_start < me && cluster_end > ms {
                     return .SearchMatch
                 }
             }
         }
     }
     for sel in pane.selections.items {
-        if sel.active && byte_off >= sel.start() && byte_off < sel.end() {
+        if sel.active && cluster_start < sel.end() && cluster_end > sel.start() {
             return .Selection
         }
     }
     .Normal
+}
+
+priv fn push_styled_piece(mut spans: Vec<typo.proto.StyledSpan>, text: str, kind: typo.proto.SpanKind) {
+    if text.is_empty() {
+        return
+    }
+    if !spans.is_empty() {
+        let last = spans.len() - 1
+        if spans[last].kind == kind {
+            spans[last].text.push(text)
+            return
+        }
+    }
+    let buf = std.bytes.Bytes.with_capacity(text.len())
+    buf.push_str(text)
+    spans.push(typo.proto.StyledSpan { text: std.text.from_utf8_lossy(buf.view_of()), kind: kind })
 }
 
 priv fn build_visible_line_for(
@@ -363,60 +542,71 @@ priv fn build_visible_line_for(
     is_active_pane: bool,
     search: Option<SearchState>,
     line_idx: u64,
+    tab_width: u64,
+    max_cols: u64,
 ) -> typo.proto.VisibleLine {
     let line_start = buf.rope.line_to_byte(line_idx) ?? 0
     let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
     let text = buf.rope.slice(line_start, line_end) ?? ""
 
     let spans: Vec<typo.proto.StyledSpan> = []
+    let win_start = pane.scroll_col
+    let win_end = win_start + max_cols
+    let col: u64 = 0
     let pos: u64 = 0
     let text_len = text.len()
-    let cur_kind: Option<typo.proto.SpanKind> = .None
-    let run_start: u64 = 0
+    let tw = if tab_width == 0 { 4 } else { tab_width }
 
-    while pos < text_len {
-        let next = pos + 1
-        while next < text_len && !text.is_char_boundary(next) {
-            next = next + 1
+    while pos < text_len && col < win_end {
+        let next = std.text.next_grapheme(text, pos)
+        if next <= pos {
+            break
         }
-        let kind = style_at_offset(pane, is_active_pane, search, line_start + pos)
-        match cur_kind {
-            .None => {
-                cur_kind = .Some(kind)
-                run_start = pos
-            }
-            .Some(prev_kind) => {
-                if prev_kind != kind {
-                    let seg: view str = text[run_start..pos]
-                    let b = std.bytes.Bytes.with_capacity(pos - run_start)
-                    b.push_str(seg)
-                    let owned = std.text.from_utf8_lossy(b.view_of())
-                    spans.push(typo.proto.StyledSpan { text: move owned, kind: prev_kind })
-                    cur_kind = .Some(kind)
-                    run_start = pos
+        let g: view str = text[pos..next]
+        let is_tab = g.len() == 1 && g.byte(0) == 9u8
+        let w = if is_tab { tw - (col % tw) } else { std.text.grapheme_width(g) }
+        let kind = style_at_cluster(pane, is_active_pane, search, line_start + pos, line_start + next)
+
+        if col + w > win_start {
+            if is_tab {
+                // Expand literal tab into spaces clipped to visible window
+                let vis_lo = if win_start > col { win_start - col } else { 0 }
+                let vis_hi = if col + w > win_end { win_end - col } else { w }
+                if vis_hi > vis_lo {
+                    let count = vis_hi - vis_lo
+                    if (kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor) && vis_lo == 0 {
+                        push_styled_piece(mut spans, " ", kind)
+                        if count > 1 {
+                            push_styled_piece(mut spans, std.text.repeat(" ", count - 1), .Normal)
+                        }
+                    } else {
+                        push_styled_piece(mut spans, std.text.repeat(" ", count), kind)
+                    }
                 }
+            } else if col >= win_start {
+                push_styled_piece(mut spans, g, kind)
+            } else {
+                // Wide glyph straddling left scroll edge -> emit placeholder space for remaining cell
+                let rem = col + w - win_start
+                push_styled_piece(mut spans, std.text.repeat(" ", rem), kind)
             }
         }
+        col = col + w
         pos = next
     }
 
-    if cur_kind is .Some(last_kind) {
-        let seg: view str = text[run_start..text_len]
-        let b = std.bytes.Bytes.with_capacity(text_len - run_start)
-        b.push_str(seg)
-        let owned = std.text.from_utf8_lossy(b.view_of())
-        spans.push(typo.proto.StyledSpan { text: move owned, kind: last_kind })
-    }
-
-    let eol_kind = style_at_offset(pane, is_active_pane, search, line_end)
-    if eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor {
-        spans.push(typo.proto.StyledSpan { text: " ", kind: eol_kind })
+    // Emit EOL cursor block when cursor sits at line_end within the horizontal window
+    let eol_kind = style_at_cluster(pane, is_active_pane, search, line_end, line_end)
+    if (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
+        && col >= win_start && col < win_end
+    {
+        push_styled_piece(mut spans, " ", eol_kind)
     }
 
     typo.proto.VisibleLine { line_number: line_idx + 1, spans: move spans }
 }
 
-priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId, pane_rows: u64) -> typo.proto.PaneView {
+priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.PaneView {
     let pidx = s.layout.find_pane_index(pane_id) ?? 0
     let pane = s.layout.panes[pidx]
     let bidx = s.find_buffer_index(pane.buffer_id) ?? 0
@@ -424,50 +614,77 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId, pane_rows: u64) -
     let is_active = pane_id == s.layout.active
 
     let lc = buf.rope.line_count()
+    let gutter_digits = if s.config.line_numbers { compute_gutter_digits(lc) } else { 0 }
+    let max_cols = pane_text_cols(s, pidx, bidx)
+    let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
+
     let lines: Vec<typo.proto.VisibleLine> = []
     let row: u64 = 0
     while row < pane_rows && pane.scroll_line + row < lc {
-        lines.push(build_visible_line_for(buf, pane, is_active, s.search, pane.scroll_line + row))
+        lines.push(build_visible_line_for(
+            buf,
+            pane,
+            is_active,
+            s.search,
+            pane.scroll_line + row,
+            s.config.tab_width,
+            max_cols,
+        ))
         row = row + 1
     }
 
     let primary = pane.selections.primary_sel()
-    let pos = buf.rope.byte_to_pos(primary.head) ?? typo.core.TextPos { line: 0, col: 0 }
+    let line_0 = buf.rope.byte_to_line(primary.head) ?? 0
+    let disp_col = buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
     typo.proto.PaneView {
         id: pane_id
         active: is_active
         buffer_name: buf.name.clone()
         dirty: buf.is_dirty()
-        cursor: typo.core.TextPos { line: pos.line + 1, col: pos.col + 1 }
+        cursor: typo.core.TextPos { line: line_0 + 1, col: disp_col + 1 }
         selection_count: pane.selections.len()
+        gutter_width: gutter_digits
+        scroll_col: pane.scroll_col
         lines: move lines
     }
 }
 
-priv fn build_layout_view(s: Session, node: typo.core.PaneNode, avail_rows: u64) -> typo.proto.LayoutView {
+priv fn build_layout_view(s: Session, node: typo.core.PaneNode) -> typo.proto.LayoutView {
     match node {
-        typo.core.PaneNode.Leaf(pid) => {
-            let rows = if avail_rows == 0 { 1 } else { avail_rows }
-            typo.proto.LayoutView.Leaf(build_pane_view(s, pid, rows))
-        }
+        typo.core.PaneNode.Leaf(pid) => typo.proto.LayoutView.Leaf(build_pane_view(s, pid))
         typo.core.PaneNode.Split { axis, children } => {
-            let n = if children.is_empty() { 1 } else { children.len() }
-            let child_rows = match axis {
-                typo.core.SplitAxis.Horizontal => if avail_rows > n { avail_rows / n } else { 1 }
-                typo.core.SplitAxis.Vertical => avail_rows
-            }
             let built: Vec<typo.proto.LayoutView> = []
             for child in children {
-                built.push(build_layout_view(s, child, child_rows))
+                built.push(build_layout_view(s, child))
             }
             typo.proto.LayoutView.Split { axis: axis, children: move built }
         }
     }
 }
 
+priv fn short_tab_label(name: str, all_buffers: Vec<typo.core.Buffer>) -> str {
+    let parts = name.split("/")
+    if parts.len() <= 1 {
+        return name.clone()
+    }
+    let base = parts[parts.len() - 1]
+    let collisions: u64 = 0
+    for b in all_buffers {
+        let bp = b.name.split("/")
+        if !bp.is_empty() && bp[bp.len() - 1] == base {
+            collisions = collisions + 1
+        }
+    }
+    if collisions <= 1 {
+        base.clone()
+    } else {
+        let parent = parts[parts.len() - 2]
+        "${parent}/${base}"
+    }
+}
+
 pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs } {
-    let vh = viewport_height(s)
-    let layout_view = build_layout_view(s, s.layout.root, vh)
+    let layout_view = build_layout_view(s, s.layout.root)
 
     let active_pidx = s.layout.active_index()
     let active_bid = s.layout.panes[active_pidx].buffer_id
@@ -475,7 +692,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
     let active_buf = s.buffers[active_bidx]
     let active_pane = s.layout.panes[active_pidx]
     let primary = active_pane.selections.primary_sel()
-    let pos = active_buf.rope.byte_to_pos(primary.head) ?? typo.core.TextPos { line: 0, col: 0 }
+    let line_0 = active_buf.rope.byte_to_line(primary.head) ?? 0
+    let disp_col = active_buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
 
     let tabs: Vec<typo.proto.BufferTab> = []
     if has_tab_bar(s) {
@@ -483,7 +701,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
             if b.name != "*messages*" || b.id == active_bid {
                 tabs.push(typo.proto.BufferTab {
                     id: b.id
-                    name: b.name.clone()
+                    name: short_tab_label(b.name, s.buffers)
                     dirty: b.is_dirty()
                     active: b.id == active_bid
                 })
@@ -508,8 +726,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
 
     let picker_overlay: Option<typo.proto.PickerOverlay> = match s.picker {
         .Some(p) => {
-            let max_rows = if s.rows > 10 { (s.rows - 8).to_u64() } else { 6 }
-            .Some(build_picker_overlay(p, s.buffers, max_rows))
+            let vis = picker_visible_rows(s.rows)
+            .Some(build_picker_overlay(p, s.buffers, vis, s.config.tab_width))
         }
         .None => .None
     }
@@ -528,6 +746,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
+    let mode_label = if active_buf.read_only { "read-only" } else { "fundamental" }
+
     typo.proto.ViewFrame {
         rev: s.rev
         cols: s.cols
@@ -538,8 +758,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         status: typo.proto.StatusModel {
             buffer_name: active_buf.name.clone()
             dirty: active_buf.is_dirty()
-            mode_name: "fundamental"
-            cursor: typo.core.TextPos { line: pos.line + 1, col: pos.col + 1 }
+            mode_name: mode_label
+            cursor: typo.core.TextPos { line: line_0 + 1, col: disp_col + 1 }
             selection_count: active_pane.selections.len()
             message: s.message.clone()
         }
@@ -587,7 +807,7 @@ priv fn open_command_palette(mut s: Session) {
 priv fn open_buffer_picker(mut s: Session) {
     let cands: Vec<PickerCandidate> = []
     for b in s.buffers {
-        let dirty_badge = if b.is_dirty() { "[modified]" } else { "" }
+        let dirty_badge = if b.is_dirty() { "[modified]" } else if b.read_only { "[ro]" } else { "" }
         let lc = b.rope.line_count()
         cands.push(PickerCandidate {
             label: b.name.clone()
@@ -596,7 +816,7 @@ priv fn open_buffer_picker(mut s: Session) {
             search_text: b.name.clone()
             target_path: .None
             target_buffer: .Some(b.id)
-            target_line: 1
+            target_line: 0
             target_command: .None
             kill_index: .None
             preview_text: .None
@@ -618,15 +838,20 @@ priv fn open_buffer_picker(mut s: Session) {
 priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { std.sys.Fs } {
     let files = walk_workspace_files(s.workspace_root)
     let cands: Vec<PickerCandidate> = []
-    for path in files {
+    for rel in files {
+        let target = if s.workspace_root == "." || s.workspace_root.is_empty() {
+            rel.clone()
+        } else {
+            std.path.join(s.workspace_root, rel)
+        }
         cands.push(PickerCandidate {
-            label: path.clone()
+            label: rel.clone()
             detail: ""
             badge: ""
-            search_text: path.clone()
-            target_path: .Some(path.clone())
+            search_text: rel.clone()
+            target_path: .Some(move target)
             target_buffer: .None
-            target_line: 1
+            target_line: 0
             target_command: .None
             kill_index: .None
             preview_text: .None
@@ -756,10 +981,9 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             return
         }
         if cand.target_buffer is .Some(bid) {
-            let pidx = s.layout.active_index()
-            s.layout.panes[pidx].buffer_id = bid
+            switch_active_pane_to_buffer(mut s, bid)
             if cand.target_line > 0 {
-                jump_active_pane_to_line(mut s, cand.target_line)
+                let _ = jump_active_pane_to_line(mut s, cand.target_line)
             } else {
                 ensure_cursor_visible(mut s)
             }
@@ -770,10 +994,13 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
                 s.open_file(path)?
                 true
             } catch {
-                std.sys.IoError { .. } | std.Malformed { .. } => false
+                std.sys.IoError { .. } | std.Malformed { .. } => {
+                    log_message(mut s, "Could not open ${path}")
+                    false
+                }
             }
             if opened && cand.target_line > 0 {
-                jump_active_pane_to_line(mut s, cand.target_line)
+                let _ = jump_active_pane_to_line(mut s, cand.target_line)
             }
             return
         }
@@ -790,19 +1017,21 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn trim_last_char(s: str) -> str {
+priv fn trim_last_grapheme(s: str) -> str {
     let n = s.len()
     if n == 0 {
         return ""
     }
-    let prev = n - 1
-    while prev > 0 && !s.is_char_boundary(prev) {
-        prev = prev - 1
-    }
+    let prev = std.text.prev_grapheme(s, n)
     let v: view str = s[0..prev]
     let buf = std.bytes.Bytes.with_capacity(prev)
     buf.push_str(v)
     std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn first_line_only(text: str) -> str {
+    let lines = text.lines()
+    if lines.is_empty() { "" } else { lines[0].clone() }
 }
 
 priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
@@ -815,20 +1044,21 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
         confirm_picker(mut s)
         return
     }
+    let vis = picker_visible_rows(s.rows)
     if std.mem.take(mut s.picker) is .Some(p) {
         if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
-            p.move_selection(1)
+            p.move_selection(1, vis)
         } else if key == typo.core.KeyEvent.ctrl(112) || key == typo.core.KeyEvent.plain(.Up) {
-            p.move_selection(-1)
+            p.move_selection(-1, vis)
         } else if key == typo.core.KeyEvent.ctrl(118) || key == typo.core.KeyEvent.plain(.PageDown) {
-            p.move_selection(8)
+            p.move_selection(vis.to_i64(), vis)
         } else if key == typo.core.KeyEvent.meta(118) || key == typo.core.KeyEvent.plain(.PageUp) {
-            p.move_selection(-8)
+            p.move_selection(-vis.to_i64(), vis)
         } else if key == typo.core.KeyEvent.ctrl(117) {
             p.query = ""
             if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
         } else if key == typo.core.KeyEvent.plain(.Backspace) {
-            p.query = trim_last_char(p.query)
+            p.query = trim_last_grapheme(p.query)
             if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
         } else if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
             if key.code is typo.core.KeyCode.Char(c) {
@@ -840,7 +1070,7 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
     }
 }
 
-// --- Prompt handler (M-g g goto line, M-s m select regex matches) ---
+// --- Prompt handler (M-g g goto line, M-s m select regex matches, SaveAs) ---
 
 priv fn apply_select_regex(mut s: Session, pattern: str) {
     if pattern.is_empty() {
@@ -862,25 +1092,40 @@ priv fn apply_select_regex(mut s: Session, pattern: str) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     let cur_sels = s.layout.panes[pidx].selections.clone_sels()
+    let has_active = cur_sels.has_active_region()
     let spawned: Vec<typo.core.Selection> = []
 
-    for sel in cur_sels.items {
-        let lo = if sel.active && sel.start() < sel.end() { sel.start() } else { 0 }
-        let hi = if sel.active && sel.start() < sel.end() { sel.end() } else { s.buffers[bidx].rope.byte_len() }
-        let slice_text = s.buffers[bidx].rope.slice(lo, hi) ?? ""
-        let hits = regex.find_all(m, slice_text)
+    if !has_active {
+        let full = s.buffers[bidx].rope.to_str()
+        let hits = regex.find_all(m, full)
         let i: u64 = 0
         while i < hits.len() {
             let sp = hits[i]
             if sp.lo < sp.hi {
-                spawned.push(typo.core.Selection {
-                    anchor: lo + sp.lo
-                    head: lo + sp.hi
-                    active: true
-                    sticky_col: 0
-                })
+                spawned.push(typo.core.Selection { anchor: sp.lo, head: sp.hi, active: true, sticky_col: 0 })
             }
             i = i + 1
+        }
+    } else {
+        for sel in cur_sels.items {
+            if sel.active && sel.start() < sel.end() {
+                let lo = sel.start()
+                let slice_text = s.buffers[bidx].rope.slice(lo, sel.end()) ?? ""
+                let hits = regex.find_all(m, slice_text)
+                let i: u64 = 0
+                while i < hits.len() {
+                    let sp = hits[i]
+                    if sp.lo < sp.hi {
+                        spawned.push(typo.core.Selection {
+                            anchor: lo + sp.lo
+                            head: lo + sp.hi
+                            active: true
+                            sticky_col: 0
+                        })
+                    }
+                    i = i + 1
+                }
+            }
         }
     }
 
@@ -894,7 +1139,7 @@ priv fn apply_select_regex(mut s: Session, pattern: str) {
     }
 }
 
-priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) {
+priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         s.prompt = .None
         s.message = "Quit"
@@ -910,8 +1155,8 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) {
                         std.Malformed { .. } | std.Overflow { .. } => .None
                     }
                     if parsed is .Some(line_no) {
-                        jump_active_pane_to_line(mut s, line_no)
-                        s.message = "Line ${line_no}"
+                        let actual = jump_active_pane_to_line(mut s, line_no)
+                        s.message = "Line ${actual}"
                     } else {
                         s.message = "Invalid line number: ${pr.input}"
                     }
@@ -919,13 +1164,27 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) {
                 PromptKind.SelectRegex => {
                     apply_select_regex(mut s, pr.input)
                 }
+                PromptKind.SaveAs => {
+                    let raw_target = pr.input.trim()
+                    if raw_target.is_empty() {
+                        s.message = "Save cancelled"
+                    } else {
+                        let norm = normalize_file_path(raw_target)
+                        let bidx = s.active_buffer_index()
+                        s.buffers[bidx].name = norm.clone()
+                        s.buffers[bidx].path = .Some(move norm)
+                        let _ = s.save_buffer_at(bidx)
+                    }
+                }
             }
         }
         return
     }
     if std.mem.take(mut s.prompt) is .Some(pr) {
-        if key == typo.core.KeyEvent.plain(.Backspace) {
-            pr.input = trim_last_char(pr.input)
+        if key == typo.core.KeyEvent.ctrl(117) {
+            pr.input = ""
+        } else if key == typo.core.KeyEvent.plain(.Backspace) {
+            pr.input = trim_last_grapheme(pr.input)
         } else if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
             if key.code is typo.core.KeyCode.Char(c) {
                 std.text.push_scalar(mut pr.input, c)
@@ -947,12 +1206,16 @@ priv fn update_search_match(mut s: Session, advance: bool) {
     if st.query.is_empty() {
         st.active_match = .None
         s.layout.panes[pidx].selections = st.origin_sels.clone_sels()
+        s.layout.panes[pidx].scroll_line = st.origin_scroll
+        s.message = ""
         s.search = .Some(move st)
+        ensure_cursor_visible(mut s)
         return
     }
+    s.last_search_query = st.query.clone()
     let anchor = if advance {
         match st.active_match {
-            .Some((ms, _)) => if st.forward { ms + 1 } else { ms }
+            .Some((ms, _)) => if st.forward { s.buffers[bidx].rope.next_char_boundary(ms) } else { ms }
             .None => s.layout.panes[pidx].selections.primary_sel().head
         }
     } else {
@@ -974,12 +1237,13 @@ priv fn update_search_match(mut s: Session, advance: bool) {
     s.search = .Some(move st)
 }
 
-priv fn handle_search_key(mut s: Session, key: typo.core.KeyEvent) {
+priv fn handle_search_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     let pidx = s.layout.active_index()
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         if std.mem.take(mut s.search) is .Some(st) {
             s.layout.panes[pidx].selections = move st.origin_sels
             s.layout.panes[pidx].scroll_line = st.origin_scroll
+            ensure_cursor_visible(mut s)
         }
         s.message = "Quit"
         return
@@ -992,22 +1256,32 @@ priv fn handle_search_key(mut s: Session, key: typo.core.KeyEvent) {
     if key == typo.core.KeyEvent.ctrl(115) {
         if std.mem.take(mut s.search) is .Some(st) {
             st.forward = true
+            let recalled = false
+            if st.query.is_empty() && !s.last_search_query.is_empty() {
+                st.query = s.last_search_query.clone()
+                recalled = true
+            }
             s.search = .Some(move st)
-            update_search_match(mut s, true)
+            update_search_match(mut s, !recalled)
         }
         return
     }
     if key == typo.core.KeyEvent.ctrl(114) {
         if std.mem.take(mut s.search) is .Some(st) {
             st.forward = false
+            let recalled = false
+            if st.query.is_empty() && !s.last_search_query.is_empty() {
+                st.query = s.last_search_query.clone()
+                recalled = true
+            }
             s.search = .Some(move st)
-            update_search_match(mut s, true)
+            update_search_match(mut s, !recalled)
         }
         return
     }
     if key == typo.core.KeyEvent.plain(.Backspace) {
         if std.mem.take(mut s.search) is .Some(st) {
-            st.query = trim_last_char(st.query)
+            st.query = trim_last_grapheme(st.query)
             s.search = .Some(move st)
             update_search_match(mut s, false)
         }
@@ -1023,7 +1297,10 @@ priv fn handle_search_key(mut s: Session, key: typo.core.KeyEvent) {
             return
         }
     }
+    // Commit search and dispatch the non-search key instead of swallowing it!
     s.search = .None
+    s.message = ""
+    handle_key(mut s, key)
 }
 
 // --- Command dispatch ---
@@ -1040,7 +1317,14 @@ priv fn kill_current_buffer(mut s: Session) {
         log_message(mut s, "Cannot kill *messages*")
         return
     }
+    if s.buffers[bidx].is_dirty() && !s.confirm_kill_pending {
+        s.confirm_kill_pending = true
+        s.message = "Buffer ${doomed_name} has unsaved changes — press C-x k again to force kill"
+        return
+    }
+    s.confirm_kill_pending = false
     let _ = s.buffers.remove(bidx) ?? typo.core.Buffer.new_scratch(doomed_id)
+    let _ = s.saved_views.remove(doomed_id.raw)
     let fallback_id = s.buffers[0].id
     let i: u64 = 0
     while i < s.layout.panes.len() {
@@ -1048,13 +1332,21 @@ priv fn kill_current_buffer(mut s: Session) {
             s.layout.panes[i].buffer_id = fallback_id
             s.layout.panes[i].selections = typo.core.Selections.single(0)
             s.layout.panes[i].scroll_line = 0
+            s.layout.panes[i].scroll_col = 0
         }
         i = i + 1
     }
+    sync_pane_dimensions(mut s)
     log_message(mut s, "Killed buffer ${doomed_name}")
 }
 
 priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
+    if name != "editor.exit" {
+        s.confirm_exit_pending = false
+    }
+    if name != "buffer.kill" {
+        s.confirm_kill_pending = false
+    }
     let is_kill_cmd = name == "edit.kill-line"
         || name == "edit.kill-region"
         || name == "edit.kill-word-forward"
@@ -1109,14 +1401,20 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     // Window / pane splits
     if name == "window.split-horizontal" {
         let _ = s.layout.split_active(.Horizontal)
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
         s.message = "Split horizontal (${s.layout.pane_count()} panes)"
         return
     } else if name == "window.split-vertical" {
         let _ = s.layout.split_active(.Vertical)
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
         s.message = "Split vertical (${s.layout.pane_count()} panes)"
         return
     } else if name == "window.close" {
         if s.layout.close_active() {
+            sync_pane_dimensions(mut s)
+            ensure_cursor_visible(mut s)
             s.message = "Closed pane (${s.layout.pane_count()} remaining)"
         } else {
             s.message = "Cannot close the only pane"
@@ -1124,6 +1422,8 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "window.only" {
         s.layout.only_active()
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
         s.message = "Kept only active pane"
         return
     } else if name == "window.other" {
@@ -1133,6 +1433,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     }
 
     // Motion & multi-cursor
+    let tw = s.config.tab_width
     if name == "cursor.char-forward" {
         s.layout.panes[pidx].selections = typo.core.move_char_forward(sels, s.buffers[bidx].rope)
         s.message = ""
@@ -1140,10 +1441,10 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.layout.panes[pidx].selections = typo.core.move_char_backward(sels, s.buffers[bidx].rope)
         s.message = ""
     } else if name == "cursor.line-down" {
-        s.layout.panes[pidx].selections = typo.core.move_line_delta(sels, s.buffers[bidx].rope, 1)
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, 1, tw)
         s.message = ""
     } else if name == "cursor.line-up" {
-        s.layout.panes[pidx].selections = typo.core.move_line_delta(sels, s.buffers[bidx].rope, -1)
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -1, tw)
         s.message = ""
     } else if name == "cursor.line-start" {
         s.layout.panes[pidx].selections = typo.core.move_line_start(sels, s.buffers[bidx].rope)
@@ -1158,12 +1459,12 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.layout.panes[pidx].selections = typo.core.move_word_backward(sels, s.buffers[bidx].rope)
         s.message = ""
     } else if name == "cursor.page-down" {
-        let step = viewport_height(s).to_i64()
-        s.layout.panes[pidx].selections = typo.core.move_line_delta(sels, s.buffers[bidx].rope, step)
+        let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, step, tw)
         s.message = ""
     } else if name == "cursor.page-up" {
-        let step = viewport_height(s).to_i64()
-        s.layout.panes[pidx].selections = typo.core.move_line_delta(sels, s.buffers[bidx].rope, -step)
+        let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -step, tw)
         s.message = ""
     } else if name == "cursor.buffer-start" {
         s.layout.panes[pidx].selections = typo.core.move_buffer_start(sels)
@@ -1200,30 +1501,30 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "edit.kill-line" {
         let pair = s.buffers[bidx].kill_line(sels) ?? (sels, [])
         s.layout.panes[pidx].selections = move pair.0
-        s.kill_ring.push(move pair.1, true)
+        s.kill_ring.push_mode(move pair.1, .Append)
         mutated_buffer = true
         s.message = ""
     } else if name == "edit.kill-region" {
         let pair = s.buffers[bidx].kill_region(sels) ?? (sels, [])
         s.layout.panes[pidx].selections = move pair.0
-        s.kill_ring.push(move pair.1, true)
+        s.kill_ring.push_mode(move pair.1, .Append)
         mutated_buffer = true
         s.message = ""
     } else if name == "edit.copy-region" {
         let copied = s.buffers[bidx].copy_region(sels) ?? []
-        s.kill_ring.push(move copied, false)
+        s.kill_ring.push_mode(move copied, .Fresh)
         s.layout.panes[pidx].selections.collapse_to_primary()
         s.message = "Copied to kill ring"
     } else if name == "edit.kill-word-forward" {
         let pair = s.buffers[bidx].kill_word_forward(sels) ?? (sels, [])
         s.layout.panes[pidx].selections = move pair.0
-        s.kill_ring.push(move pair.1, true)
+        s.kill_ring.push_mode(move pair.1, .Append)
         mutated_buffer = true
         s.message = ""
     } else if name == "edit.kill-word-backward" {
         let pair = s.buffers[bidx].kill_word_backward(sels) ?? (sels, [])
         s.layout.panes[pidx].selections = move pair.0
-        s.kill_ring.push(move pair.1, true)
+        s.kill_ring.push_mode(move pair.1, .Prepend)
         mutated_buffer = true
         s.message = ""
     } else if name == "edit.yank" {
@@ -1292,10 +1593,19 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.search = .None
         s.picker = .None
         s.prompt = .None
+        s.confirm_exit_pending = false
+        s.confirm_kill_pending = false
         s.layout.panes[pidx].selections.collapse_to_primary()
         s.message = "Quit"
     } else if name == "editor.exit" {
+        let dirty_count = count_dirty_buffers(s)
+        if dirty_count > 0 && !s.confirm_exit_pending {
+            s.confirm_exit_pending = true
+            s.message = "Unsaved changes in ${dirty_count} buffer(s) — press C-x C-c again to quit, or C-x s to save all"
+            return
+        }
         s.closed = true
+        return
     } else {
         s.message = "Unknown command: ${name}"
     }
@@ -1320,8 +1630,10 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
         return
     }
 
-    if !s.pending_keys.is_empty() && key == typo.core.KeyEvent.ctrl(103) {
+    if !s.pending_keys.is_empty() && (key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape)) {
         s.pending_keys.clear()
+        s.confirm_exit_pending = false
+        s.confirm_kill_pending = false
         s.message = "Quit"
         return
     }
@@ -1340,6 +1652,8 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
             let was_single = s.pending_keys.len() == 1
             let trail_str = format_trail(s.pending_keys)
             s.pending_keys.clear()
+            s.confirm_exit_pending = false
+            s.confirm_kill_pending = false
             if was_single && !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
                 if key.code is typo.core.KeyCode.Char(c) {
                     let ch = std.text.from_scalar(c)
@@ -1366,12 +1680,15 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.Hello { kind: _, cols, rows } => {
             s.cols = cols
             s.rows = rows
+            sync_pane_dimensions(mut s)
+            ensure_cursor_visible(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
         typo.proto.ClientEvent.Resize { cols, rows } => {
             s.cols = cols
             s.rows = rows
+            sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
@@ -1387,29 +1704,46 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         }
         typo.proto.ClientEvent.Paste(text) => {
             s.pending_keys.clear()
-            s.kill_ring.break_chain()
-            let pidx = s.layout.active_index()
-            let bidx = s.active_buffer_index()
-            let bid = s.buffers[bidx].id
-            let active_pid = s.layout.active
-            let sels = s.layout.panes[pidx].selections.clone_sels()
-            s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
-            clamp_sibling_panes(mut s, bid, active_pid)
-            ensure_cursor_visible(mut s)
+            s.confirm_exit_pending = false
+            s.confirm_kill_pending = false
+            // Route paste into active picker / prompt / search instead of corrupting background buffer!
+            if std.mem.take(mut s.picker) is .Some(p) {
+                p.query.push(first_line_only(text))
+                if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
+                s.picker = .Some(move p)
+            } else if std.mem.take(mut s.prompt) is .Some(pr) {
+                pr.input.push(first_line_only(text))
+                s.prompt = .Some(move pr)
+            } else if std.mem.take(mut s.search) is .Some(st) {
+                st.query.push(first_line_only(text))
+                s.search = .Some(move st)
+                update_search_match(mut s, false)
+            } else {
+                s.kill_ring.break_chain()
+                let pidx = s.layout.active_index()
+                let bidx = s.active_buffer_index()
+                let bid = s.buffers[bidx].id
+                let active_pid = s.layout.active
+                let sels = s.layout.panes[pidx].selections.clone_sels()
+                s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
+                clamp_sibling_panes(mut s, bid, active_pid)
+                ensure_cursor_visible(mut s)
+            }
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
         typo.proto.ClientEvent.SelectTab(buffer_id) => {
             if s.find_buffer_index(buffer_id).is_some() {
-                let pidx = s.layout.active_index()
-                s.layout.panes[pidx].buffer_id = buffer_id
-                s.layout.panes[pidx].selections = typo.core.Selections.single(0)
-                s.layout.panes[pidx].scroll_line = 0
+                switch_active_pane_to_buffer(mut s, buffer_id)
                 s.pending_keys.clear()
                 s.picker = .None
                 s.prompt = .None
                 s.search = .None
+                s.confirm_exit_pending = false
+                s.confirm_kill_pending = false
                 s.message = ""
+                sync_pane_dimensions(mut s)
+                ensure_cursor_visible(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
@@ -1418,6 +1752,9 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             if s.layout.find_pane_index(pane_id).is_some() {
                 s.layout.active = pane_id
                 s.pending_keys.clear()
+                s.search = .None
+                s.confirm_exit_pending = false
+                s.confirm_kill_pending = false
                 s.message = ""
             }
             s.rev = typo.core.Revision.next(s.rev)
@@ -1425,14 +1762,16 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         }
         typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text, mods, clicks, auto_scroll } => {
             if s.picker.is_none() && s.prompt.is_none() {
+                s.search = .None
+                s.confirm_exit_pending = false
+                s.confirm_kill_pending = false
                 if s.layout.find_pane_index(pane) is .Some(pidx) {
                     s.layout.active = pane
                     s.pending_keys.clear()
                     let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
                     let lc = s.buffers[bidx].rope.line_count()
-                    let vh = viewport_height(s)
+                    let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
 
-                    // Apply edge auto-scroll when dragging above or below pane viewport
                     if action == .Drag && auto_scroll != 0 {
                         let max_scroll = if lc > vh { lc - vh } else { 0 }
                         let raw = s.layout.panes[pidx].scroll_line.to_i64() + auto_scroll.to_i64()
@@ -1447,23 +1786,23 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
 
                     let raw_line = s.layout.panes[pidx].scroll_line + line_in_view
                     let target_line = if raw_line >= lc { lc - 1 } else { raw_line }
-                    let clicked_off = s.buffers[bidx].rope.pos_to_byte(typo.core.TextPos {
-                        line: target_line
-                        col: col_in_text
-                    }) ?? 0
+                    let target_disp_col = s.layout.panes[pidx].scroll_col + col_in_text
+                    let clicked_off = s.buffers[bidx].rope.display_col_to_byte(
+                        target_line,
+                        target_disp_col,
+                        s.config.tab_width,
+                    ) ?? 0
 
                     match action {
                         typo.proto.MouseAction.Press => {
                             s.kill_ring.break_chain()
                             if clicks >= 3u8 {
-                                // Triple-click selects the entire line
                                 let ls = s.buffers[bidx].rope.line_to_byte(target_line) ?? 0
                                 let le = s.buffers[bidx].rope.line_end_byte(target_line) ?? ls
                                 let items: Vec<typo.core.Selection> = []
                                 items.push(typo.core.Selection { anchor: ls, head: le, active: le > ls, sticky_col: 0 })
                                 s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
                             } else if clicks == 2u8 {
-                                // Double-click selects word under cursor
                                 if s.buffers[bidx].word_at(clicked_off) is .Some((ws, we)) {
                                     let items: Vec<typo.core.Selection> = []
                                     items.push(typo.core.Selection { anchor: ws, head: we, active: true, sticky_col: 0 })
@@ -1472,12 +1811,10 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                                     s.layout.panes[pidx].selections = typo.core.Selections.single(clicked_off)
                                 }
                             } else if mods.meta || mods.ctrl {
-                                // Alt/Ctrl + click spawns an extra multi-cursor
                                 let cur = s.layout.panes[pidx].selections.clone_sels()
                                 s.layout.panes[pidx].selections = cur.add_selection(typo.core.Selection.caret(clicked_off))
                                 s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
                             } else if mods.shift {
-                                // Shift + click extends primary selection
                                 let primary = s.layout.panes[pidx].selections.primary_sel()
                                 let items: Vec<typo.core.Selection> = []
                                 items.push(typo.core.Selection {
@@ -1512,8 +1849,9 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         }
         typo.proto.ClientEvent.PaneScroll { pane, delta_lines } => {
             if std.mem.take(mut s.picker) is .Some(p) {
+                let vis = picker_visible_rows(s.rows)
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
-                p.move_selection(step)
+                p.move_selection(step, vis)
                 s.picker = .Some(move p)
             } else {
                 let pidx = match pane {
@@ -1522,29 +1860,16 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 }
                 let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
                 let lc = s.buffers[bidx].rope.line_count()
-                let vh = viewport_height(s)
+                let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
                 let max_scroll = if lc > vh { lc - vh } else { 0 }
                 let cur_scroll = s.layout.panes[pidx].scroll_line.to_i64()
                 let next_raw = cur_scroll + delta_lines.to_i64()
-                let next_scroll = if next_raw < 0 {
+                s.layout.panes[pidx].scroll_line = if next_raw < 0 {
                     0u64
                 } else if next_raw.to_u64() > max_scroll {
                     max_scroll
                 } else {
                     next_raw.to_u64()
-                }
-                s.layout.panes[pidx].scroll_line = next_scroll
-
-                let primary = s.layout.panes[pidx].selections.primary_sel()
-                let pos = s.buffers[bidx].rope.byte_to_pos(primary.head) ?? typo.core.TextPos { line: 0, col: 0 }
-                let bottom_visible = if next_scroll + vh > 0 { next_scroll + vh - 1 } else { 0 }
-                let clamped_bottom = if bottom_visible >= lc { lc - 1 } else { bottom_visible }
-                if pos.line < next_scroll {
-                    let off = s.buffers[bidx].rope.pos_to_byte(typo.core.TextPos { line: next_scroll, col: pos.col }) ?? 0
-                    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
-                } else if pos.line > clamped_bottom {
-                    let off = s.buffers[bidx].rope.pos_to_byte(typo.core.TextPos { line: clamped_bottom, col: pos.col }) ?? 0
-                    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
                 }
             }
             s.rev = typo.core.Revision.next(s.rev)
@@ -1591,6 +1916,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.picker = .None
             s.prompt = .None
             s.pending_keys.clear()
+            s.confirm_exit_pending = false
+            s.confirm_kill_pending = false
             s.message = ""
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))

@@ -43,6 +43,7 @@ pub enum SpanKind {
     SearchMatch
     PrimaryCursor
     SecondaryCursor
+    InactiveCursor
 }
 
 pub struct StyledSpan {
@@ -69,6 +70,8 @@ pub struct PaneView {
     pub dirty: bool
     pub cursor: typo.core.TextPos
     pub selection_count: u64
+    pub gutter_width: u64
+    pub scroll_col: u64
     pub lines: Vec<VisibleLine>
 }
 
