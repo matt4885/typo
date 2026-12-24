@@ -73,11 +73,7 @@ pub fn sanitize_jump_alphabet(raw: str) -> Vec<u32> {
 }
 
 pub fn is_jump_word_byte(b: u8) -> bool {
-    (b >= 48u8 && b <= 57u8)
-        || (b >= 65u8 && b <= 90u8)
-        || (b >= 97u8 && b <= 122u8)
-        || b == 95u8
-        || b >= 128u8
+    is_word_byte(b)
 }
 
 priv fn abs_diff_u64(a: u64, b: u64) -> u64 {
@@ -178,22 +174,14 @@ priv fn jump_candidate_less(a: JumpCandidate, b: JumpCandidate) -> bool {
 }
 
 pub fn sort_jump_candidates(mut items: Vec<JumpCandidate>) {
-    let n = items.len()
-    let gap = n / 2
-    while gap > 0 {
-        let i = gap
-        while i < n {
-            let cur = items[i]
-            let j = i
-            while j >= gap && jump_candidate_less(cur, items[j - gap]) {
-                let prev = items[j - gap]
-                let _ = std.Vec.replace(mut items, j, prev) ?? prev
-                j = j - gap
-            }
-            let _ = std.Vec.replace(mut items, j, cur) ?? cur
-            i = i + 1
+    items.sort_by { a, b =>
+        if jump_candidate_less(a, b) {
+            Ordering.Less
+        } else if jump_candidate_less(b, a) {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
         }
-        gap = gap / 2
     }
 }
 

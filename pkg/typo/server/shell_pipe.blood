@@ -39,7 +39,7 @@ priv fn normalize_shell_newlines(raw: str) -> str {
 priv fn strip_single_trailing_newline(s: str) -> str {
     let n = s.len()
     if n > 0 && s.byte(n - 1) == 10u8 {
-        copy_str_range(s, 0, n - 1)
+        typo.core.slice_str(s, 0, n - 1)
     } else {
         s.clone()
     }
@@ -368,17 +368,8 @@ priv fn apply_shell_pipe_done(
     }
 
     let after_sels = typo.core.Selections { items: move new_items, primary: 0 }
-    let applied = try {
-        let cs = typo.core.ChangeSet { edits: move edits }
-        s.buffers[bidx].apply_edit(move cs, before_sels.clone_sels(), after_sels.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let applied = s.buffers[bidx].try_apply_edit(move cs, before_sels.clone_sels(), after_sels.clone_sels(), .Command)
     if !applied {
         log_message(mut s, "Failed to apply shell output to buffer")
         s.rev = typo.core.Revision.next(s.rev)

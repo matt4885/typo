@@ -85,6 +85,29 @@ pub fn Buffer.apply_edit(
     b.rev = Revision.next(b.rev)
 }
 
+/// Non-failing wrapper around `Buffer.apply_edit`, returning `true` when the edit succeeded.
+pub fn Buffer.try_apply_edit(
+    mut b: Buffer,
+    move cs: ChangeSet,
+    before_sels: Selections,
+    after_sels: Selections,
+    group: EditGroup,
+) -> bool {
+    if b.read_only || cs.is_empty() {
+        return false
+    }
+    try {
+        b.apply_edit(move cs, before_sels, after_sels, group)?
+        true
+    } catch {
+        Error.OutOfBounds { .. }
+        | Error.InvalidCharBoundary { .. }
+        | Error.InvalidRange { .. }
+        | Error.UnsortedEdits
+        | Error.OverlappingEdits => false
+    }
+}
+
 /// Merge sorted/unsorted deletion ranges `(start, end)` into non-overlapping `Edit`s so
 /// multi-cursor kills on the same line or same word never fail with `Error.OverlappingEdits`.
 priv fn coalesce_delete_edits(move raw: Vec<(u64, u64)>) -> Vec<Edit> {
@@ -581,14 +604,6 @@ pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u6
     .None
 }
 
-priv fn is_ident_byte(b: u8) -> bool {
-    (b >= 48u8 && b <= 57u8)
-        || (b >= 65u8 && b <= 90u8)
-        || (b >= 97u8 && b <= 122u8)
-        || b == 95u8
-        || b >= 128u8
-}
-
 /// Return byte range `(start, end)` of the word surrounding `offset`, if any.
 pub fn Buffer.word_at(b: Buffer, offset: u64) -> Option<(u64, u64)> {
     let len = b.rope.byte_len()
@@ -597,11 +612,11 @@ pub fn Buffer.word_at(b: Buffer, offset: u64) -> Option<(u64, u64)> {
     }
     let probe = if offset < len { offset } else { b.rope.prev_char_boundary(len) }
     let b0 = b.rope.byte_at(probe) ?? 0u8
-    if !is_ident_byte(b0) {
+    if !is_word_byte(b0) {
         if probe > 0 {
             let prev = b.rope.prev_char_boundary(probe)
             let bp = b.rope.byte_at(prev) ?? 0u8
-            if is_ident_byte(bp) {
+            if is_word_byte(bp) {
                 probe = prev
             } else {
                 return .None
@@ -614,7 +629,7 @@ pub fn Buffer.word_at(b: Buffer, offset: u64) -> Option<(u64, u64)> {
     while start > 0 {
         let prev = b.rope.prev_char_boundary(start)
         let bp = b.rope.byte_at(prev) ?? 0u8
-        if !is_ident_byte(bp) {
+        if !is_word_byte(bp) {
             break
         }
         start = prev
@@ -622,7 +637,7 @@ pub fn Buffer.word_at(b: Buffer, offset: u64) -> Option<(u64, u64)> {
     let end = b.rope.next_char_boundary(probe)
     while end < len {
         let bn = b.rope.byte_at(end) ?? 0u8
-        if !is_ident_byte(bn) {
+        if !is_word_byte(bn) {
             break
         }
         end = b.rope.next_char_boundary(end)

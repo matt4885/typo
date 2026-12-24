@@ -1,0 +1,34 @@
+namespace typo.core
+
+/// Return an owned UTF-8 substring of `s` over `[lo, hi)`, clamping out-of-bounds indices safely.
+pub fn slice_str(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = if lo > n { n } else { lo }
+    let b = if hi > n { n } else if hi < a { a } else { hi }
+    if a >= b {
+        return ""
+    }
+    let v: view str = s[a..b]
+    let buf = std.bytes.Bytes.with_capacity(b - a)
+    buf.push_str(v)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Returns `true` for ASCII identifier/word bytes (`[0-9A-Za-z_]`) and non-ASCII UTF-8 bytes.
+pub fn is_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+/// Returns `true` for horizontal ASCII whitespace (`' '` or `'\t'`).
+pub fn is_ascii_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+/// Returns `true` for ASCII decimal digits (`'0'..'9'`).
+pub fn is_ascii_digit_byte(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}

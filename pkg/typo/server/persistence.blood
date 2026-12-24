@@ -456,16 +456,7 @@ priv fn recover_active_buffer_from_snapshot(mut s: Session) needs { std.sys.Fs }
     let target_cursor = if rec.cursor_offset <= new_len { rec.cursor_offset } else { new_len }
     let after_sels = typo.core.Selections.single(target_cursor)
     let cs = typo.core.ChangeSet.single(0, cur_len, move rec.content)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command)
     if ok {
         s.layout.panes[pidx].selections = move after_sels
         clamp_sibling_panes(mut s, bid, active_pid)

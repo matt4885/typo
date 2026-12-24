@@ -1,0 +1,233 @@
+namespace typo.server
+
+priv fn clamp_char_boundary_str(s: str, off: u64) -> u64 {
+    if off >= s.len() {
+        return s.len()
+    }
+    let cur = off
+    while cur > 0 && (s.byte(cur) & 0xC0u8) == 0x80u8 {
+        cur = cur - 1
+    }
+    cur
+}
+
+priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file on disk to revert"
+            return
+        }
+    }
+    let disk_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
+    }
+    match move disk_opt {
+        .None => log_message(mut s, "Failed to reload ${path}")
+        .Some(content) => {
+            let prev_lang: Option<str> = match s.buffers[bidx].language_override {
+                .Some(ov) => .Some(ov.clone())
+                .None => .None
+            }
+            let prev_rev = s.buffers[bidx].rev
+            s.buffers[bidx] = typo.core.Buffer.from_file(bid, path, content)
+            s.buffers[bidx].language_override = move prev_lang
+            s.buffers[bidx].rev = typo.core.Revision.next(prev_rev)
+            record_disk_meta(mut s, bid, path)
+            record_disk_base(mut s, bid, content)
+            let _ = s.external_warned_meta.remove(bid.raw)
+            remove_recovery_snapshot_for_path(mut s, bid, path)
+            s.confirm_overwrite_pending = false
+            let pidx = s.layout.active_index()
+            clamp_pane_selections(mut s, pidx)
+            clamp_sibling_panes(mut s, bid, s.layout.active)
+            refresh_visible_git_diffs(mut s)
+            queue_lsp_sync_for_buffer(mut s, bidx, false)
+            log_message(mut s, "Reverted ${path} from disk")
+        }
+    }
+}
+
+priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    if s.buffers[bidx].read_only {
+        s.message = "Active buffer is read-only"
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file on disk to merge"
+            return
+        }
+    }
+    if s.buffers[bidx].rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        s.message = "Buffer too large for 3-way merge (> 4 MB)"
+        return
+    }
+    let disk_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
+    }
+    let disk_text = match move disk_opt {
+        .Some(c) => c
+        .None => {
+            log_message(mut s, "Failed to read ${path} from disk for merge")
+            return
+        }
+    }
+    if disk_text.len() > MAX_GIT_DIFF_BYTES {
+        s.message = "File on disk too large for 3-way merge (> 4 MB)"
+        return
+    }
+    let base_bytes = match s.disk_base.get_cloned(bid.raw) {
+        .Some(b) => b
+        .None => {
+            s.message = "No synced base snapshot available for ${path}"
+            return
+        }
+    }
+    let disk_bytes = std.bytes.of_str(disk_text)
+    if std.bytes.eq(base_bytes.view_of(), disk_bytes.view_of()) {
+        record_disk_meta(mut s, bid, path)
+        s.confirm_overwrite_pending = false
+        log_message(mut s, "No external changes on disk for ${path}")
+        return
+    }
+
+    let cur_text = s.buffers[bidx].rope.to_str()
+    let cur_bytes = std.bytes.of_str(cur_text)
+    let merged = merge_external_change_3way(
+        base_bytes.view_of(),
+        cur_bytes.view_of(),
+        disk_bytes.view_of(),
+        "buffer (unsaved)",
+        "disk (external)",
+    )
+
+    if merged.merged_text != cur_text {
+        let pidx = s.layout.active_index()
+        let active_pid = s.layout.active
+        let before_sels = s.layout.panes[pidx].selections.clone_sels()
+        let target_off = if merged.conflicts > 0 {
+            std.text.find(merged.merged_text, "<<<<<<<") ?? 0u64
+        } else {
+            clamp_char_boundary_str(merged.merged_text, before_sels.primary_sel().head)
+        }
+        let after_sels = typo.core.Selections.single(target_off)
+        let cur_len = s.buffers[bidx].rope.byte_len()
+        let cs = typo.core.ChangeSet.single(0, cur_len, move merged.merged_text)
+        let applied = s.buffers[bidx].try_apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command)
+        if !applied {
+            log_message(mut s, "Failed to apply 3-way merge to ${path}")
+            return
+        }
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, bid, active_pid)
+        ensure_cursor_visible(mut s)
+    }
+
+    record_disk_meta(mut s, bid, path)
+    s.disk_base.insert(bid.raw, move disk_bytes)
+    let _ = s.external_warned_meta.remove(bid.raw)
+    s.confirm_overwrite_pending = false
+    refresh_visible_git_diffs(mut s)
+    queue_lsp_sync_for_buffer(mut s, bidx, false)
+
+    if merged.conflicts == 0 {
+        log_message(mut s, "Merged external changes cleanly (0 conflicts)")
+    } else {
+        log_message(mut s, "Merged external changes with ${merged.conflicts} conflict(s) — review markers before saving")
+    }
+}
+
+priv fn open_git_buffer_diff(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file path to diff"
+            return
+        }
+    }
+    let base = match s.git_ctx.head_blob_for(s.workspace_root, path) {
+        .Some(b) => b
+        .None => {
+            s.message = "Not inside a Git repository"
+            return
+        }
+    }
+    let cur_bytes = std.bytes.of_str(s.buffers[bidx].rope.to_str())
+    let diff_text = format_buffer_unified_diff(path, base.view_of(), cur_bytes.view_of())
+    let diff_name = "*diff: ${path}*"
+
+    let existing_idx: Option<u64> = for i: u64 in 0..s.buffers.len() {
+        if s.buffers[i].name == diff_name {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let target_id = match existing_idx {
+        .Some(idx) => {
+            let bid = s.buffers[idx].id
+            s.buffers[idx] = typo.core.Buffer.new_readonly(bid, diff_name, diff_text)
+            bid
+        }
+        .None => {
+            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            s.buffers.push(typo.core.Buffer.new_readonly(new_id, diff_name, diff_text))
+            new_id
+        }
+    }
+    switch_active_pane_to_buffer(mut s, target_id)
+    let pidx = s.layout.active_index()
+    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+    s.layout.panes[pidx].scroll_line = 0
+    sync_pane_dimensions(mut s)
+    s.message = "Diff vs HEAD: ${path}"
+}
+
+priv fn jump_git_hunk(mut s: Session, forward: bool) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let diff_opt = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+    let hunks = match move diff_opt {
+        .Some(d) => d.hunks
+        .None => {
+            s.message = "No Git diff for current buffer"
+            return
+        }
+    }
+    if hunks.is_empty() {
+        s.message = "No changes vs HEAD in this buffer"
+        return
+    }
+    let cur_line = s.buffers[bidx].rope.byte_to_line(s.layout.panes[pidx].selections.primary_sel().head) ?? 0
+    let target_line: u64 = if forward {
+        for h in hunks {
+            if h > cur_line {
+                break h
+            }
+        } else {
+            hunks[0]
+        }
+    } else {
+        let best: Option<u64> = .None
+        for h in hunks {
+            if h < cur_line {
+                best = .Some(h)
+            }
+        }
+        best ?? hunks[hunks.len() - 1]
+    }
+    let _ = jump_active_pane_to_line(mut s, target_line + 1)
+    s.message = "Git hunk (line ${target_line + 1})"
+}

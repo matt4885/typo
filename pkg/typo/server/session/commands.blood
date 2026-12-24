@@ -860,7 +860,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
             && s.query_replace.is_none()
             && s.jump.is_none()
             && s.pending_keys.is_empty()
-            && key == typo.core.KeyEvent.char_key(101)
+            && key == typo.core.KeyEvent.ch("e")
         {
             play_last_macro(mut s)
             return
@@ -872,7 +872,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     }
     if s.hover.is_some() {
         s.hover = .None
-        if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        if key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape) {
             s.message = ""
             return
         }
@@ -907,7 +907,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
         return
     }
 
-    if !s.pending_keys.is_empty() && (key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape)) {
+    if !s.pending_keys.is_empty() && (key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape)) {
         s.pending_keys.clear()
         s.confirm_exit_pending = false
         s.confirm_kill_pending = false

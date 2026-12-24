@@ -25,18 +25,10 @@ priv fn is_ident_scalar(c: u32) -> bool {
     (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95
 }
 
-priv fn is_ident_byte(b: u8) -> bool {
-    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
-}
-
-priv fn is_ascii_digit_byte(b: u8) -> bool {
-    b >= 48u8 && b <= 57u8
-}
-
 priv fn all_ident_bytes(text: str) -> bool {
     let i: u64 = 0
     while i < text.len() {
-        if !is_ident_byte(text.byte(i)) {
+        if !typo.core.is_word_byte(text.byte(i)) {
             return false
         }
         i = i + 1
@@ -74,7 +66,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
             let prev = s.buffers[bidx].rope.slice(head - 2, head - 1) ?? ""
             if prev.len() == 1 {
                 let pb = prev.byte(0)
-                if (is_ident_byte(pb) && !is_ascii_digit_byte(pb)) || pb == 41u8 || pb == 93u8 {
+                if (typo.core.is_word_byte(pb) && !typo.core.is_ascii_digit_byte(pb)) || pb == 41u8 || pb == 93u8 {
                     should_trigger = true
                 }
             }
@@ -100,7 +92,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
         let plen = if head > pstart { head - pstart } else { 0 }
         if plen >= s.config.auto_complete_min_chars {
             let first = s.buffers[bidx].rope.slice(pstart, pstart + 1) ?? ""
-            if first.len() == 1 && !is_ascii_digit_byte(first.byte(0)) {
+            if first.len() == 1 && !typo.core.is_ascii_digit_byte(first.byte(0)) {
                 should_trigger = true
             }
         }
@@ -136,7 +128,7 @@ priv fn ident_prefix_start_before(rope: typo.core.Rope, head: u64) -> u64 {
     let slice = rope.slice(line_start, head) ?? ""
     let n = slice.len()
     let i = n
-    while i > 0 && is_ident_byte(slice.byte(i - 1)) {
+    while i > 0 && typo.core.is_word_byte(slice.byte(i - 1)) {
         i = i - 1
     }
     line_start + i
@@ -152,19 +144,19 @@ priv fn word_under_cursor(rope: typo.core.Rope, head: u64) -> str {
     let n = line_text.len()
     let pos = if rel > n { n } else { rel }
     // If cursor is right after an identifier char (not on one), step back 1 to grab the word
-    let anchor = if pos < n && is_ident_byte(line_text.byte(pos)) {
+    let anchor = if pos < n && typo.core.is_word_byte(line_text.byte(pos)) {
         pos
-    } else if pos > 0 && is_ident_byte(line_text.byte(pos - 1)) {
+    } else if pos > 0 && typo.core.is_word_byte(line_text.byte(pos - 1)) {
         pos - 1
     } else {
         return ""
     }
     let lo = anchor
-    while lo > 0 && is_ident_byte(line_text.byte(lo - 1)) {
+    while lo > 0 && typo.core.is_word_byte(line_text.byte(lo - 1)) {
         lo = lo - 1
     }
     let hi = anchor
-    while hi < n && is_ident_byte(line_text.byte(hi)) {
+    while hi < n && typo.core.is_word_byte(line_text.byte(hi)) {
         hi = hi + 1
     }
     let v: view str = line_text[lo..hi]
@@ -497,16 +489,7 @@ priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
     let new_head = start_b + insert.len()
     let cs = typo.core.ChangeSet.single(start_b, end_b, move insert)
     let after_sels = typo.core.Selections.single(new_head)
-    let applied = try {
-        s.buffers[bidx].apply_edit(move cs, sels, after_sels, .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let applied = s.buffers[bidx].try_apply_edit(move cs, sels, after_sels, .Command)
     if applied {
         s.layout.panes[pidx].selections = move after_sels
         clamp_sibling_panes(mut s, active_bid, active_pid)
@@ -660,16 +643,7 @@ pub fn apply_text_edits_to_buffer(
         mapped_items.push(typo.core.Selection { anchor: na, head: nh, active: sel.active, sticky_col: 0 })
     }
     let after_sels = typo.core.Selections.normalize(move mapped_items, sels.primary)
-    let ok = try {
-        buf.apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = buf.try_apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)
     if ok {
         (move after_sels, applied_count)
     } else {
@@ -818,15 +792,8 @@ priv fn open_code_actions_picker(mut s: Session, move lang: str, move actions: V
             detail: move detail
             badge: move badge
             search_text: "${act.title} ${act.kind}"
-            target_path: .None
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
+            target: PickerTarget.CodeAction(i)
             preview_text: .Some(move preview)
-            action_index: .Some(i)
         })
         i = i + 1
     }

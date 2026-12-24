@@ -424,7 +424,7 @@ pub fn WorkspaceMemory.flush_to_kv(mut m: WorkspaceMemory, dir: str) -> bool nee
 priv fn apply_file_frecency_to_candidates(mut cands: Vec<PickerCandidate>, mem: WorkspaceMemory, workspace_root: str) {
     let i: u64 = 0
     while i < cands.len() {
-        if cands[i].target_path is .Some(p) {
+        if cands[i].target is PickerTarget.File { path: p, line: _, col_u16: _ } {
             cands[i].frecency_bonus = mem.file_bonus(workspace_root, p)
         }
         i = i + 1

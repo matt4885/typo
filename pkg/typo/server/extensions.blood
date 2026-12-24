@@ -84,15 +84,8 @@ priv fn open_extension_picker(mut s: Session, move spec: typo.std.CustomPickerSp
             detail: item.detail.clone()
             badge: item.badge.clone()
             search_text: "${item.label} ${item.detail} ${item.badge} ${item.id}"
-            target_path: .None
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
+            target: PickerTarget.Extension(item.id.clone())
             preview_text: move preview
-            ext_item_id: .Some(item.id.clone())
         })
     }
     s.next_ext_picker_id = s.next_ext_picker_id + 1

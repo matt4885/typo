@@ -70,22 +70,25 @@ pub enum PickerKind {
     Extension
 }
 
+pub enum PickerTarget {
+    File { path: str, line: u64 = 0, col_u16: u64 = 0 }
+    Buffer { id: typo.core.BufferId, line: u64 = 0 }
+    Command(str)
+    Theme(str)
+    Language { name: str, buffer_id: typo.core.BufferId, line: u64 = 0 }
+    KillRing(u64)
+    CodeAction(u64)
+    Extension(str)
+    ReadOnlyPreview
+}
+
 pub struct PickerCandidate {
     pub label: str
-    pub detail: str
-    pub badge: str
+    pub detail: str = ""
+    pub badge: str = ""
     pub search_text: str
-    pub target_path: Option<str>
-    pub target_buffer: Option<typo.core.BufferId>
-    pub target_line: u64
-    pub target_col_u16: u64
-    pub target_command: Option<str>
-    pub target_theme: Option<str>
-    pub kill_index: Option<u64>
-    pub preview_text: Option<str>
-    pub action_index: Option<u64> = .None
-    pub target_language: Option<str> = .None
-    pub ext_item_id: Option<str> = .None
+    pub target: PickerTarget
+    pub preview_text: Option<str> = .None
     pub frecency_bonus: i64 = 0
 }
 
@@ -114,81 +117,22 @@ priv fn should_skip_dir_default(name: str) -> bool {
         || name == ".cache"
 }
 
-priv fn walk_dir_recursive(
+priv fn walk_dir_impl(
     dir: str,
     prefix: str,
     depth: u64,
+    max_depth: u64,
     max_files: u64,
-    mut ig: walk.Ignore,
-    mut out: Vec<str>,
-) needs { std.sys.Fs } {
-    if depth > 12 || out.len() >= max_files {
-        return
-    }
-    let mark = ig.mark()
-    let gi_path = if dir == "." { ".gitignore" } else { "${dir}/.gitignore" }
-    if (std.sys.Fs.exists(gi_path) ?? false) {
-        let gi_opt: Option<str> = try {
-            .Some(std.sys.Fs.read_text(gi_path)?)
-        } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => .None
-        }
-        if gi_opt is .Some(gi_text) {
-            ig.add(prefix, gi_text)
-        }
-    }
-
-    let entries = std.sys.Fs.list(dir) ?? []
-    for entry in entries {
-        if out.len() >= max_files {
-            break
-        }
-        let rel = if prefix.is_empty() {
-            entry.name.clone()
-        } else {
-            "${prefix}/${entry.name}"
-        }
-        match entry.kind {
-            std.sys.FileKind.Dir => {
-                if !should_skip_dir_default(entry.name) && !ig.ignored(rel, .Dir) {
-                    let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
-                    walk_dir_recursive(sub_dir, rel, depth + 1, max_files, mut ig, mut out)
-                }
-            }
-            std.sys.FileKind.File => {
-                if !ig.ignored(rel, .File) {
-                    out.push(move rel)
-                }
-            }
-            _ => {}
-        }
-    }
-    ig.rewind(mark)
-}
-
-pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    let ig = walk.Ignore.empty()
-    walk_dir_recursive(root, "", 0, MAX_WALK_FILES, mut ig, mut out)
-    out.sort()
-    out
-}
-
-priv fn walk_dir_recursive_cancellable(
-    dir: str,
-    prefix: str,
-    depth: u64,
-    max_files: u64,
-    token: std.tasks.CancelToken,
     mut ig: walk.Ignore,
     mut out: Vec<str>,
     mut cancelled: bool,
-) needs { std.sys.Fs, std.tasks.Tasks } {
-    if cancelled || token.is_cancelled() {
-        cancelled = true
+    is_cancelled: || -> bool,
+) needs { std.sys.Fs } {
+    if cancelled || depth > max_depth || out.len() >= max_files {
         return
     }
-    if depth > 16 || out.len() >= max_files {
+    if is_cancelled() {
+        cancelled = true
         return
     }
     let mark = ig.mark()
@@ -204,7 +148,7 @@ priv fn walk_dir_recursive_cancellable(
         }
     }
 
-    if token.is_cancelled() {
+    if is_cancelled() {
         ig.rewind(mark)
         cancelled = true
         return
@@ -213,7 +157,7 @@ priv fn walk_dir_recursive_cancellable(
     let entries = std.sys.Fs.list(dir) ?? []
     let seen: u64 = 0
     for entry in entries {
-        if (seen & 31u64) == 0 && token.is_cancelled() {
+        if (seen & 31u64) == 0 && is_cancelled() {
             cancelled = true
             break
         }
@@ -230,16 +174,7 @@ priv fn walk_dir_recursive_cancellable(
             std.sys.FileKind.Dir => {
                 if !should_skip_dir_default(entry.name) && !ig.ignored(rel, .Dir) {
                     let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
-                    walk_dir_recursive_cancellable(
-                        sub_dir,
-                        rel,
-                        depth + 1,
-                        max_files,
-                        token,
-                        mut ig,
-                        mut out,
-                        mut cancelled,
-                    )
+                    walk_dir_impl(sub_dir, rel, depth + 1, max_depth, max_files, mut ig, mut out, mut cancelled, is_cancelled)
                     if cancelled {
                         break
                     }
@@ -256,6 +191,15 @@ priv fn walk_dir_recursive_cancellable(
     ig.rewind(mark)
 }
 
+pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let ig = walk.Ignore.empty()
+    let cancelled = false
+    walk_dir_impl(root, "", 0, 12, MAX_WALK_FILES, mut ig, mut out, mut cancelled) { false }
+    out.sort()
+    out
+}
+
 /// `.gitignore`-aware workspace file walker that periodically checks `token.is_cancelled()`,
 /// returning `.None` promptly on cancellation and deterministically sorted paths on completion.
 pub fn walk_workspace_files_cancellable(
@@ -269,7 +213,7 @@ pub fn walk_workspace_files_cancellable(
     let out: Vec<str> = []
     let ig = walk.Ignore.empty()
     let cancelled = false
-    walk_dir_recursive_cancellable(root, "", 0, max_files, token, mut ig, mut out, mut cancelled)
+    walk_dir_impl(root, "", 0, 16, max_files, mut ig, mut out, mut cancelled) { token.is_cancelled() }
     if cancelled || token.is_cancelled() {
         return .None
     }
@@ -298,17 +242,8 @@ priv fn build_file_picker_candidates(root: str, files: Vec<str>) -> Vec<PickerCa
         let target = resolve_workspace_path(root, rel)
         cands.push(PickerCandidate {
             label: rel.clone()
-            detail: ""
-            badge: ""
             search_text: rel.clone()
-            target_path: .Some(move target)
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+            target: PickerTarget.File { path: move target }
         })
     }
     cands
@@ -385,9 +320,7 @@ pub fn PickerState.refilter(mut p: PickerState) {
             let last = p.candidates.len() - 1
             if p.candidates[last].badge == "[new]" {
                 let _ = p.candidates.pop() ?? PickerCandidate {
-                    label: "", detail: "", badge: "", search_text: "",
-                    target_path: .None, target_buffer: .None, target_line: 0, target_col_u16: 0,
-                    target_command: .None, target_theme: .None, kill_index: .None, preview_text: .None,
+                    label: "", search_text: "", target: .ReadOnlyPreview,
                 }
             } else {
                 break
@@ -413,13 +346,7 @@ pub fn PickerState.refilter(mut p: PickerState) {
                 detail: "Create new file"
                 badge: "[new]"
                 search_text: p.query.clone()
-                target_path: .Some(p.query.clone())
-                target_buffer: .None
-                target_line: 0
-                target_col_u16: 0
-                target_command: .None
-                target_theme: .None
-                kill_index: .None
+                target: PickerTarget.File { path: p.query.clone() }
                 preview_text: .Some("(Press Ret to create new file '${p.query}')")
             })
             p.filtered.push(RankedCandidate { index: new_idx, score: -1000000 })
@@ -471,16 +398,8 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
                     p.candidates.push(PickerCandidate {
                         label: move label
                         detail: trimmed.clone()
-                        badge: ""
                         search_text: "${rel_path}:${line_no} ${trimmed}"
-                        target_path: .Some(disk_path.clone())
-                        target_buffer: .None
-                        target_line: line_no
-                        target_col_u16: 0
-                        target_command: .None
-                        target_theme: .None
-                        kill_index: .None
-                        preview_text: .None
+                        target: PickerTarget.File { path: disk_path.clone(), line: line_no }
                     })
                     let idx = p.candidates.len() - 1
                     p.filtered.push(RankedCandidate { index: idx, score: 0 })
@@ -738,60 +657,63 @@ pub fn build_picker_overlay(
     let preview: Option<typo.proto.PickerPreview> = if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
         if cand.preview_text is .Some(pt) {
-            let preview_title = if cand.target_theme.is_some() {
-                "${cand.label} — preview.blood"
-            } else if p.kind == .GitStatus {
-                "${cand.label}.diff"
-            } else {
-                cand.label.clone()
+            let preview_title = match cand.target {
+                PickerTarget.Theme(_) => "${cand.label} — preview.blood"
+                _ => if p.kind == .GitStatus { "${cand.label}.diff" } else { cand.label.clone() }
             }
-            .Some(build_text_preview(preview_title, pt, cand.target_line, vis, tab_width))
-        } else if cand.target_buffer is .Some(bid) {
-            let found_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
-                if buffers[idx].id == bid {
-                    break .Some(idx)
-                }
-            } else {
-                .None
+            let focus_line: u64 = match cand.target {
+                PickerTarget.File { path: _, line, col_u16: _ } => line
+                PickerTarget.Buffer { id: _, line } => line
+                PickerTarget.Language { name: _, buffer_id: _, line } => line
+                _ => 0
             }
-            match found_idx {
-                .Some(bidx) => {
-                    let preview_lang = match cand.target_language {
-                        .Some(tl) => if tl.is_empty() { detect_language(buffers[bidx].name) } else { language_from_mode_name(tl) }
-                        .None => buffer_language(buffers[bidx])
-                    }
-                    let preview_title = if cand.target_language.is_some() {
-                        "${buffers[bidx].name} (${preview_lang.mode_name})"
-                    } else {
-                        buffers[bidx].name.clone()
-                    }
-                    .Some(build_rope_preview_with_lang(preview_title, buffers[bidx].rope, preview_lang, cand.target_line, vis, tab_width))
-                }
-                .None => .None
-            }
-        } else if cand.target_path is .Some(path) {
-            // Prefer live in-memory buffer content if file is already open!
-            let open_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
-                if buffers[idx].path is .Some(bp) {
-                    if bp == path {
-                        break .Some(idx)
-                    }
-                }
-            } else {
-                .None
-            }
-            match open_idx {
-                .Some(bidx) => .Some(build_rope_preview_with_lang(path, buffers[bidx].rope, buffer_language(buffers[bidx]), cand.target_line, vis, tab_width))
-                .None => {
-                    match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
-                        SafeFileRead.Text(content) => .Some(build_text_preview(path, content, cand.target_line, vis, tab_width))
-                        SafeFileRead.Binary => .Some(build_text_preview(path, "(binary file — preview skipped)", 0, vis, tab_width))
-                        SafeFileRead.TooLargeOrUnreadable => .Some(build_text_preview(path, "(file too large or unreadable)", 0, vis, tab_width))
-                    }
-                }
-            }
+            .Some(build_text_preview(preview_title, pt, focus_line, vis, tab_width))
         } else {
-            .None
+            match cand.target {
+                PickerTarget.Language { name: tl, buffer_id: bid, line } => {
+                    let found_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
+                        if buffers[idx].id == bid { break .Some(idx) }
+                    } else { .None }
+                    match found_idx {
+                        .Some(bidx) => {
+                            let preview_lang = if tl.is_empty() { detect_language(buffers[bidx].name) } else { language_from_mode_name(tl) }
+                            let preview_title = "${buffers[bidx].name} (${preview_lang.mode_name})"
+                            .Some(build_rope_preview_with_lang(preview_title, buffers[bidx].rope, preview_lang, line, vis, tab_width))
+                        }
+                        .None => .None
+                    }
+                }
+                PickerTarget.Buffer { id: bid, line } => {
+                    let found_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
+                        if buffers[idx].id == bid { break .Some(idx) }
+                    } else { .None }
+                    match found_idx {
+                        .Some(bidx) => {
+                            .Some(build_rope_preview_with_lang(buffers[bidx].name.clone(), buffers[bidx].rope, buffer_language(buffers[bidx]), line, vis, tab_width))
+                        }
+                        .None => .None
+                    }
+                }
+                PickerTarget.File { path, line, col_u16: _ } => {
+                    // Prefer live in-memory buffer content if file is already open!
+                    let open_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
+                        if buffers[idx].path is .Some(bp) {
+                            if bp == path { break .Some(idx) }
+                        }
+                    } else { .None }
+                    match open_idx {
+                        .Some(bidx) => .Some(build_rope_preview_with_lang(path, buffers[bidx].rope, buffer_language(buffers[bidx]), line, vis, tab_width))
+                        .None => {
+                            match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
+                                SafeFileRead.Text(content) => .Some(build_text_preview(path, content, line, vis, tab_width))
+                                SafeFileRead.Binary => .Some(build_text_preview(path, "(binary file — preview skipped)", 0, vis, tab_width))
+                                SafeFileRead.TooLargeOrUnreadable => .Some(build_text_preview(path, "(file too large or unreadable)", 0, vis, tab_width))
+                            }
+                        }
+                    }
+                }
+                _ => .None
+            }
         }
     } else {
         .None

@@ -21,31 +21,6 @@ priv struct QueryReplaceState {
 
 // --- Shared helpers for line/region text transforms ---
 
-priv fn ec_slice_str(s: str, lo: u64, hi: u64) -> str {
-    let n = s.len()
-    let a = if lo > n { n } else { lo }
-    let b = if hi > n { n } else if hi < a { a } else { hi }
-    if a >= b {
-        return ""
-    }
-    let v: view str = s[a..b]
-    let buf = std.bytes.Bytes.with_capacity(b - a)
-    buf.push_str(v)
-    std.text.from_utf8_lossy(buf.view_of())
-}
-
-priv fn ec_is_ws_byte(b: u8) -> bool {
-    b == 32u8 || b == 9u8
-}
-
-priv fn ec_is_word_byte(b: u8) -> bool {
-    (b >= 48u8 && b <= 57u8)
-        || (b >= 65u8 && b <= 90u8)
-        || (b >= 97u8 && b <= 122u8)
-        || b == 95u8
-        || b >= 128u8
-}
-
 priv fn ec_ascii_lower_byte(b: u8) -> u8 {
     if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
 }
@@ -148,16 +123,7 @@ priv fn apply_single_range_edit(
     let before = s.layout.panes[pidx].selections.clone_sels()
     let after = typo.core.Selections.single(new_cursor_offset)
     let cs = typo.core.ChangeSet.single(lo, hi, move replacement)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active
@@ -193,7 +159,7 @@ pub fn comment_prefix_for_lang(mode_name: str) -> str {
 
 priv fn leading_indent_len(line: str) -> u64 {
     let i: u64 = 0
-    while i < line.len() && ec_is_ws_byte(line.byte(i)) {
+    while i < line.len() && typo.core.is_ascii_ws_byte(line.byte(i)) {
         i = i + 1
     }
     i
@@ -255,7 +221,7 @@ priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
             if ind < min_indent {
                 min_indent = ind
             }
-            let rest = ec_slice_str(ltxt, ind, ltxt.len())
+            let rest = typo.core.slice_str(ltxt, ind, ltxt.len())
             if !rest.starts_with(prefix) {
                 all_commented = false
             }
@@ -275,7 +241,7 @@ priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
         } else if ind >= ltxt.len() {
             // Skip blank lines inside multi-line comment blocks
         } else if uncommenting {
-            let rest = ec_slice_str(ltxt, ind, ltxt.len())
+            let rest = typo.core.slice_str(ltxt, ind, ltxt.len())
             let del_len = if rest.starts_with(prefix_sp) { prefix_sp.len() } else { prefix.len() }
             edits.push(typo.core.Edit { start: ls + ind, end: ls + ind + del_len, inserted: "" })
         } else {
@@ -289,16 +255,7 @@ priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
     let before = s.layout.panes[pidx].selections.clone_sels()
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = before.map_through(cs, true)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active
@@ -318,7 +275,7 @@ priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
 
 priv fn split_fill_prefix(line: str) -> (str, str) {
     let ind = leading_indent_len(line)
-    let rest = ec_slice_str(line, ind, line.len())
+    let rest = typo.core.slice_str(line, ind, line.len())
     let pfx_len: u64 = if rest.starts_with("/// ") {
         4
     } else if rest.starts_with("///") {
@@ -346,8 +303,8 @@ priv fn split_fill_prefix(line: str) -> (str, str) {
     } else {
         0
     }
-    let full_pfx = ec_slice_str(line, 0, ind + pfx_len)
-    let body = ec_slice_str(line, ind + pfx_len, line.len()).trim()
+    let full_pfx = typo.core.slice_str(line, 0, ind + pfx_len)
+    let body = typo.core.slice_str(line, ind + pfx_len, line.len()).trim()
     (move full_pfx, move body)
 }
 
@@ -400,7 +357,7 @@ priv fn split_ascii_words(text: str, mut out: Vec<str>) {
             i = i + 1
         }
         if i > ws {
-            out.push(ec_slice_str(text, ws, i))
+            out.push(typo.core.slice_str(text, ws, i))
         }
     }
 }
@@ -503,7 +460,7 @@ priv fn run_join_line(mut s: Session) needs { std.sys.Fs } {
 
     // Trim trailing spaces/tabs on previous line and leading spaces/tabs on current line
     let prev_trim_end = prev_txt.len()
-    while prev_trim_end > 0 && ec_is_ws_byte(prev_txt.byte(prev_trim_end - 1)) {
+    while prev_trim_end > 0 && typo.core.is_ascii_ws_byte(prev_txt.byte(prev_trim_end - 1)) {
         prev_trim_end = prev_trim_end - 1
     }
     let cur_trim_start = leading_indent_len(cur_txt)
@@ -536,7 +493,7 @@ priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.
             let pos = sel.head
             while pos < doc_len {
                 let ch = rope.slice(pos, rope.next_char_boundary(pos)) ?? ""
-                if !ch.is_empty() && ec_is_word_byte(ch.byte(0)) {
+                if !ch.is_empty() && typo.core.is_word_byte(ch.byte(0)) {
                     break
                 }
                 let nx = rope.next_char_boundary(pos)
@@ -546,7 +503,7 @@ priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.
             let ws = pos
             while pos < doc_len {
                 let ch = rope.slice(pos, rope.next_char_boundary(pos)) ?? ""
-                if ch.is_empty() || !ec_is_word_byte(ch.byte(0)) {
+                if ch.is_empty() || !typo.core.is_word_byte(ch.byte(0)) {
                     break
                 }
                 let nx = rope.next_char_boundary(pos)
@@ -587,16 +544,7 @@ priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.
     }
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = typo.core.Selections.normalize(move new_items, before.primary)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active
@@ -667,16 +615,7 @@ priv fn run_open_line(mut s: Session) needs { std.sys.Fs } {
     }
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = typo.core.Selections.normalize(move after_items, before.primary)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active
@@ -819,7 +758,7 @@ priv fn run_delete_trailing_whitespace(mut s: Session) needs { std.sys.Fs } {
         let le = rope.line_end_byte(l) ?? ls
         let ltxt = rope.slice(ls, le) ?? ""
         let trimmed_len = ltxt.len()
-        while trimmed_len > 0 && ec_is_ws_byte(ltxt.byte(trimmed_len - 1)) {
+        while trimmed_len > 0 && typo.core.is_ascii_ws_byte(ltxt.byte(trimmed_len - 1)) {
             trimmed_len = trimmed_len - 1
         }
         if trimmed_len < ltxt.len() {
@@ -835,16 +774,7 @@ priv fn run_delete_trailing_whitespace(mut s: Session) needs { std.sys.Fs } {
     let before = s.layout.panes[pidx].selections.clone_sels()
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = before.map_through(cs, true)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active
@@ -918,7 +848,7 @@ priv fn run_align_regexp(mut s: Session, pattern: str) needs { std.sys.Fs } {
             while trim_b > 0 && l.byte(trim_b - 1) == 32u8 {
                 trim_b = trim_b - 1
             }
-            let prefix_txt = ec_slice_str(l, 0, trim_b)
+            let prefix_txt = typo.core.slice_str(l, 0, trim_b)
             let w = ui.tokens.str_width_with(prefix_txt, .Unicode)
             let target_w = if trim_b > 0 { w + 1 } else { w }
             if target_w > max_col {
@@ -941,8 +871,8 @@ priv fn run_align_regexp(mut s: Session, pattern: str) needs { std.sys.Fs } {
         let l = lines[i]
         match match_cols[i] {
             .Some((trim_b, hit_b)) => {
-                let left = ec_slice_str(l, 0, trim_b)
-                let right = ec_slice_str(l, hit_b, l.len())
+                let left = typo.core.slice_str(l, 0, trim_b)
+                let right = typo.core.slice_str(l, hit_b, l.len())
                 let lw = ui.tokens.str_width_with(left, .Unicode)
                 let pad = if max_col > lw { max_col - lw } else { 0 }
                 let spaces = std.text.repeat(" ", pad)
@@ -1117,9 +1047,9 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
     let bidx = s.active_buffer_index()
 
     // Quit: q, Esc, C-g, Enter
-    if key == typo.core.KeyEvent.char_key(113)
+    if key == typo.core.KeyEvent.ch("q")
         || key == typo.core.KeyEvent.plain(.Escape)
-        || key == typo.core.KeyEvent.ctrl(103)
+        || key == typo.core.KeyEvent.ctrl_ch("g")
         || key == typo.core.KeyEvent.plain(.Enter)
     {
         let cnt = qr.replaced_count
@@ -1137,11 +1067,11 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
     }
 
     // Replace one (`y` or `Space`) or replace one & exit (`.`)
-    if key == typo.core.KeyEvent.char_key(121)
-        || key == typo.core.KeyEvent.char_key(32)
-        || key == typo.core.KeyEvent.char_key(46)
+    if key == typo.core.KeyEvent.ch("y")
+        || key == typo.core.KeyEvent.ch(" ")
+        || key == typo.core.KeyEvent.ch(".")
     {
-        let stop_after = key == typo.core.KeyEvent.char_key(46)
+        let stop_after = key == typo.core.KeyEvent.ch(".")
         let rep = qr.replacement.clone()
         let old_len = me - ms
         let new_len = rep.len()
@@ -1162,7 +1092,7 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
     }
 
     // Skip (`n`, Backspace, Delete)
-    if key == typo.core.KeyEvent.char_key(110)
+    if key == typo.core.KeyEvent.ch("n")
         || key == typo.core.KeyEvent.plain(.Backspace)
         || key == typo.core.KeyEvent.plain(.Delete)
     {
@@ -1172,7 +1102,7 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
     }
 
     // Replace all remaining (`!`) in one atomic ChangeSet!
-    if key == typo.core.KeyEvent.char_key(33) {
+    if key == typo.core.KeyEvent.ch("!") {
         let rope = s.buffers[bidx].rope
         let cap = if qr.scoped && qr.limit_end < rope.byte_len() { qr.limit_end } else { rope.byte_len() }
         let edits: Vec<typo.core.Edit> = []
@@ -1191,16 +1121,7 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
             let before = s.layout.panes[pidx].selections.clone_sels()
             let cs = typo.core.ChangeSet { edits: move edits }
             let after = typo.core.Selections.single(ms).map_through(cs, true)
-            let ok = try {
-                s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-                true
-            } catch {
-                typo.core.Error.OutOfBounds { .. }
-                | typo.core.Error.InvalidRange { .. }
-                | typo.core.Error.InvalidCharBoundary { .. }
-                | typo.core.Error.UnsortedEdits
-                | typo.core.Error.OverlappingEdits => false
-            }
+            let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
             if ok {
                 let bid = s.buffers[bidx].id
                 let active_pid = s.layout.active
@@ -1244,8 +1165,8 @@ priv fn stop_macro_recording(mut s: Session) {
     // Strip the trailing `C-x )` chord that triggered `macro.stop`
     if s.macro_buffer.len() >= 2 {
         let n = s.macro_buffer.len()
-        if s.macro_buffer[n - 2] == typo.core.KeyEvent.ctrl(120)
-            && s.macro_buffer[n - 1] == typo.core.KeyEvent.char_key(41)
+        if s.macro_buffer[n - 2] == typo.core.KeyEvent.ctrl_ch("x")
+            && s.macro_buffer[n - 1] == typo.core.KeyEvent.ch(")")
         {
             let _ = s.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
             let _ = s.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
@@ -1315,7 +1236,7 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
         let ls = rope.line_to_byte(line) ?? 0
         let prefix = rope.slice(ls, lo) ?? ""
         let ind_len = leading_indent_len(prefix)
-        let indent_str = ec_slice_str(prefix, 0, ind_len)
+        let indent_str = typo.core.slice_str(prefix, 0, ind_len)
         let trimmed_pre = prefix.trim_end()
         let add_extra = trimmed_pre.ends_with("{")
             || trimmed_pre.ends_with("(")
@@ -1330,16 +1251,7 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
     }
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = typo.core.Selections.normalize(move after_items, before.primary)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Typing)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Typing)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active
@@ -1432,16 +1344,7 @@ priv fn run_indent_lines(mut s: Session, indent: bool) needs { std.sys.Fs } {
     let before = s.layout.panes[pidx].selections.clone_sels()
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = before.map_through(cs, true)
-    let ok = try {
-        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         let bid = s.buffers[bidx].id
         let active_pid = s.layout.active

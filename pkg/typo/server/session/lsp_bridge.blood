@@ -202,17 +202,8 @@ priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLoca
         let line1 = loc.line + 1
         cands.push(PickerCandidate {
             label: "${loc.path}:${line1}:${loc.col_u16 + 1}"
-            detail: ""
-            badge: ""
             search_text: "${loc.path}:${line1}"
-            target_path: .Some(loc.path.clone())
-            target_buffer: .None
-            target_line: line1
-            target_col_u16: loc.col_u16
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+            target: PickerTarget.File { path: loc.path.clone(), line: line1, col_u16: loc.col_u16 }
         })
     }
     let p = PickerState {
@@ -242,14 +233,7 @@ priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>)
             detail: move detail
             badge: sym.kind_label.clone()
             search_text: "${sym.name} ${sym.kind_label} ${sym.container} ${sym.path}"
-            target_path: .Some(sym.path.clone())
-            target_buffer: .None
-            target_line: line1
-            target_col_u16: sym.col_u16
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+            target: PickerTarget.File { path: sym.path.clone(), line: line1, col_u16: sym.col_u16 }
         })
     }
     let p = PickerState {
@@ -263,6 +247,66 @@ priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>)
     }
     p.refilter()
     s.picker = .Some(move p)
+}
+
+priv fn jump_diagnostic(mut s: Session, forward: bool) {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => normalize_file_path(p)
+        .None => {
+            s.message = "No diagnostics for unnamed buffer"
+            return
+        }
+    }
+    let items: Vec<(u64, u64, str)> = []
+    if s.diagnostics.get_view(path) is .Some(diags) {
+        for d in diags.view_of() {
+            items.push((d.start_line, d.start_col_u16, d.message.clone()))
+        }
+    }
+    if items.is_empty() {
+        s.message = "No diagnostics in ${path}"
+        return
+    }
+    items.sort_by { a, b =>
+        if a.0 < b.0 { Ordering.Less }
+        else if a.0 > b.0 { Ordering.Greater }
+        else if a.1 < b.1 { Ordering.Less }
+        else if a.1 > b.1 { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    let cur_head = s.layout.panes[pidx].selections.primary_sel().head
+    let cur_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(cur_head) ?? typo.core.TextPos { line: 0, col: 0 }
+
+    let chosen_idx: u64 = if forward {
+        let i: u64 = 0
+        for item in items {
+            if item.0 > cur_u16.line || (item.0 == cur_u16.line && item.1 > cur_u16.col) {
+                break i
+            }
+            i = i + 1
+        } else {
+            0
+        }
+    } else {
+        let best: Option<u64> = .None
+        let i: u64 = 0
+        for item in items {
+            if item.0 < cur_u16.line || (item.0 == cur_u16.line && item.1 < cur_u16.col) {
+                best = .Some(i)
+            }
+            i = i + 1
+        }
+        best ?? (items.len() - 1)
+    }
+    let target_line = items[chosen_idx].0
+    let target_col = items[chosen_idx].1
+    let target_msg = items[chosen_idx].2.clone()
+    let off = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: target_line, col: target_col }) ?? 0
+    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
+    ensure_cursor_visible(mut s)
+    s.message = "[${chosen_idx + 1}/${items.len()}] ${target_msg}"
 }
 
 /// Apply an asynchronous `LspEvent` delivered by the background LSP actor.

@@ -57,26 +57,14 @@ pub fn Selections.normalize(move raw: Vec<Selection>, primary_idx: u64) -> Selec
         i = i + 1
     }
 
-    // Insertion sort (selection lists are typically small and already mostly sorted)
-    let k: u64 = 1
-    while k < tagged.len() {
-        let cur = tagged[k]
-        let j = k
-        while j > 0 {
-            let prev = tagged[j - 1]
-            let prev_start = prev.sel.start()
-            let cur_start = cur.sel.start()
-            let swap = prev_start > cur_start
-                || (prev_start == cur_start && prev.sel.end() > cur.sel.end())
-            if swap {
-                let _ = std.Vec.replace(mut tagged, j, prev) ?? prev
-                j = j - 1
-            } else {
-                break
-            }
-        }
-        let _ = std.Vec.replace(mut tagged, j, cur) ?? cur
-        k = k + 1
+    tagged.sort_by { a, b =>
+        let sa = a.sel.start()
+        let sb = b.sel.start()
+        if sa < sb { Ordering.Less }
+        else if sa > sb { Ordering.Greater }
+        else if a.sel.end() < b.sel.end() { Ordering.Less }
+        else if a.sel.end() > b.sel.end() { Ordering.Greater }
+        else { Ordering.Equal }
     }
 
     let merged: Vec<Selection> = []
@@ -190,14 +178,6 @@ priv fn move_sel_head(sel: Selection, new_head: u64, sticky_col: u32) -> Selecti
     } else {
         Selection { anchor: new_head, head: new_head, active: false, sticky_col: sticky_col }
     }
-}
-
-priv fn is_word_byte(b: u8) -> bool {
-    (b >= 48u8 && b <= 57u8)
-        || (b >= 65u8 && b <= 90u8)
-        || (b >= 97u8 && b <= 122u8)
-        || b == 95u8
-        || b >= 128u8
 }
 
 pub fn move_char_forward(s: Selections, r: Rope) -> Selections {

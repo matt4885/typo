@@ -86,7 +86,7 @@ priv fn collect_pane_jump_candidates(
                     let seg_start = seg.start_byte
                     let seg_end = if seg.end_byte <= ltxt.len() { seg.end_byte } else { ltxt.len() }
                     let starts_mid = seg_start > 0 && typo.core.is_jump_word_byte(ltxt.byte(seg_start - 1))
-                    let seg_str = copy_str_range(ltxt, seg_start, seg_end)
+                    let seg_str = typo.core.slice_str(ltxt, seg_start, seg_end)
                     typo.core.scan_visible_slice_jump_candidates(
                         typo.core.JumpScanSlice {
                             pane_id: pane.id

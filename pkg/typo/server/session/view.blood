@@ -812,7 +812,7 @@ priv fn collect_line_jump_labels(
         for t in js.targets {
             if t.pane_id == pane_id && t.line == line_idx && t.label.starts_with(js.typed) {
                 let rem = if typed_len < t.label.len() {
-                    copy_str_range(t.label, typed_len, t.label.len())
+                    typo.core.slice_str(t.label, typed_len, t.label.len())
                 } else {
                     t.label.clone()
                 }
@@ -827,26 +827,10 @@ priv fn collect_line_jump_labels(
             }
         }
     }
-    // Insertion sort by start_byte ascending (typically < 20 labels per line)
-    let k: u64 = 1
-    while k < out.len() {
-        let cur = LineJumpLabel {
-            start_byte: out[k].start_byte
-            text: out[k].text.clone()
-            width: out[k].width
-        }
-        let j = k
-        while j > 0 && out[j - 1].start_byte > cur.start_byte {
-            let prev = LineJumpLabel {
-                start_byte: out[j - 1].start_byte
-                text: out[j - 1].text.clone()
-                width: out[j - 1].width
-            }
-            let _ = std.Vec.replace(mut out, j, move prev) ?? LineJumpLabel { start_byte: 0, text: "", width: 0 }
-            j = j - 1
-        }
-        let _ = std.Vec.replace(mut out, j, move cur) ?? LineJumpLabel { start_byte: 0, text: "", width: 0 }
-        k = k + 1
+    out.sort_by { a, b =>
+        if a.start_byte < b.start_byte { Ordering.Less }
+        else if a.start_byte > b.start_byte { Ordering.Greater }
+        else { Ordering.Equal }
     }
     out
 }

@@ -167,13 +167,7 @@ priv fn open_command_palette(mut s: Session) {
             detail: c.name.clone()
             badge: move badge
             search_text: "${c.title} ${c.name} ${c.category} ${c.doc}"
-            target_path: .None
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .Some(c.name.clone())
-            target_theme: .None
-            kill_index: .None
+            target: PickerTarget.Command(c.name.clone())
             preview_text: .Some(move preview)
             frecency_bonus: s.memory.command_bonus(c.name)
         })
@@ -201,14 +195,7 @@ priv fn open_buffer_picker(mut s: Session) {
             detail: "${lc} lines"
             badge: dirty_badge
             search_text: b.name.clone()
-            target_path: .None
-            target_buffer: .Some(b.id)
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+            target: PickerTarget.Buffer { id: b.id }
         })
     }
     let p = PickerState {
@@ -315,17 +302,8 @@ priv fn open_occur_picker(mut s: Session) {
         let line_no = i + 1
         cands.push(PickerCandidate {
             label: "${line_no}: ${trimmed}"
-            detail: ""
-            badge: ""
             search_text: "${line_no} ${line}"
-            target_path: .None
-            target_buffer: .Some(bid)
-            target_line: line_no
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+            target: PickerTarget.Buffer { id: bid, line: line_no }
         })
         i = i + 1
     }
@@ -353,16 +331,9 @@ priv fn open_kill_ring_picker(mut s: Session) {
         let slot_badge = if entry.slots.len() > 1 { "${entry.slots.len()} slots" } else { "" }
         cands.push(PickerCandidate {
             label: move summary
-            detail: ""
             badge: move slot_badge
             search_text: joined.clone()
-            target_path: .None
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .Some(idx)
+            target: PickerTarget.KillRing(idx)
             preview_text: .Some(move joined)
         })
         idx = idx + 1
@@ -402,14 +373,7 @@ priv fn open_diagnostics_picker(mut s: Session) {
                 detail: d.message.clone()
                 badge: move badge
                 search_text: "${path}:${line1} ${d.message}"
-                target_path: .Some(path.clone())
-                target_buffer: .None
-                target_line: line1
-                target_col_u16: 0
-                target_command: .None
-                target_theme: .None
-                kill_index: .None
-                preview_text: .None
+                target: PickerTarget.File { path: path.clone(), line: line1 }
             })
         }
     }
@@ -434,66 +398,6 @@ priv fn open_diagnostics_picker(mut s: Session) {
     s.picker = .Some(move p)
 }
 
-priv fn jump_diagnostic(mut s: Session, forward: bool) {
-    let bidx = s.active_buffer_index()
-    let pidx = s.layout.active_index()
-    let path = match s.buffers[bidx].path {
-        .Some(p) => normalize_file_path(p)
-        .None => {
-            s.message = "No diagnostics for unnamed buffer"
-            return
-        }
-    }
-    let items: Vec<(u64, u64, str)> = []
-    if s.diagnostics.get_view(path) is .Some(diags) {
-        for d in diags.view_of() {
-            items.push((d.start_line, d.start_col_u16, d.message.clone()))
-        }
-    }
-    if items.is_empty() {
-        s.message = "No diagnostics in ${path}"
-        return
-    }
-    items.sort_by { a, b =>
-        if a.0 < b.0 { Ordering.Less }
-        else if a.0 > b.0 { Ordering.Greater }
-        else if a.1 < b.1 { Ordering.Less }
-        else if a.1 > b.1 { Ordering.Greater }
-        else { Ordering.Equal }
-    }
-    let cur_head = s.layout.panes[pidx].selections.primary_sel().head
-    let cur_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(cur_head) ?? typo.core.TextPos { line: 0, col: 0 }
-
-    let chosen_idx: u64 = if forward {
-        let i: u64 = 0
-        for item in items {
-            if item.0 > cur_u16.line || (item.0 == cur_u16.line && item.1 > cur_u16.col) {
-                break i
-            }
-            i = i + 1
-        } else {
-            0
-        }
-    } else {
-        let best: Option<u64> = .None
-        let i: u64 = 0
-        for item in items {
-            if item.0 < cur_u16.line || (item.0 == cur_u16.line && item.1 < cur_u16.col) {
-                best = .Some(i)
-            }
-            i = i + 1
-        }
-        best ?? (items.len() - 1)
-    }
-    let target_line = items[chosen_idx].0
-    let target_col = items[chosen_idx].1
-    let target_msg = items[chosen_idx].2.clone()
-    let off = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: target_line, col: target_col }) ?? 0
-    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
-    ensure_cursor_visible(mut s)
-    s.message = "[${chosen_idx + 1}/${items.len()}] ${target_msg}"
-}
-
 priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
     let commits = s.git_ctx.list_recent_commits(s.workspace_root, 60)
     if commits.is_empty() {
@@ -508,16 +412,9 @@ priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
     for c in move commits {
         cands.push(PickerCandidate {
             label: "${c.short_oid}  ${c.summary}"
-            detail: ""
             badge: c.author_name.clone()
             search_text: "${c.short_oid} ${c.summary} ${c.author_name}"
-            target_path: .None
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
+            target: PickerTarget.ReadOnlyPreview
             preview_text: .Some(move c.detail_text)
         })
     }
@@ -532,162 +429,6 @@ priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
     }
     p.refilter()
     s.picker = .Some(move p)
-}
-
-priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
-    let bidx = s.active_buffer_index()
-    let bid = s.buffers[bidx].id
-    let path = match s.buffers[bidx].path {
-        .Some(p) => p.clone()
-        .None => {
-            s.message = "Active buffer has no file on disk to revert"
-            return
-        }
-    }
-    let disk_opt: Option<str> = try {
-        .Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => .None
-    }
-    match move disk_opt {
-        .None => log_message(mut s, "Failed to reload ${path}")
-        .Some(content) => {
-            let prev_lang: Option<str> = match s.buffers[bidx].language_override {
-                .Some(ov) => .Some(ov.clone())
-                .None => .None
-            }
-            let prev_rev = s.buffers[bidx].rev
-            s.buffers[bidx] = typo.core.Buffer.from_file(bid, path, content)
-            s.buffers[bidx].language_override = move prev_lang
-            s.buffers[bidx].rev = typo.core.Revision.next(prev_rev)
-            record_disk_meta(mut s, bid, path)
-            record_disk_base(mut s, bid, content)
-            let _ = s.external_warned_meta.remove(bid.raw)
-            remove_recovery_snapshot_for_path(mut s, bid, path)
-            s.confirm_overwrite_pending = false
-            let pidx = s.layout.active_index()
-            clamp_pane_selections(mut s, pidx)
-            clamp_sibling_panes(mut s, bid, s.layout.active)
-            refresh_visible_git_diffs(mut s)
-            queue_lsp_sync_for_buffer(mut s, bidx, false)
-            log_message(mut s, "Reverted ${path} from disk")
-        }
-    }
-}
-
-priv fn clamp_char_boundary_str(s: str, off: u64) -> u64 {
-    if off >= s.len() {
-        return s.len()
-    }
-    let cur = off
-    while cur > 0 && (s.byte(cur) & 0xC0u8) == 0x80u8 {
-        cur = cur - 1
-    }
-    cur
-}
-
-priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
-    let bidx = s.active_buffer_index()
-    let bid = s.buffers[bidx].id
-    if s.buffers[bidx].read_only {
-        s.message = "Active buffer is read-only"
-        return
-    }
-    let path = match s.buffers[bidx].path {
-        .Some(p) => p.clone()
-        .None => {
-            s.message = "Active buffer has no file on disk to merge"
-            return
-        }
-    }
-    if s.buffers[bidx].rope.byte_len() > MAX_GIT_DIFF_BYTES {
-        s.message = "Buffer too large for 3-way merge (> 4 MB)"
-        return
-    }
-    let disk_opt: Option<str> = try {
-        .Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => .None
-    }
-    let disk_text = match move disk_opt {
-        .Some(c) => c
-        .None => {
-            log_message(mut s, "Failed to read ${path} from disk for merge")
-            return
-        }
-    }
-    if disk_text.len() > MAX_GIT_DIFF_BYTES {
-        s.message = "File on disk too large for 3-way merge (> 4 MB)"
-        return
-    }
-    let base_bytes = match s.disk_base.get_cloned(bid.raw) {
-        .Some(b) => b
-        .None => {
-            s.message = "No synced base snapshot available for ${path}"
-            return
-        }
-    }
-    let disk_bytes = std.bytes.of_str(disk_text)
-    if std.bytes.eq(base_bytes.view_of(), disk_bytes.view_of()) {
-        record_disk_meta(mut s, bid, path)
-        s.confirm_overwrite_pending = false
-        log_message(mut s, "No external changes on disk for ${path}")
-        return
-    }
-
-    let cur_text = s.buffers[bidx].rope.to_str()
-    let cur_bytes = std.bytes.of_str(cur_text)
-    let merged = merge_external_change_3way(
-        base_bytes.view_of(),
-        cur_bytes.view_of(),
-        disk_bytes.view_of(),
-        "buffer (unsaved)",
-        "disk (external)",
-    )
-
-    if merged.merged_text != cur_text {
-        let pidx = s.layout.active_index()
-        let active_pid = s.layout.active
-        let before_sels = s.layout.panes[pidx].selections.clone_sels()
-        let target_off = if merged.conflicts > 0 {
-            std.text.find(merged.merged_text, "<<<<<<<") ?? 0u64
-        } else {
-            clamp_char_boundary_str(merged.merged_text, before_sels.primary_sel().head)
-        }
-        let after_sels = typo.core.Selections.single(target_off)
-        let cur_len = s.buffers[bidx].rope.byte_len()
-        let cs = typo.core.ChangeSet.single(0, cur_len, move merged.merged_text)
-        let applied = try {
-            s.buffers[bidx].apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command)?
-            true
-        } catch {
-            typo.core.Error.OutOfBounds { .. }
-            | typo.core.Error.InvalidCharBoundary { .. }
-            | typo.core.Error.InvalidRange { .. }
-            | typo.core.Error.UnsortedEdits
-            | typo.core.Error.OverlappingEdits => false
-        }
-        if !applied {
-            log_message(mut s, "Failed to apply 3-way merge to ${path}")
-            return
-        }
-        s.layout.panes[pidx].selections = move after_sels
-        clamp_sibling_panes(mut s, bid, active_pid)
-        ensure_cursor_visible(mut s)
-    }
-
-    record_disk_meta(mut s, bid, path)
-    s.disk_base.insert(bid.raw, move disk_bytes)
-    let _ = s.external_warned_meta.remove(bid.raw)
-    s.confirm_overwrite_pending = false
-    refresh_visible_git_diffs(mut s)
-    queue_lsp_sync_for_buffer(mut s, bidx, false)
-
-    if merged.conflicts == 0 {
-        log_message(mut s, "Merged external changes cleanly (0 conflicts)")
-    } else {
-        log_message(mut s, "Merged external changes with ${merged.conflicts} conflict(s) — review markers before saving")
-    }
 }
 
 priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
@@ -709,16 +450,9 @@ priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
         }
         cands.push(PickerCandidate {
             label: item.path.clone()
-            detail: ""
             badge: item.xy.clone()
             search_text: "${item.xy} ${item.path}"
-            target_path: .Some(move target)
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
+            target: PickerTarget.File { path: move target }
             preview_text: .Some(move item.unified_diff)
         })
     }
@@ -733,91 +467,6 @@ priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
     }
     p.refilter()
     s.picker = .Some(move p)
-}
-
-priv fn open_git_buffer_diff(mut s: Session) needs { std.sys.Fs } {
-    let bidx = s.active_buffer_index()
-    let path = match s.buffers[bidx].path {
-        .Some(p) => p.clone()
-        .None => {
-            s.message = "Active buffer has no file path to diff"
-            return
-        }
-    }
-    let base = match s.git_ctx.head_blob_for(s.workspace_root, path) {
-        .Some(b) => b
-        .None => {
-            s.message = "Not inside a Git repository"
-            return
-        }
-    }
-    let cur_bytes = std.bytes.of_str(s.buffers[bidx].rope.to_str())
-    let diff_text = format_buffer_unified_diff(path, base.view_of(), cur_bytes.view_of())
-    let diff_name = "*diff: ${path}*"
-
-    let existing_idx: Option<u64> = for i: u64 in 0..s.buffers.len() {
-        if s.buffers[i].name == diff_name {
-            break .Some(i)
-        }
-    } else {
-        .None
-    }
-    let target_id = match existing_idx {
-        .Some(idx) => {
-            let bid = s.buffers[idx].id
-            s.buffers[idx] = typo.core.Buffer.new_readonly(bid, diff_name, diff_text)
-            bid
-        }
-        .None => {
-            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
-            s.next_buffer_id = s.next_buffer_id + 1
-            s.buffers.push(typo.core.Buffer.new_readonly(new_id, diff_name, diff_text))
-            new_id
-        }
-    }
-    switch_active_pane_to_buffer(mut s, target_id)
-    let pidx = s.layout.active_index()
-    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
-    s.layout.panes[pidx].scroll_line = 0
-    sync_pane_dimensions(mut s)
-    s.message = "Diff vs HEAD: ${path}"
-}
-
-priv fn jump_git_hunk(mut s: Session, forward: bool) needs { std.sys.Fs } {
-    let bidx = s.active_buffer_index()
-    let pidx = s.layout.active_index()
-    let diff_opt = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
-    let hunks = match move diff_opt {
-        .Some(d) => d.hunks
-        .None => {
-            s.message = "No Git diff for current buffer"
-            return
-        }
-    }
-    if hunks.is_empty() {
-        s.message = "No changes vs HEAD in this buffer"
-        return
-    }
-    let cur_line = s.buffers[bidx].rope.byte_to_line(s.layout.panes[pidx].selections.primary_sel().head) ?? 0
-    let target_line: u64 = if forward {
-        for h in hunks {
-            if h > cur_line {
-                break h
-            }
-        } else {
-            hunks[0]
-        }
-    } else {
-        let best: Option<u64> = .None
-        for h in hunks {
-            if h < cur_line {
-                best = .Some(h)
-            }
-        }
-        best ?? hunks[hunks.len() - 1]
-    }
-    let _ = jump_active_pane_to_line(mut s, target_line + 1)
-    s.message = "Git hunk (line ${target_line + 1})"
 }
 
 priv fn open_theme_picker(mut s: Session) {
@@ -847,13 +496,7 @@ pub fn greet(name: str) -> str {
             detail: info.description.clone()
             badge: if is_cur { "[active]" } else { "" }
             search_text: "${info.name} ${info.description}"
-            target_path: .None
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .Some(info.name.clone())
-            kill_index: .None
+            target: PickerTarget.Theme(info.name.clone())
             preview_text: .Some(sample_code.clone())
         })
         i = i + 1
@@ -938,15 +581,7 @@ priv fn open_language_picker(mut s: Session) {
             detail: move detail
             badge: if is_cur { "[active]" } else { "" }
             search_text: move search_text
-            target_path: .None
-            target_buffer: .Some(bid)
-            target_line: cur_line1
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
-            target_language: .Some(move target_val)
+            target: PickerTarget.Language { name: move target_val, buffer_id: bid, line: cur_line1 }
         })
         i = i + 1
     }
@@ -972,7 +607,7 @@ priv fn apply_live_theme_preview(mut s: Session) {
     if s.picker is .Some(p) {
         if p.kind == .Themes {
             if p.selected_candidate_index() is .Some(cidx) {
-                if p.candidates[cidx].target_theme is .Some(th) {
+                if p.candidates[cidx].target is PickerTarget.Theme(th) {
                     s.config.theme = th.clone()
                 }
             }
@@ -985,7 +620,7 @@ priv fn apply_live_picker_preview(mut s: Session) {
     if s.picker is .Some(p) {
         if p.kind == .Languages {
             if p.selected_candidate_index() is .Some(cidx) {
-                if p.candidates[cidx].target_language is .Some(lang) {
+                if p.candidates[cidx].target is PickerTarget.Language { name: lang, buffer_id: _, line: _ } {
                     if s.language_before_picker is .Some(lbp) {
                         if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
                             if lang.is_empty() {
@@ -1024,106 +659,99 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
     cancel_active_picker_search(mut s, is_async_picker_kind(p.kind))
     if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
-        if p.kind == .Extension {
-            let pid_opt = s.active_ext_picker_id
-            s.active_ext_picker_id = .None
-            if cand.ext_item_id is .Some(item_id) {
+        match cand.target {
+            PickerTarget.Extension(item_id) => {
+                let pid_opt = s.active_ext_picker_id
+                s.active_ext_picker_id = .None
                 let item_owned = item_id.clone()
                 if pid_opt is .Some(pid) {
                     run_extension_picker_by_id(mut s, pid, move item_owned)
                 }
             }
-            return
-        }
-        if cand.action_index is .Some(aidx) {
-            apply_code_action_at(mut s, aidx)
-            return
-        }
-        if cand.target_theme is .Some(th) {
-            s.config.theme = th.clone()
-            s.theme_before_picker = .None
-            log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")
-            return
-        }
-        if cand.target_language is .Some(lang) {
-            let target_bidx = match std.mem.take(mut s.language_before_picker) {
-                .Some(lbp) => s.find_buffer_index(lbp.buffer_id) ?? s.active_buffer_index()
-                .None => s.active_buffer_index()
+            PickerTarget.CodeAction(aidx) => {
+                apply_code_action_at(mut s, aidx)
             }
-            if lang.is_empty() {
-                s.buffers[target_bidx].language_override = .None
-                let detected = detect_language(s.buffers[target_bidx].name).mode_name
-                queue_lsp_sync_for_buffer(mut s, target_bidx, true)
-                log_message(mut s, "Language reset to auto-detect (${detected})")
-            } else {
-                let info = language_from_mode_name(lang)
-                let mode = info.mode_name.clone()
-                s.buffers[target_bidx].language_override = .Some(mode.clone())
-                queue_lsp_sync_for_buffer(mut s, target_bidx, true)
-                log_message(mut s, "Language set to ${mode}")
+            PickerTarget.Theme(th) => {
+                s.config.theme = th.clone()
+                s.theme_before_picker = .None
+                log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")
             }
-            return
-        }
-        if cand.target_command is .Some(cmd_name) {
-            s.memory.record_command(cmd_name)
-            run_command(mut s, cmd_name)
-            return
-        }
-        if cand.kill_index is .Some(kidx) {
-            let entries = s.kill_ring.entries_newest_first()
-            if kidx < entries.len() {
-                let pidx = s.layout.active_index()
-                let bidx = s.active_buffer_index()
-                let bid = s.buffers[bidx].id
-                let active_pid = s.layout.active
-                let sels = s.layout.panes[pidx].selections.clone_sels()
-                s.layout.panes[pidx].selections = s.buffers[bidx].yank(sels, entries[kidx]) ?? sels
-                clamp_sibling_panes(mut s, bid, active_pid)
-                refresh_visible_git_diffs(mut s)
-                queue_lsp_sync_for_buffer(mut s, bidx, false)
-                ensure_cursor_visible(mut s)
-            }
-            return
-        }
-        if cand.target_buffer is .Some(bid) {
-            switch_active_pane_to_buffer(mut s, bid)
-            if cand.target_line > 0 {
-                let _ = jump_active_pane_to_line(mut s, cand.target_line)
-            } else {
-                ensure_cursor_visible(mut s)
-            }
-            return
-        }
-        if cand.target_path is .Some(path) {
-            if p.kind == .Locations || p.kind == .Symbols {
-                let line_0 = if cand.target_line > 0 { cand.target_line - 1 } else { 0 }
-                jump_to_lsp_location(mut s, path, line_0, cand.target_col_u16)
-                return
-            }
-            let opened = try {
-                s.open_file(path)?
-                true
-            } catch {
-                std.sys.IoError { .. } | std.Malformed { .. } => {
-                    log_message(mut s, "Could not open ${path}")
-                    false
+            PickerTarget.Language { name: lang, buffer_id: _, line: _ } => {
+                let target_bidx = match std.mem.take(mut s.language_before_picker) {
+                    .Some(lbp) => s.find_buffer_index(lbp.buffer_id) ?? s.active_buffer_index()
+                    .None => s.active_buffer_index()
+                }
+                if lang.is_empty() {
+                    s.buffers[target_bidx].language_override = .None
+                    let detected = detect_language(s.buffers[target_bidx].name).mode_name
+                    queue_lsp_sync_for_buffer(mut s, target_bidx, true)
+                    log_message(mut s, "Language reset to auto-detect (${detected})")
+                } else {
+                    let info = language_from_mode_name(lang)
+                    let mode = info.mode_name.clone()
+                    s.buffers[target_bidx].language_override = .Some(mode.clone())
+                    queue_lsp_sync_for_buffer(mut s, target_bidx, true)
+                    log_message(mut s, "Language set to ${mode}")
                 }
             }
-            if opened && cand.target_line > 0 {
-                let _ = jump_active_pane_to_line(mut s, cand.target_line)
+            PickerTarget.Command(cmd_name) => {
+                s.memory.record_command(cmd_name)
+                run_command(mut s, cmd_name)
             }
-            return
-        }
-        if p.kind == .GitLog {
-            if cand.preview_text is .Some(commit_text) {
-                let buf_name = "*commit: ${cand.label}*"
-                let new_id = typo.core.BufferId { raw: s.next_buffer_id }
-                s.next_buffer_id = s.next_buffer_id + 1
-                s.buffers.push(typo.core.Buffer.new_readonly(new_id, buf_name, commit_text))
-                switch_active_pane_to_buffer(mut s, new_id)
-                sync_pane_dimensions(mut s)
+            PickerTarget.KillRing(kidx) => {
+                let entries = s.kill_ring.entries_newest_first()
+                if kidx < entries.len() {
+                    let pidx = s.layout.active_index()
+                    let bidx = s.active_buffer_index()
+                    let bid = s.buffers[bidx].id
+                    let active_pid = s.layout.active
+                    let sels = s.layout.panes[pidx].selections.clone_sels()
+                    s.layout.panes[pidx].selections = s.buffers[bidx].yank(sels, entries[kidx]) ?? sels
+                    clamp_sibling_panes(mut s, bid, active_pid)
+                    refresh_visible_git_diffs(mut s)
+                    queue_lsp_sync_for_buffer(mut s, bidx, false)
+                    ensure_cursor_visible(mut s)
+                }
             }
-            return
+            PickerTarget.Buffer { id: bid, line } => {
+                switch_active_pane_to_buffer(mut s, bid)
+                if line > 0 {
+                    let _ = jump_active_pane_to_line(mut s, line)
+                } else {
+                    ensure_cursor_visible(mut s)
+                }
+            }
+            PickerTarget.File { path, line, col_u16 } => {
+                if p.kind == .Locations || p.kind == .Symbols {
+                    let line_0 = if line > 0 { line - 1 } else { 0 }
+                    jump_to_lsp_location(mut s, path, line_0, col_u16)
+                    return
+                }
+                let opened = try {
+                    s.open_file(path)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } | std.Malformed { .. } => {
+                        log_message(mut s, "Could not open ${path}")
+                        false
+                    }
+                }
+                if opened && line > 0 {
+                    let _ = jump_active_pane_to_line(mut s, line)
+                }
+            }
+            PickerTarget.ReadOnlyPreview => {
+                if p.kind == .GitLog {
+                    if cand.preview_text is .Some(commit_text) {
+                        let buf_name = "*commit: ${cand.label}*"
+                        let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+                        s.next_buffer_id = s.next_buffer_id + 1
+                        s.buffers.push(typo.core.Buffer.new_readonly(new_id, buf_name, commit_text))
+                        switch_active_pane_to_buffer(mut s, new_id)
+                        sync_pane_dimensions(mut s)
+                    }
+                }
+            }
         }
     } else if p.kind == .FindFile && !p.query.is_empty() {
         let _ = try {

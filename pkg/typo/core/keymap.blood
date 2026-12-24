@@ -52,6 +52,30 @@ pub fn KeyEvent.ctrl_meta(c: u32) -> KeyEvent {
     KeyEvent { code: KeyCode.Char(c), mods: KeyMods { ctrl: true, meta: true } }
 }
 
+priv fn first_scalar(s: str) -> u32 {
+    for c in s.chars() {
+        return c
+    }
+    0u32
+}
+
+/// Readable character key constructors (e.g. `KeyEvent.ctrl_ch("g")`, `KeyEvent.meta_ch("x")`).
+pub fn KeyEvent.ch(s: str) -> KeyEvent {
+    KeyEvent.char_key(first_scalar(s))
+}
+
+pub fn KeyEvent.ctrl_ch(s: str) -> KeyEvent {
+    KeyEvent.ctrl(first_scalar(s))
+}
+
+pub fn KeyEvent.meta_ch(s: str) -> KeyEvent {
+    KeyEvent.meta(first_scalar(s))
+}
+
+pub fn KeyEvent.ctrl_meta_ch(s: str) -> KeyEvent {
+    KeyEvent.ctrl_meta(first_scalar(s))
+}
+
 pub fn KeyEvent.format_label(ev: KeyEvent) -> str {
     let out = ""
     if ev.mods.ctrl {
@@ -355,32 +379,32 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     let km = KeymapTrie.new()
 
     // Core motion chords
-    km.bind(KeyEvent.ctrl(102), "cursor.char-forward", "Forward char")        // C-f
-    km.bind(KeyEvent.ctrl(98), "cursor.char-backward", "Backward char")      // C-b
-    km.bind(KeyEvent.ctrl(110), "cursor.line-down", "Next line")             // C-n
-    km.bind(KeyEvent.ctrl(112), "cursor.line-up", "Previous line")           // C-p
-    km.bind(KeyEvent.ctrl(97), "cursor.line-start", "Line start")            // C-a
-    km.bind(KeyEvent.ctrl(101), "cursor.line-end", "Line end")               // C-e
-    km.bind(KeyEvent.meta(102), "cursor.word-forward", "Forward word")       // M-f
-    km.bind(KeyEvent.meta(98), "cursor.word-backward", "Backward word")      // M-b
-    km.bind(KeyEvent.meta(97), "cursor.sentence-backward", "Backward sentence") // M-a
-    km.bind(KeyEvent.meta(101), "cursor.sentence-forward", "Forward sentence")  // M-e
-    km.bind(KeyEvent.meta(123), "cursor.paragraph-backward", "Backward paragraph") // M-{
-    km.bind(KeyEvent.meta(125), "cursor.paragraph-forward", "Forward paragraph")   // M-}
-    km.bind(KeyEvent.meta(109), "cursor.back-to-indentation", "Back to indentation") // M-m
-    km.bind(KeyEvent.meta(106), "goto.word", "Jump to word")                         // M-j
-    km.bind(KeyEvent.meta(93), "cursor.match-bracket", "Jump to matching bracket")   // M-]
-    km.bind(KeyEvent.meta(114), "cursor.window-line-cycle", "Move to window line")   // M-r
-    km.bind(KeyEvent.ctrl_meta(97), "ast.prev-definition", "Prev function/struct")   // C-M-a
-    km.bind(KeyEvent.ctrl_meta(101), "ast.next-definition", "Next function/struct")  // C-M-e
-    km.bind(KeyEvent.ctrl_meta(104), "ast.select-function", "Select function/struct") // C-M-h
-    km.bind(KeyEvent.ctrl_meta(110), "ast.next-sibling", "Next AST sibling")         // C-M-n
-    km.bind(KeyEvent.ctrl_meta(112), "ast.prev-sibling", "Prev AST sibling")         // C-M-p
-    km.bind(KeyEvent.ctrl(118), "cursor.page-down", "Page down")             // C-v
-    km.bind(KeyEvent.meta(118), "cursor.page-up", "Page up")                 // M-v
-    km.bind(KeyEvent.meta(60), "cursor.buffer-start", "Buffer start")        // M-<
-    km.bind(KeyEvent.meta(62), "cursor.buffer-end", "Buffer end")            // M->
-    km.bind(KeyEvent.ctrl(108), "view.recenter", "Recenter viewport")        // C-l
+    km.bind(KeyEvent.ctrl_ch("f"), "cursor.char-forward", "Forward char")
+    km.bind(KeyEvent.ctrl_ch("b"), "cursor.char-backward", "Backward char")
+    km.bind(KeyEvent.ctrl_ch("n"), "cursor.line-down", "Next line")
+    km.bind(KeyEvent.ctrl_ch("p"), "cursor.line-up", "Previous line")
+    km.bind(KeyEvent.ctrl_ch("a"), "cursor.line-start", "Line start")
+    km.bind(KeyEvent.ctrl_ch("e"), "cursor.line-end", "Line end")
+    km.bind(KeyEvent.meta_ch("f"), "cursor.word-forward", "Forward word")
+    km.bind(KeyEvent.meta_ch("b"), "cursor.word-backward", "Backward word")
+    km.bind(KeyEvent.meta_ch("a"), "cursor.sentence-backward", "Backward sentence")
+    km.bind(KeyEvent.meta_ch("e"), "cursor.sentence-forward", "Forward sentence")
+    km.bind(KeyEvent.meta_ch("{"), "cursor.paragraph-backward", "Backward paragraph")
+    km.bind(KeyEvent.meta_ch("}"), "cursor.paragraph-forward", "Forward paragraph")
+    km.bind(KeyEvent.meta_ch("m"), "cursor.back-to-indentation", "Back to indentation")
+    km.bind(KeyEvent.meta_ch("j"), "goto.word", "Jump to word")
+    km.bind(KeyEvent.meta_ch("]"), "cursor.match-bracket", "Jump to matching bracket")
+    km.bind(KeyEvent.meta_ch("r"), "cursor.window-line-cycle", "Move to window line")
+    km.bind(KeyEvent.ctrl_meta_ch("a"), "ast.prev-definition", "Prev function/struct")
+    km.bind(KeyEvent.ctrl_meta_ch("e"), "ast.next-definition", "Next function/struct")
+    km.bind(KeyEvent.ctrl_meta_ch("h"), "ast.select-function", "Select function/struct")
+    km.bind(KeyEvent.ctrl_meta_ch("n"), "ast.next-sibling", "Next AST sibling")
+    km.bind(KeyEvent.ctrl_meta_ch("p"), "ast.prev-sibling", "Prev AST sibling")
+    km.bind(KeyEvent.ctrl_ch("v"), "cursor.page-down", "Page down")
+    km.bind(KeyEvent.meta_ch("v"), "cursor.page-up", "Page up")
+    km.bind(KeyEvent.meta_ch("<"), "cursor.buffer-start", "Buffer start")
+    km.bind(KeyEvent.meta_ch(">"), "cursor.buffer-end", "Buffer end")
+    km.bind(KeyEvent.ctrl_ch("l"), "view.recenter", "Recenter viewport")
 
     // Standard & modified navigation keys
     km.bind(KeyEvent.plain(.Right), "cursor.char-forward", "Forward char")
@@ -403,133 +427,133 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.plain(.Tab), "edit.tab", "Indent / tab")
     km.bind(KeyEvent.plain(.Backspace), "edit.delete-backward", "Delete backward")
     km.bind(KeyEvent.plain(.Delete), "edit.delete-forward", "Delete forward")
-    km.bind(KeyEvent.ctrl(100), "edit.delete-forward", "Delete forward")     // C-d
-    km.bind(KeyEvent.meta(100), "edit.kill-word-forward", "Kill word")       // M-d
+    km.bind(KeyEvent.ctrl_ch("d"), "edit.delete-forward", "Delete forward")
+    km.bind(KeyEvent.meta_ch("d"), "edit.kill-word-forward", "Kill word")
     km.bind(KeyEvent { code: .Backspace, mods: KeyMods { meta: true } }, "edit.kill-word-backward", "Kill word backward")
-    km.bind(KeyEvent.ctrl(107), "edit.kill-line", "Kill to line end")        // C-k
-    km.bind(KeyEvent.ctrl(32), "selection.toggle-mark", "Set / toggle mark") // C-Space
-    km.bind(KeyEvent.ctrl(119), "edit.kill-region", "Kill region")           // C-w
-    km.bind(KeyEvent.meta(119), "edit.copy-region", "Copy region")           // M-w
-    km.bind(KeyEvent.ctrl(121), "edit.yank", "Yank")                         // C-y
-    km.bind(KeyEvent.meta(121), "edit.yank-picker", "Kill ring picker")      // M-y
-    km.bind(KeyEvent.ctrl(47), "edit.undo", "Undo")                          // C-/
-    km.bind(KeyEvent.ctrl(95), "edit.undo", "Undo")                          // C-_
-    km.bind(KeyEvent.ctrl_meta(47), "edit.redo", "Redo")                     // C-M-/
-    km.bind(KeyEvent.ctrl_meta(95), "edit.redo", "Redo")                     // C-M-_
-    km.bind(KeyEvent.meta(59), "edit.comment-dwim", "Comment / uncomment")   // M-;
-    km.bind(KeyEvent.meta(113), "edit.fill-paragraph", "Fill paragraph")     // M-q
-    km.bind(KeyEvent.meta(94), "edit.join-line", "Join line")                // M-^
-    km.bind(KeyEvent.meta(108), "edit.downcase-word", "Downcase word")       // M-l
-    km.bind(KeyEvent.meta(117), "edit.upcase-word", "Upcase word")           // M-u
-    km.bind(KeyEvent.meta(99), "edit.capitalize-word", "Capitalize word")    // M-c
-    km.bind(KeyEvent.ctrl(116), "edit.transpose-chars", "Transpose chars")   // C-t
-    km.bind(KeyEvent.ctrl(111), "edit.open-line", "Open line")               // C-o
-    km.bind(KeyEvent.meta(124), "edit.shell-pipe", "Pipe through shell")     // M-|
-    km.bind(KeyEvent.meta(33), "edit.shell-insert", "Insert shell output")   // M-!
+    km.bind(KeyEvent.ctrl_ch("k"), "edit.kill-line", "Kill to line end")
+    km.bind(KeyEvent.ctrl_ch(" "), "selection.toggle-mark", "Set / toggle mark")
+    km.bind(KeyEvent.ctrl_ch("w"), "edit.kill-region", "Kill region")
+    km.bind(KeyEvent.meta_ch("w"), "edit.copy-region", "Copy region")
+    km.bind(KeyEvent.ctrl_ch("y"), "edit.yank", "Yank")
+    km.bind(KeyEvent.meta_ch("y"), "edit.yank-picker", "Kill ring picker")
+    km.bind(KeyEvent.ctrl_ch("/"), "edit.undo", "Undo")
+    km.bind(KeyEvent.ctrl_ch("_"), "edit.undo", "Undo")
+    km.bind(KeyEvent.ctrl_meta_ch("/"), "edit.redo", "Redo")
+    km.bind(KeyEvent.ctrl_meta_ch("_"), "edit.redo", "Redo")
+    km.bind(KeyEvent.meta_ch(";"), "edit.comment-dwim", "Comment / uncomment")
+    km.bind(KeyEvent.meta_ch("q"), "edit.fill-paragraph", "Fill paragraph")
+    km.bind(KeyEvent.meta_ch("^"), "edit.join-line", "Join line")
+    km.bind(KeyEvent.meta_ch("l"), "edit.downcase-word", "Downcase word")
+    km.bind(KeyEvent.meta_ch("u"), "edit.upcase-word", "Upcase word")
+    km.bind(KeyEvent.meta_ch("c"), "edit.capitalize-word", "Capitalize word")
+    km.bind(KeyEvent.ctrl_ch("t"), "edit.transpose-chars", "Transpose chars")
+    km.bind(KeyEvent.ctrl_ch("o"), "edit.open-line", "Open line")
+    km.bind(KeyEvent.meta_ch("|"), "edit.shell-pipe", "Pipe through shell")
+    km.bind(KeyEvent.meta_ch("!"), "edit.shell-insert", "Insert shell output")
 
     // Command palette, search, xref & cancel
-    km.bind(KeyEvent.meta(120), "editor.command-palette", "Command palette") // M-x
-    km.bind(KeyEvent.meta(37), "search.query-replace", "Query replace")      // M-%
-    km.bind(KeyEvent.ctrl_meta(37), "search.query-replace-regex", "Query replace regex") // C-M-%
-    km.bind(KeyEvent.meta(46), "lsp.definition", "Goto definition")          // M-.
-    km.bind(KeyEvent.meta(44), "lsp.jump-back", "Jump back")                 // M-,
-    km.bind(KeyEvent.meta(47), "lsp.complete", "Complete at point")          // M-/
-    km.bind(KeyEvent { code: .Tab, mods: KeyMods { meta: true } }, "lsp.complete", "Complete at point") // M-Tab
-    km.bind(KeyEvent.ctrl(115), "search.forward", "Search forward")          // C-s
-    km.bind(KeyEvent.ctrl(114), "search.backward", "Search backward")        // C-r
-    km.bind(KeyEvent.ctrl(103), "editor.quit-action", "Cancel / quit mode")  // C-g
+    km.bind(KeyEvent.meta_ch("x"), "editor.command-palette", "Command palette")
+    km.bind(KeyEvent.meta_ch("%"), "search.query-replace", "Query replace")
+    km.bind(KeyEvent.ctrl_meta_ch("%"), "search.query-replace-regex", "Query replace regex")
+    km.bind(KeyEvent.meta_ch("."), "lsp.definition", "Goto definition")
+    km.bind(KeyEvent.meta_ch(","), "lsp.jump-back", "Jump back")
+    km.bind(KeyEvent.meta_ch("/"), "lsp.complete", "Complete at point")
+    km.bind(KeyEvent { code: .Tab, mods: KeyMods { meta: true } }, "lsp.complete", "Complete at point")
+    km.bind(KeyEvent.ctrl_ch("s"), "search.forward", "Search forward")
+    km.bind(KeyEvent.ctrl_ch("r"), "search.backward", "Search backward")
+    km.bind(KeyEvent.ctrl_ch("g"), "editor.quit-action", "Cancel / quit mode")
 
     // Nested C-x p project submenu
     let cxp = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    cxp.insert(KeyEvent.char_key(102), KeyBinding.Command { name: "project.find-file", title: "Find project file" })
-    cxp.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "project.grep", title: "Project grep" })
-    cxp.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
-    cxp.insert(KeyEvent.char_key(99), KeyBinding.Command { name: "compile", title: "Compile" })
-    cxp.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "compile.in-dir", title: "Compile in dir" })
-    cxp.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "compile.recompile", title: "Recompile" })
-    cxp.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "term", title: "Terminal" })
-    cxp.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "term.toggle-mode", title: "Term char/line mode" })
+    cxp.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "project.find-file", title: "Find project file" })
+    cxp.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "project.grep", title: "Project grep" })
+    cxp.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
+    cxp.insert(KeyEvent.ch("c"), KeyBinding.Command { name: "compile", title: "Compile" })
+    cxp.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "compile.in-dir", title: "Compile in dir" })
+    cxp.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "compile.recompile", title: "Recompile" })
+    cxp.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "term", title: "Terminal" })
+    cxp.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "term.toggle-mode", title: "Term char/line mode" })
 
     // Nested C-x v Git submenu
     let cxv = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    cxv.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "git.status", title: "Changed files" })
-    cxv.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "git.diff", title: "Buffer diff" })
-    cxv.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "git.log", title: "Commit log" })
-    cxv.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "buffer.merge-external", title: "Merge external" })
-    cxv.insert(KeyEvent.char_key(93), KeyBinding.Command { name: "git.next-hunk", title: "Next hunk" })
-    cxv.insert(KeyEvent.char_key(91), KeyBinding.Command { name: "git.prev-hunk", title: "Previous hunk" })
-    cxv.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "git.refresh", title: "Refresh Git" })
+    cxv.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "git.status", title: "Changed files" })
+    cxv.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "git.diff", title: "Buffer diff" })
+    cxv.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "git.log", title: "Commit log" })
+    cxv.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "buffer.merge-external", title: "Merge external" })
+    cxv.insert(KeyEvent.ch("]"), KeyBinding.Command { name: "git.next-hunk", title: "Next hunk" })
+    cxv.insert(KeyEvent.ch("["), KeyBinding.Command { name: "git.prev-hunk", title: "Previous hunk" })
+    cxv.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "git.refresh", title: "Refresh Git" })
 
     // C-x global prefix
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    cx.insert(KeyEvent.ctrl(102), KeyBinding.Command { name: "file.find", title: "Find file" })
-    cx.insert(KeyEvent.ctrl(115), KeyBinding.Command { name: "file.save", title: "Save buffer" })
-    cx.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "file.save-all", title: "Save all buffers" })
-    cx.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
-    cx.insert(KeyEvent.char_key(107), KeyBinding.Command { name: "buffer.kill", title: "Kill buffer" })
-    cx.insert(KeyEvent.char_key(50), KeyBinding.Command { name: "window.split-horizontal", title: "Split horizontal" })
-    cx.insert(KeyEvent.char_key(51), KeyBinding.Command { name: "window.split-vertical", title: "Split vertical" })
-    cx.insert(KeyEvent.char_key(48), KeyBinding.Command { name: "window.close", title: "Close pane" })
-    cx.insert(KeyEvent.char_key(49), KeyBinding.Command { name: "window.only", title: "Only this pane" })
-    cx.insert(KeyEvent.char_key(111), KeyBinding.Command { name: "window.other", title: "Other pane" })
-    cx.insert(KeyEvent.char_key(112), KeyBinding.Prefix { title: "Project", children: move cxp })
-    cx.insert(KeyEvent.char_key(118), KeyBinding.Prefix { title: "Git", children: move cxv })
-    cx.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
-    cx.insert(KeyEvent.char_key(119), KeyBinding.Command { name: "view.toggle-soft-wrap", title: "Toggle soft wrap" })
-    cx.insert(KeyEvent.char_key(44), KeyBinding.Command { name: "config.open", title: "Open config" })
-    cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
-    cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
-    cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
-    cx.insert(KeyEvent.char_key(96), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
-    cx.insert(KeyEvent.char_key(40), KeyBinding.Command { name: "macro.start", title: "Start macro" })
-    cx.insert(KeyEvent.char_key(41), KeyBinding.Command { name: "macro.stop", title: "Stop macro" })
-    cx.insert(KeyEvent.char_key(101), KeyBinding.Command { name: "macro.call-last", title: "Call last macro" })
-    cx.insert(KeyEvent.ctrl(99), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
-    km.bind_prefix(KeyEvent.ctrl(120), "Global (C-x)", move cx)
+    cx.insert(KeyEvent.ctrl_ch("f"), KeyBinding.Command { name: "file.find", title: "Find file" })
+    cx.insert(KeyEvent.ctrl_ch("s"), KeyBinding.Command { name: "file.save", title: "Save buffer" })
+    cx.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "file.save-all", title: "Save all buffers" })
+    cx.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
+    cx.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "buffer.kill", title: "Kill buffer" })
+    cx.insert(KeyEvent.ch("2"), KeyBinding.Command { name: "window.split-horizontal", title: "Split horizontal" })
+    cx.insert(KeyEvent.ch("3"), KeyBinding.Command { name: "window.split-vertical", title: "Split vertical" })
+    cx.insert(KeyEvent.ch("0"), KeyBinding.Command { name: "window.close", title: "Close pane" })
+    cx.insert(KeyEvent.ch("1"), KeyBinding.Command { name: "window.only", title: "Only this pane" })
+    cx.insert(KeyEvent.ch("o"), KeyBinding.Command { name: "window.other", title: "Other pane" })
+    cx.insert(KeyEvent.ch("p"), KeyBinding.Prefix { title: "Project", children: move cxp })
+    cx.insert(KeyEvent.ch("v"), KeyBinding.Prefix { title: "Git", children: move cxv })
+    cx.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
+    cx.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "view.toggle-soft-wrap", title: "Toggle soft wrap" })
+    cx.insert(KeyEvent.ch(","), KeyBinding.Command { name: "config.open", title: "Open config" })
+    cx.insert(KeyEvent.ctrl_ch("x"), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
+    cx.insert(KeyEvent.ch("u"), KeyBinding.Command { name: "edit.undo", title: "Undo" })
+    cx.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
+    cx.insert(KeyEvent.ch("`"), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
+    cx.insert(KeyEvent.ch("("), KeyBinding.Command { name: "macro.start", title: "Start macro" })
+    cx.insert(KeyEvent.ch(")"), KeyBinding.Command { name: "macro.stop", title: "Stop macro" })
+    cx.insert(KeyEvent.ch("e"), KeyBinding.Command { name: "macro.call-last", title: "Call last macro" })
+    cx.insert(KeyEvent.ctrl_ch("c"), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
+    km.bind_prefix(KeyEvent.ctrl_ch("x"), "Global (C-x)", move cx)
 
     // M-s search & multi-cursor prefix
     let ms = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    ms.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "project.grep", title: "Project grep" })
-    ms.insert(KeyEvent.char_key(111), KeyBinding.Command { name: "search.occur", title: "Occur (buffer lines)" })
-    ms.insert(KeyEvent.char_key(110), KeyBinding.Command { name: "cursor.add-next-match", title: "Add cursor next match" })
-    ms.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "cursor.select-regex", title: "Select regex matches" })
-    ms.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "cursor.split-lines", title: "Split region into lines" })
-    ms.insert(KeyEvent.char_key(106), KeyBinding.Command { name: "goto.word-add-cursor", title: "Jump add cursor" })
-    km.bind_prefix(KeyEvent.meta(115), "Search & Cursors (M-s)", move ms)
+    ms.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "project.grep", title: "Project grep" })
+    ms.insert(KeyEvent.ch("o"), KeyBinding.Command { name: "search.occur", title: "Occur (buffer lines)" })
+    ms.insert(KeyEvent.ch("n"), KeyBinding.Command { name: "cursor.add-next-match", title: "Add cursor next match" })
+    ms.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "cursor.select-regex", title: "Select regex matches" })
+    ms.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "cursor.split-lines", title: "Split region into lines" })
+    ms.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "goto.word-add-cursor", title: "Jump add cursor" })
+    km.bind_prefix(KeyEvent.meta_ch("s"), "Search & Cursors (M-s)", move ms)
 
     // M-g goto prefix
     let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
-    mg.insert(KeyEvent.char_key(106), KeyBinding.Command { name: "goto.word", title: "Jump to word" })
-    mg.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.definition", title: "Goto definition" })
-    mg.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "lsp.jump-back", title: "Jump back" })
-    mg.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "lsp.references", title: "References" })
-    mg.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "lsp.document-symbols", title: "Document symbols" })
-    mg.insert(KeyEvent.char_key(119), KeyBinding.Command { name: "lsp.workspace-symbols", title: "Workspace symbols" })
-    mg.insert(KeyEvent.char_key(110), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
-    mg.insert(KeyEvent.char_key(112), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
-    mg.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
-    mg.insert(KeyEvent.char_key(62), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
-    mg.insert(KeyEvent.meta(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
-    mg.insert(KeyEvent.meta(110), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
-    mg.insert(KeyEvent.meta(112), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
-    km.bind_prefix(KeyEvent.meta(103), "Goto (M-g)", move mg)
+    mg.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "goto.word", title: "Jump to word" })
+    mg.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "lsp.definition", title: "Goto definition" })
+    mg.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "lsp.jump-back", title: "Jump back" })
+    mg.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "lsp.references", title: "References" })
+    mg.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "lsp.document-symbols", title: "Document symbols" })
+    mg.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "lsp.workspace-symbols", title: "Workspace symbols" })
+    mg.insert(KeyEvent.ch("n"), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
+    mg.insert(KeyEvent.ch("p"), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
+    mg.insert(KeyEvent.ch("<"), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
+    mg.insert(KeyEvent.ch(">"), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
+    mg.insert(KeyEvent.meta_ch("g"), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.meta_ch("n"), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
+    mg.insert(KeyEvent.meta_ch("p"), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
+    km.bind_prefix(KeyEvent.meta_ch("g"), "Goto (M-g)", move mg)
 
     // C-c mode-local & LSP prefix
     let cc = std.OrderedMap.new<KeyEvent, KeyBinding>()
-    cc.insert(KeyEvent.char_key(97), KeyBinding.Command { name: "lsp.code-actions", title: "Code actions" })
-    cc.insert(KeyEvent.char_key(99), KeyBinding.Command { name: "lsp.complete", title: "Complete at point" })
-    cc.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.diagnostics", title: "Diagnostics picker" })
-    cc.insert(KeyEvent.char_key(101), KeyBinding.Command { name: "ast.expand-selection", title: "Expand AST selection" })
-    cc.insert(KeyEvent.char_key(69), KeyBinding.Command { name: "ast.shrink-selection", title: "Shrink AST selection" })
-    cc.insert(KeyEvent.char_key(102), KeyBinding.Command { name: "lsp.format", title: "Format buffer" })
-    cc.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
-    cc.insert(KeyEvent.char_key(107), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
-    cc.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
-    cc.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "lsp.rename", title: "Rename symbol" })
-    cc.insert(KeyEvent.char_key(62), KeyBinding.Command { name: "edit.indent-region", title: "Indent lines" })
-    cc.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "edit.dedent-region", title: "Dedent lines" })
-    km.bind_prefix(KeyEvent.ctrl(99), "LSP & Code (C-c)", move cc)
+    cc.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "lsp.code-actions", title: "Code actions" })
+    cc.insert(KeyEvent.ch("c"), KeyBinding.Command { name: "lsp.complete", title: "Complete at point" })
+    cc.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "lsp.diagnostics", title: "Diagnostics picker" })
+    cc.insert(KeyEvent.ch("e"), KeyBinding.Command { name: "ast.expand-selection", title: "Expand AST selection" })
+    cc.insert(KeyEvent.ch("E"), KeyBinding.Command { name: "ast.shrink-selection", title: "Shrink AST selection" })
+    cc.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "lsp.format", title: "Format buffer" })
+    cc.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
+    cc.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
+    cc.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
+    cc.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "lsp.rename", title: "Rename symbol" })
+    cc.insert(KeyEvent.ch(">"), KeyBinding.Command { name: "edit.indent-region", title: "Indent lines" })
+    cc.insert(KeyEvent.ch("<"), KeyBinding.Command { name: "edit.dedent-region", title: "Dedent lines" })
+    km.bind_prefix(KeyEvent.ctrl_ch("c"), "LSP & Code (C-c)", move cc)
 
     km
 }

@@ -1,20 +1,5 @@
 namespace typo.server
 
-priv fn rope_byte_opt(rope: typo.core.Rope, idx: u64) -> Option<u8> {
-    if idx >= rope.byte_len() {
-        return .None
-    }
-    try {
-        .Some(rope.byte_at(idx)?)
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => .None
-    }
-}
-
 priv fn collapsed_sel(pos: u64) -> typo.core.Selection {
     typo.core.Selection { anchor: pos, head: pos, active: false, sticky_col: 0 }
 }
@@ -37,20 +22,12 @@ priv fn autopair_is_quote(ch: u32) -> bool {
     ch == 34u32 || ch == 39u32 || ch == 96u32
 }
 
-priv fn autopair_is_ident_byte(b: u8) -> bool {
-    (b >= 48u8 && b <= 57u8)
-        || (b >= 65u8 && b <= 90u8)
-        || (b >= 97u8 && b <= 122u8)
-        || b == 95u8
-        || b >= 128u8
-}
-
 priv fn autopair_can_open_before(next_byte: Option<u8>, is_quote: bool) -> bool {
     match next_byte {
         .None => true
         .Some(b) => {
             if is_quote {
-                !autopair_is_ident_byte(b) && b != 34u8 && b != 39u8 && b != 96u8
+                !typo.core.is_word_byte(b) && b != 34u8 && b != 39u8 && b != 96u8
             } else {
                 b == 32u8
                     || b == 9u8
@@ -76,7 +53,7 @@ priv fn autopair_can_open_quote_after(prev_byte: Option<u8>, quote_ch: u32, lang
                 // Escaped quote (\" or \')
                 return false
             }
-            if autopair_is_ident_byte(b) || b == 34u8 || b == 39u8 || b == 96u8 {
+            if typo.core.is_word_byte(b) || b == 34u8 || b == 39u8 || b == 96u8 {
                 return false
             }
             if quote_ch == 39u32 && (lang == "blood" || lang == "rust") && (b == 60u8 || b == 38u8) {
@@ -95,25 +72,14 @@ priv fn sort_selection_indices_by_start(sels: typo.core.Selections) -> Vec<u64> 
         order.push(i)
         i = i + 1
     }
-    let k: u64 = 1
-    while k < order.len() {
-        let cur = order[k]
-        let cur_start = sels.items[cur].start()
-        let cur_end = sels.items[cur].end()
-        let j = k
-        while j > 0 {
-            let prev = order[j - 1]
-            let ps = sels.items[prev].start()
-            let pe = sels.items[prev].end()
-            if ps > cur_start || (ps == cur_start && pe > cur_end) {
-                let _ = std.Vec.replace(mut order, j, prev) ?? 0
-                j = j - 1
-            } else {
-                break
-            }
-        }
-        let _ = std.Vec.replace(mut order, j, cur) ?? 0
-        k = k + 1
+    order.sort_by { a, b =>
+        let sa = sels.items[a].start()
+        let sb = sels.items[b].start()
+        if sa < sb { Ordering.Less }
+        else if sa > sb { Ordering.Greater }
+        else if sels.items[a].end() < sels.items[b].end() { Ordering.Less }
+        else if sels.items[a].end() > sels.items[b].end() { Ordering.Greater }
+        else { Ordering.Equal }
     }
     order
 }
@@ -199,17 +165,8 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
             }
         }
         let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
-        let ok = try {
-            let cs = typo.core.ChangeSet { edits: move edits }
-            s.buffers[bidx].apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
-            true
-        } catch {
-            typo.core.Error.OutOfBounds { .. }
-            | typo.core.Error.InvalidCharBoundary { .. }
-            | typo.core.Error.InvalidRange { .. }
-            | typo.core.Error.UnsortedEdits
-            | typo.core.Error.OverlappingEdits => false
-        }
+        let cs = typo.core.ChangeSet { edits: move edits }
+        let ok = s.buffers[bidx].try_apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)
         if ok {
             s.kill_ring.break_chain()
             s.layout.panes[pidx].recenter_phase = 0u8
@@ -229,7 +186,7 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
     if is_closing {
         let ch_byte = ch.to_u8()
         let all_match_next = for sel in sels.items {
-            match rope_byte_opt(s.buffers[bidx].rope, sel.head) {
+            match s.buffers[bidx].rope.try_byte_at(sel.head) {
                 .Some(b) => {
                     if b != ch_byte {
                         break false
@@ -265,12 +222,12 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
     let is_quote = autopair_is_quote(ch)
     let lang = buffer_language(s.buffers[bidx]).mode_name
     let all_can_open = for sel in sels.items {
-        let next_b = rope_byte_opt(s.buffers[bidx].rope, sel.head)
+        let next_b = s.buffers[bidx].rope.try_byte_at(sel.head)
         if !autopair_can_open_before(next_b, is_quote) {
             break false
         }
         if is_quote {
-            let prev_b: Option<u8> = if sel.head > 0 { rope_byte_opt(s.buffers[bidx].rope, sel.head - 1) } else { .None }
+            let prev_b: Option<u8> = if sel.head > 0 { s.buffers[bidx].rope.try_byte_at(sel.head - 1) } else { .None }
             if !autopair_can_open_quote_after(prev_b, ch, lang) {
                 break false
             }
@@ -315,17 +272,8 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
         }
     }
     let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
-    let ok = try {
-        let cs = typo.core.ChangeSet { edits: move edits }
-        s.buffers[bidx].apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)
     if ok {
         s.kill_ring.break_chain()
         s.layout.panes[pidx].recenter_phase = 0u8
@@ -363,11 +311,11 @@ priv fn try_autopair_backspace(mut s: Session, bidx: u64, pidx: u64) -> bool nee
         if sel.head == 0 {
             break false
         }
-        let prev_b = match rope_byte_opt(s.buffers[bidx].rope, sel.head - 1) {
+        let prev_b = match s.buffers[bidx].rope.try_byte_at(sel.head - 1) {
             .Some(b) => b
             .None => break false
         }
-        let next_b = match rope_byte_opt(s.buffers[bidx].rope, sel.head) {
+        let next_b = match s.buffers[bidx].rope.try_byte_at(sel.head) {
             .Some(b) => b
             .None => break false
         }
@@ -409,17 +357,8 @@ priv fn try_autopair_backspace(mut s: Session, bidx: u64, pidx: u64) -> bool nee
     }
 
     let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
-    let ok = try {
-        let cs = typo.core.ChangeSet { edits: move edits }
-        s.buffers[bidx].apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let ok = s.buffers[bidx].try_apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)
     if ok {
         let active_pid = s.layout.active
         s.layout.panes[pidx].selections = move after_sels

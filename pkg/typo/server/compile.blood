@@ -242,31 +242,14 @@ pub fn CompileStreamSanitizer.flush(mut san: CompileStreamSanitizer) -> str {
 
 // --- Path & formatting helpers ---
 
-priv fn slice_owned(s: str, lo: u64, hi: u64) -> str {
-    let n = s.len()
-    let a = if lo > n { n } else { lo }
-    let b = if hi > n { n } else if hi < a { a } else { hi }
-    if a >= b {
-        return ""
-    }
-    let v: view str = s[a..b]
-    let buf = std.bytes.Bytes.with_capacity(b - a)
-    buf.push_str(v)
-    std.text.from_utf8_lossy(buf.view_of())
-}
-
-priv fn is_ascii_digit(b: u8) -> bool {
-    b >= 48u8 && b <= 57u8
-}
-
 priv fn parse_digits_u64(s: str, start: u64) -> Option<(u64, u64)> {
     let n = s.len()
     let i = start
-    if i >= n || !is_ascii_digit(s.byte(i)) {
+    if i >= n || !typo.core.is_ascii_digit_byte(s.byte(i)) {
         return .None
     }
     let val: u64 = 0
-    while i < n && is_ascii_digit(s.byte(i)) {
+    while i < n && typo.core.is_ascii_digit_byte(s.byte(i)) {
         if val > 1000000000u64 {
             return .None
         }
@@ -435,7 +418,7 @@ pub fn parse_compile_entering_dir(line: str) -> Option<str> {
         let end_opt: Option<u64> = try { .Some(std.text.find_from(line, "'", start)?) } catch { NotFound => .None }
         if end_opt is .Some(end_i) {
             if end_i > start {
-                return .Some(slice_owned(line, start, end_i))
+                return .Some(typo.core.slice_str(line, start, end_i))
             }
         }
     }
@@ -446,7 +429,7 @@ pub fn parse_compile_entering_dir(line: str) -> Option<str> {
         let end_opt: Option<u64> = try { .Some(std.text.find_from(line, "'", start)?) } catch { NotFound => .None }
         if end_opt is .Some(end_i) {
             if end_i > start {
-                return .Some(slice_owned(line, start, end_i))
+                return .Some(typo.core.slice_str(line, start, end_i))
             }
         }
     }
@@ -487,7 +470,7 @@ pub fn parse_compile_line(line: str, compile_line: u64, base_dir: str) -> Option
                 let num_start = li + line_marker.len()
                 if parse_digits_u64(trimmed, num_start) is .Some((ln, _)) {
                     if ln >= 1 {
-                        let raw_p = slice_owned(trimmed, p_start, pe)
+                        let raw_p = typo.core.slice_str(trimmed, p_start, pe)
                         if is_plausible_file_path(raw_p) {
                             return .Some(CompileLocation {
                                 compile_line: compile_line
@@ -535,7 +518,7 @@ pub fn parse_compile_line(line: str, compile_line: u64, base_dir: str) -> Option
                             && trimmed.byte(ps - 2) == 47u8
                             && trimmed.byte(ps - 3) == 58u8
                         if !is_url_colon && !preceded_by_scheme {
-                            let raw_p = slice_owned(trimmed, ps, i)
+                            let raw_p = typo.core.slice_str(trimmed, ps, i)
                             if is_plausible_file_path(raw_p) {
                                 let col: u64 = 0
                                 if after_ln < n && trimmed.byte(after_ln) == 58u8 {
@@ -594,7 +577,7 @@ pub fn parse_compile_line(line: str, compile_line: u64, base_dir: str) -> Option
                         ps = ps - 1
                     }
                     if ps < i {
-                        let raw_p = slice_owned(trimmed, ps, i)
+                        let raw_p = typo.core.slice_str(trimmed, ps, i)
                         if is_plausible_file_path(raw_p) {
                             return .Some(CompileLocation {
                                 compile_line: compile_line
@@ -1159,7 +1142,7 @@ priv fn ingest_compile_output_lines(mut s: Session, chunk: str, flush_trailing: 
     let i: u64 = 0
     while i < n {
         if combined.byte(i) == 10u8 {
-            let line = slice_owned(combined, line_start, i)
+            let line = typo.core.slice_str(combined, line_start, i)
             let line_idx = s.compile_parsed_lines
             s.compile_parsed_lines = s.compile_parsed_lines + 1
             if parse_compile_entering_dir(line) is .Some(entered) {
@@ -1173,7 +1156,7 @@ priv fn ingest_compile_output_lines(mut s: Session, chunk: str, flush_trailing: 
         }
         i = i + 1
     }
-    let rem = slice_owned(combined, line_start, n)
+    let rem = typo.core.slice_str(combined, line_start, n)
     if flush_trailing && !rem.is_empty() {
         let line_idx = s.compile_parsed_lines
         s.compile_parsed_lines = s.compile_parsed_lines + 1
@@ -1487,14 +1470,7 @@ priv fn open_compile_errors_picker(mut s: Session) {
             detail: loc.summary.clone()
             badge: badge
             search_text: "${loc.display_path}:${loc.line}${col_part} ${loc.severity} ${loc.summary}"
-            target_path: .Some(loc.path.clone())
-            target_buffer: .None
-            target_line: loc.line
-            target_col_u16: col_u16
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+            target: PickerTarget.File { path: loc.path.clone(), line: loc.line, col_u16: col_u16 }
         })
     }
     let p = PickerState {

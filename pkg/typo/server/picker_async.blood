@@ -99,16 +99,8 @@ pub fn grep_files_parallel(
                         hits.push(PickerCandidate {
                             label: move label
                             detail: trimmed.clone()
-                            badge: ""
                             search_text: "${rel_path}:${line_no} ${trimmed}"
-                            target_path: .Some(disk_path.clone())
-                            target_buffer: .None
-                            target_line: line_no
-                            target_col_u16: 0
-                            target_command: .None
-                            target_theme: .None
-                            kill_index: .None
-                            preview_text: .None
+                            target: PickerTarget.File { path: disk_path.clone(), line: line_no }
                         })
                     }
                     line_no = line_no + 1

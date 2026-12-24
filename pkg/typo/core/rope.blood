@@ -95,13 +95,6 @@ priv fn make_branch(move children: Vec<RopeNode>) -> RopeNode {
     RopeNode.Branch { children: move children, metrics: m }
 }
 
-priv fn copy_slice(s: str, a: u64, b: u64) -> str {
-    let v: view str = s[a..b]
-    let buf = std.bytes.Bytes.with_capacity(b - a)
-    buf.push_str(v)
-    std.text.from_utf8_lossy(buf.view_of())
-}
-
 /// Split a `str` into leaf nodes respecting UTF-8 char boundaries and `TARGET_LEAF_BYTES`.
 priv fn split_str_into_leaves(s: str) -> Vec<RopeNode> {
     let out: Vec<RopeNode> = []
@@ -114,7 +107,7 @@ priv fn split_str_into_leaves(s: str) -> Vec<RopeNode> {
     while pos < total {
         let remaining = total - pos
         if remaining <= MAX_LEAF_BYTES {
-            out.push(make_leaf(copy_slice(s, pos, total)))
+            out.push(make_leaf(slice_str(s, pos, total)))
             break
         }
         let raw_end = pos + TARGET_LEAF_BYTES
@@ -127,7 +120,7 @@ priv fn split_str_into_leaves(s: str) -> Vec<RopeNode> {
             }
             end = next
         }
-        out.push(make_leaf(copy_slice(s, pos, end)))
+        out.push(make_leaf(slice_str(s, pos, end)))
         pos = end
     }
     out
@@ -249,6 +242,22 @@ priv fn node_byte_at(node: RopeNode, offset: u64) -> u8 {
             }
             0u8
         }
+    }
+}
+
+/// Bounds-checked non-failing byte read at `offset`.
+pub fn Rope.try_byte_at(r: Rope, offset: u64) -> Option<u8> {
+    if offset >= r.byte_len() {
+        return .None
+    }
+    try {
+        .Some(r.byte_at(offset)?)
+    } catch {
+        Error.OutOfBounds { .. }
+        | Error.InvalidCharBoundary { .. }
+        | Error.InvalidRange { .. }
+        | Error.UnsortedEdits
+        | Error.OverlappingEdits => .None
     }
 }
 
@@ -1246,8 +1255,8 @@ priv fn split_tree(move node: RopeNode, height: u64, at: u64) -> (BuiltTree, Bui
     }
     match move node {
         RopeNode.Leaf { text, metrics } => {
-            let l = BuiltTree { node: make_leaf(copy_slice(text, 0, at)), height: 0 }
-            let r = BuiltTree { node: make_leaf(copy_slice(text, at, metrics.bytes)), height: 0 }
+            let l = BuiltTree { node: make_leaf(slice_str(text, 0, at)), height: 0 }
+            let r = BuiltTree { node: make_leaf(slice_str(text, at, metrics.bytes)), height: 0 }
             (move l, move r)
         }
         RopeNode.Branch { children, metrics: _ } => {

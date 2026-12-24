@@ -234,16 +234,7 @@ pub fn CmdCtx.apply_changeset(mut ctx: CmdCtx, move cs: typo.core.ChangeSet) -> 
     }
     let before = ctx.selections.clone_sels()
     let after = before.map_through(cs, true)
-    let ok = try {
-        ctx.buffer.apply_edit(move cs, before, after.clone_sels(), .Command)?
-        true
-    } catch {
-        typo.core.Error.OutOfBounds { .. }
-        | typo.core.Error.InvalidRange { .. }
-        | typo.core.Error.InvalidCharBoundary { .. }
-        | typo.core.Error.UnsortedEdits
-        | typo.core.Error.OverlappingEdits => false
-    }
+    let ok = ctx.buffer.try_apply_edit(move cs, before, after.clone_sels(), .Command)
     if ok {
         ctx.selections = move after
         ctx.mutated = true
