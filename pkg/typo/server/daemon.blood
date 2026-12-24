@@ -10,6 +10,18 @@ pub struct SessionEndpoint {
     pub token: str
 }
 
+pub struct DaemonOptions {
+    pub workspace_root: str = "."
+    pub user_cfg_path: str = ""
+    pub home_dir: str = ""
+    pub shell_program: str = ""
+    pub auth_token: str = ""
+    pub session_path: str = ""
+    pub state_dir: Option<str> = .None
+    pub memory_dir: Option<str> = .None
+    pub enable_lsp: bool = true
+}
+
 /// Multi-client authoritative editor hub:
 /// - Shared across all clients: `buffers`, `undo` trees, `kill_ring`, `config`, `keymap`, `saved_views`
 /// - Independent per client: `ClientViewState` (pane splits, cursor/selections, scroll, pickers, prompts)
@@ -19,6 +31,7 @@ pub struct DaemonHub {
     pub auth_token: str
     pub stopped: bool
     priv authed: Set<u64>
+    priv last_lsp_client: Option<u64>
 }
 
 pub fn DaemonHub.new(move config: EditorConfig, move auth_token: str) -> DaemonHub {
@@ -30,6 +43,7 @@ pub fn DaemonHub.new(move config: EditorConfig, move auth_token: str) -> DaemonH
         auth_token: move auth_token
         stopped: false
         authed: Set.new<u64>()
+        last_lsp_client: .None
     }
 }
 
@@ -96,12 +110,17 @@ pub fn DaemonHub.handle_event(
     }
 
     let fp_before = hub.session.shared_fingerprint()
+    let lsp_out_before = hub.session.lsp_outbox.len()
     hub.session.swap_client_view(mut view)
     hub.session.reconcile_active_view()
     let reply = hub.session.step(move ev)
     let shutdown_all = hub.session.shutdown_requested
+    let queued_lsp = hub.session.lsp_outbox.len() > lsp_out_before
     hub.session.swap_client_view(mut view)
     let fp_after = hub.session.shared_fingerprint()
+    if queued_lsp {
+        hub.last_lsp_client = .Some(client_id)
+    }
 
     if shutdown_all {
         hub.stopped = true
@@ -338,6 +357,145 @@ pub fn DaemonHub.apply_term_event(
     deliveries
 }
 
+/// Apply an asynchronous `LspEvent` in daemon mode:
+/// - Client-local UI replies (hover, completion, goto-def, symbols, references, code actions, errors)
+///   target the requesting client's view state.
+/// - Workspace-shared events (Ready, Exited, Diagnostics, Rename, Format, ServerApplyEdit)
+///   update shared session state and broadcast fresh `ViewFrame`s to every attached client.
+pub fn DaemonHub.apply_lsp_event(
+    mut hub: DaemonHub,
+    move ev: LspEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    let deliveries: Vec<ClientDelivery> = []
+    if hub.stopped {
+        return deliveries
+    }
+    let client_local = match ev {
+        LspEvent.HoverResult { .. }
+        | LspEvent.DefinitionResult { .. }
+        | LspEvent.ReferencesResult { .. }
+        | LspEvent.DocumentSymbolsResult { .. }
+        | LspEvent.WorkspaceSymbolsResult { .. }
+        | LspEvent.CompletionResult { .. }
+        | LspEvent.CompletionResolved { .. }
+        | LspEvent.CodeActionsResult { .. }
+        | LspEvent.RequestError { .. } => true
+        LspEvent.Ready { .. }
+        | LspEvent.Exited { .. }
+        | LspEvent.Diagnostics { .. }
+        | LspEvent.RenameResult { .. }
+        | LspEvent.FormatResult { .. }
+        | LspEvent.ServerApplyEdit { .. } => false
+    }
+
+    if client_local {
+        let target_cid: Option<u64> = match hub.last_lsp_client {
+            .Some(cid) => if hub.authed.contains(cid) && hub.clients.get_view(cid).is_some() { .Some(cid) } else { .None }
+            .None => .None
+        }
+        let chosen_cid: Option<u64> = match target_cid {
+            .Some(cid) => .Some(cid)
+            .None => {
+                let first: Option<u64> = .None
+                hub.clients.for_each { cid, _ =>
+                    if first.is_none() && hub.authed.contains(cid) {
+                        first = .Some(cid)
+                    }
+                }
+                first
+            }
+        }
+        if chosen_cid is .Some(cid) {
+            if hub.clients.remove(cid) is .Some(view) {
+                hub.session.swap_client_view(mut view)
+                hub.session.reconcile_active_view()
+                let changed = hub.session.apply_lsp_event(move ev)
+                let frame_opt: Option<typo.proto.ViewFrame> = if changed {
+                    .Some(hub.session.snapshot())
+                } else {
+                    .None
+                }
+                hub.session.swap_client_view(mut view)
+                hub.clients.insert(cid, move view)
+                if frame_opt is .Some(fresh) {
+                    deliveries.push(ClientDelivery {
+                        client_id: cid
+                        msg: typo.proto.ServerMsg.Frame(move fresh)
+                    })
+                }
+            }
+        }
+        return deliveries
+    }
+
+    let prev_msg = hub.session.message.clone()
+    let changed = hub.session.apply_lsp_event(move ev)
+    if !changed {
+        return deliveries
+    }
+    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
+        .Some(hub.session.message.clone())
+    } else {
+        .None
+    }
+    let cids: Vec<u64> = []
+    hub.clients.for_each { cid, _ =>
+        if hub.authed.contains(cid) {
+            cids.push(cid)
+        }
+    }
+    for cid in cids {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            if new_msg_opt is .Some(lmsg) {
+                hub.session.message = lmsg.clone()
+            }
+            let fresh = hub.session.snapshot()
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            deliveries.push(ClientDelivery {
+                client_id: cid
+                msg: typo.proto.ServerMsg.Frame(move fresh)
+            })
+        }
+    }
+    deliveries
+}
+
+/// Flush debounced LSP didChange/diagnostics, Git gutter diffs, `kv` workspace memory, and
+/// crash-recovery snapshots in daemon mode, broadcasting fresh frames when visible state changed.
+pub fn DaemonHub.flush_debounced_sync(mut hub: DaemonHub) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    let deliveries: Vec<ClientDelivery> = []
+    if hub.stopped {
+        return deliveries
+    }
+    let changed = hub.session.flush_debounced_sync()
+    if !changed {
+        return deliveries
+    }
+    let cids: Vec<u64> = []
+    hub.clients.for_each { cid, _ =>
+        if hub.authed.contains(cid) {
+            cids.push(cid)
+        }
+    }
+    for cid in cids {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            let fresh = hub.session.snapshot()
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            deliveries.push(ClientDelivery {
+                client_id: cid
+                msg: typo.proto.ServerMsg.Frame(move fresh)
+            })
+        }
+    }
+    deliveries
+}
+
 // --- Session endpoint file & auth token helpers ---
 
 pub fn session_dir() -> str needs { std.sys.Env } {
@@ -510,6 +668,8 @@ priv enum HubCommand {
     WatchChanged { ev: WatchEvent }
     CompileResult { ev: CompileEvent }
     TermResult { ev: TermEvent }
+    LspResult { ev: LspEvent }
+    FlushDebounce
 }
 
 priv struct ClientSinkSlot {
@@ -551,7 +711,9 @@ priv fn drop_hub_cmd(move cmd: HubCommand) {
         | HubCommand.PickerResult { .. }
         | HubCommand.WatchChanged { .. }
         | HubCommand.CompileResult { .. }
-        | HubCommand.TermResult { .. } => {}
+        | HubCommand.TermResult { .. }
+        | HubCommand.LspResult { .. }
+        | HubCommand.FlushDebounce => {}
     }
 }
 
@@ -662,7 +824,13 @@ pub fn run_tcp_daemon(
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(".", user_cfg_path, "", "", auth_token, session_path, .None, move ready_port_tx)?
+    run_tcp_daemon_with_options(DaemonOptions {
+        workspace_root: "."
+        user_cfg_path: user_cfg_path.clone()
+        auth_token: auth_token.clone()
+        session_path: session_path.clone()
+        enable_lsp: false
+    }, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon with an explicit state directory for persistent undo/recovery.
@@ -673,29 +841,20 @@ pub fn run_tcp_daemon_with_state(
     state_dir: Option<str>,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(".", user_cfg_path, "", "", auth_token, session_path, state_dir, move ready_port_tx)?
+    run_tcp_daemon_with_options(DaemonOptions {
+        workspace_root: "."
+        user_cfg_path: user_cfg_path.clone()
+        auth_token: auth_token.clone()
+        session_path: session_path.clone()
+        state_dir: match state_dir { .Some(sd) => .Some(sd.clone()), .None => .None }
+        enable_lsp: false
+    }, move ready_port_tx)?
 }
 
-/// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live filesystem watching.
-pub fn run_tcp_daemon_in(
-    workspace_root: str,
-    user_cfg_path: str,
-    auth_token: str,
-    session_path: str,
-    move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(workspace_root, user_cfg_path, "", "", auth_token, session_path, .None, move ready_port_tx)?
-}
-
-/// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live watching and persistent state.
-pub fn run_tcp_daemon_in_with_state(
-    workspace_root: str,
-    user_cfg_path: str,
-    home_dir: str,
-    shell_program: str,
-    auth_token: str,
-    session_path: str,
-    state_dir: Option<str>,
+/// Start a multi-client loopback TCP daemon configured via `DaemonOptions` with full feature parity
+/// (multi-language lazy LSP, live watcher, async grep/index, compile, PTY term, kv memory, and recovery).
+pub fn run_tcp_daemon_with_options(
+    opts: DaemonOptions,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
@@ -709,8 +868,8 @@ pub fn run_tcp_daemon_in_with_state(
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
 
-    if !session_path.is_empty() {
-        write_session_file(session_path, port, auth_token)?
+    if !opts.session_path.is_empty() {
+        write_session_file(opts.session_path, port, opts.auth_token)?
     }
     match std.mem.take(mut ready_port_tx) {
         .Some(ptx) => {
@@ -720,15 +879,15 @@ pub fn run_tcp_daemon_in_with_state(
         .None => {}
     }
 
-    let ws_root = if workspace_root.is_empty() { "." } else { workspace_root }
-    let cfg_res = load_layered_config(user_cfg_path, ws_root)
+    let ws_root = if opts.workspace_root.is_empty() { "." } else { opts.workspace_root.clone() }
+    let cfg_res = load_layered_config(opts.user_cfg_path, ws_root)
     let cfg_ch = std.sync.Channel.new<EditorConfig>(1)
     defer std.sync.Channel.release(move cfg_ch)
     let _ = cfg_ch.try_send(move cfg_res.config)
 
     let ucp_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move ucp_ch)
-    let _ = ucp_ch.try_send(user_cfg_path.clone())
+    let _ = ucp_ch.try_send(opts.user_cfg_path.clone())
 
     let ws_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move ws_ch)
@@ -736,19 +895,37 @@ pub fn run_tcp_daemon_in_with_state(
 
     let tok_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move tok_ch)
-    let _ = tok_ch.try_send(auth_token.clone())
+    let _ = tok_ch.try_send(opts.auth_token.clone())
 
     let home_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move home_ch)
-    let _ = home_ch.try_send(home_dir.clone())
+    let _ = home_ch.try_send(opts.home_dir.clone())
 
     let shell_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move shell_ch)
-    let _ = shell_ch.try_send(shell_program.clone())
+    let _ = shell_ch.try_send(opts.shell_program.clone())
+
+    let state_dir_str = match opts.state_dir {
+        .Some(sd) => sd.clone()
+        .None => ""
+    }
+    let state_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move state_ch)
+    let _ = state_ch.try_send(move state_dir_str)
+
+    let mem_dir_str = match opts.memory_dir {
+        .Some(md) => md.clone()
+        .None => ""
+    }
+    let mem_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move mem_ch)
+    let _ = mem_ch.try_send(move mem_dir_str)
+
+    let lsp_enabled = opts.enable_lsp
 
     let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(user_cfg_path, ws_root)))
+    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(opts.user_cfg_path, ws_root)))
 
     let watch_cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move watch_cancel)
@@ -778,6 +955,14 @@ pub fn run_tcp_daemon_in_with_state(
     defer std.sync.Channel.release(move to_term_ch)
     let to_term_tx = to_term_ch.sink()
     defer std.sync.Sink.release(move to_term_tx)
+    let to_lsp_ch = std.sync.Channel.new<LspSupervisorCmd>(128)
+    defer std.sync.Channel.release(move to_lsp_ch)
+    let to_lsp_tx = to_lsp_ch.sink()
+    defer std.sync.Sink.release(move to_lsp_tx)
+    let debounce_arm_ch = std.sync.Channel.new<u8>(8)
+    defer std.sync.Channel.release(move debounce_arm_ch)
+    let debounce_arm_tx = debounce_arm_ch.sink()
+    defer std.sync.Sink.release(move debounce_arm_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
 
     scope {
@@ -873,6 +1058,77 @@ pub fn run_tcp_daemon_in_with_state(
         }
         defer std.tasks.Task.join_ok(move term_task)
 
+        let lsp_task = fork {
+            let lsp_ev_ch = std.sync.Channel.unbounded<LspEvent>()
+            defer std.sync.Channel.release(move lsp_ev_ch)
+            let lsp_ev_tx = lsp_ev_ch.sink()
+            defer std.sync.Sink.release(move lsp_ev_tx)
+            let lsp_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move lsp_hub_tx)
+            run_lsp_supervisor(to_lsp_ch, lsp_ev_tx) {
+                let drained: Vec<LspEvent> = []
+                let _ = lsp_ev_ch.drain(mut drained)
+                for lev in move drained {
+                    match lsp_hub_tx.try_send(HubCommand.LspResult { ev: move lev }) {
+                        .Ok(()) => {}
+                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
+                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move lsp_task)
+
+        let debounce_task = fork {
+            let deb_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move deb_hub_tx)
+            let deb_running = true
+            while deb_running {
+                let sig = try { debounce_arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u8 }
+                if sig == 0u8 {
+                    break
+                }
+                // Wait 150ms of quiet (in 15ms slices so shutdown exits promptly and new edits reset the timer)
+                let quiet_ticks: u64 = 0
+                while quiet_ticks < 10 {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 15000000i64 })
+                    let reset = false
+                    loop {
+                        match debounce_arm_ch.try_recv() {
+                            .Ok(0u8) => {
+                                deb_running = false
+                                break
+                            }
+                            .Ok(_) => {
+                                reset = true
+                            }
+                            .Err(std.sync.TryRecvError.Empty) => break
+                            .Err(std.sync.TryRecvError.Closed) => {
+                                deb_running = false
+                                break
+                            }
+                        }
+                    }
+                    if !deb_running {
+                        break
+                    }
+                    if reset {
+                        quiet_ticks = 0
+                    } else {
+                        quiet_ticks = quiet_ticks + 1
+                    }
+                }
+                if deb_running {
+                    match deb_hub_tx.try_send(HubCommand.FlushDebounce) {
+                        .Ok(()) => {}
+                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
+                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move debounce_task)
+
         let hub_task = fork {
             let hub_picker_tx = to_picker_tx.share()
             defer std.sync.Sink.release(move hub_picker_tx)
@@ -889,24 +1145,53 @@ pub fn run_tcp_daemon_in_with_state(
             defer {
                 let _ = hub_term_tx.try_send(TermReq.Shutdown)
             }
+            let hub_lsp_tx = to_lsp_tx.share()
+            defer std.sync.Sink.release(move hub_lsp_tx)
+            defer {
+                let _ = hub_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
+            }
+            let hub_deb_tx = debounce_arm_tx.share()
+            defer std.sync.Sink.release(move hub_deb_tx)
+            defer {
+                let _ = hub_deb_tx.try_send(0u8)
+            }
             let cfg = try { cfg_ch.recv()? } catch { std.sync.ChannelClosed => EditorConfig.default_config() }
             let ucp = ucp_ch.recv() ?? ""
             let ws = ws_ch.recv() ?? "."
             let tok = tok_ch.recv() ?? "typo-local-session"
             let home = home_ch.recv() ?? ""
             let sh = shell_ch.recv() ?? ""
+            let sdir = state_ch.recv() ?? ""
+            let mdir = mem_ch.recv() ?? ""
             let hub = DaemonHub.new(move cfg, move tok)
             hub.session.user_config_path = move ucp
-            hub.session.home_dir = move home
+            hub.session.home_dir = home.clone()
             hub.session.shell_program = move sh
             hub.session.watch_root = ws.clone()
+            let ws_abs = ws.clone()
             if ws != "." && !ws.is_empty() {
                 hub.session.workspace_root = move ws
             }
             hub.session.async_picker_enabled = true
-            hub.session.state_dir = match state_dir {
-                .Some(sd) => sd.clone()
-                .None => ""
+            hub.session.debounce_enabled = true
+            hub.session.state_dir = move sdir
+            hub.session.memory_dir = move mdir
+            let _ = hub.session.load_workspace_memory()
+
+            // Pre-warm Blood LSP inside a Blood workspace when enabled
+            if lsp_enabled
+                && ((std.sys.Fs.exists(std.path.join(ws_abs, "workspace.blood")) ?? false)
+                    || (std.sys.Fs.exists(std.path.join(ws_abs, "package.blood")) ?? false))
+            {
+                if hub.session.config.lsp_for_lang("blood") is .Some(spec) {
+                    let prog = resolve_lsp_program_with_home(spec, home)
+                    let _ = hub_lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
+                        lang: "blood"
+                        program: move prog
+                        args: move spec.args
+                        workspace_abs: ws_abs.clone()
+                    })
+                }
             }
             let client_sinks: Vec<ClientSinkSlot> = []
             defer release_all_client_sinks(move client_sinks)
@@ -937,6 +1222,9 @@ pub fn run_tcp_daemon_in_with_state(
                     }
                     HubCommand.WatchChanged { ev } => {
                         let deliveries = hub.apply_watch_event(move ev)
+                        if lsp_enabled {
+                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
+                        }
                         for del in move deliveries {
                             let i: u64 = 0
                             while i < client_sinks.len() {
@@ -978,8 +1266,45 @@ pub fn run_tcp_daemon_in_with_state(
                             }
                         }
                     }
+                    HubCommand.LspResult { ev } => {
+                        let deliveries = hub.apply_lsp_event(move ev)
+                        if lsp_enabled {
+                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
+                        }
+                        for del in move deliveries {
+                            let i: u64 = 0
+                            while i < client_sinks.len() {
+                                if client_sinks[i].client_id == del.client_id {
+                                    let _ = client_sinks[i].sink.try_send(move del.msg)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                        }
+                    }
+                    HubCommand.FlushDebounce => {
+                        let deliveries = hub.flush_debounced_sync()
+                        if lsp_enabled {
+                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
+                        }
+                        for del in move deliveries {
+                            let i: u64 = 0
+                            while i < client_sinks.len() {
+                                if client_sinks[i].client_id == del.client_id {
+                                    let _ = client_sinks[i].sink.try_send(move del.msg)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                        }
+                    }
                     HubCommand.Event { client_id, ev } => {
                         let deliveries = hub.handle_event(client_id, move ev)
+                        if lsp_enabled {
+                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
+                        } else {
+                            let _ = hub.session.drain_lsp_outbox()
+                        }
                         let picker_reqs = hub.session.drain_picker_outbox()
                         for preq in move picker_reqs {
                             let _ = hub_picker_tx.try_send(move preq)
@@ -991,6 +1316,9 @@ pub fn run_tcp_daemon_in_with_state(
                         let term_reqs = hub.session.drain_term_outbox()
                         for treq in move term_reqs {
                             let _ = hub_term_tx.try_send(move treq)
+                        }
+                        if hub.session.has_pending_debounce() {
+                            let _ = hub_deb_tx.try_send(1u8)
                         }
                         for del in move deliveries {
                             let is_end = match del.msg {
@@ -1011,6 +1339,8 @@ pub fn run_tcp_daemon_in_with_state(
                             }
                         }
                         if hub.stopped {
+                            let _ = hub.session.flush_workspace_memory()
+                            let _ = hub.session.write_recovery_snapshots()
                             stop_flag.store(true, .Release)
                             let wake_opt: Option<std.os.Fd> = try {
                                 .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)
@@ -1094,7 +1424,7 @@ pub fn run_tcp_daemon_in_with_state(
         }
     }
 
-    if !session_path.is_empty() {
-        remove_session_file(session_path)
+    if !opts.session_path.is_empty() {
+        remove_session_file(opts.session_path)
     }
 }

@@ -1,0 +1,693 @@
+namespace typo.server
+
+/// Commands sent from `Session` / `DaemonHub` to the multi-language lazy LSP supervisor.
+pub enum LspSupervisorCmd {
+    EnsureStarted {
+        lang: str
+        program: str
+        args: Vec<str>
+        workspace_abs: str
+    }
+    Restart {
+        lang: str
+        program: str
+        args: Vec<str>
+        workspace_abs: str
+    }
+    Send {
+        lang: str
+        msg: LspOutgoing
+    }
+    Shutdown
+}
+
+/// Resolve an LSP server executable path using an explicit `home_dir` (safe inside worker tasks).
+pub fn resolve_lsp_program_with_home(spec: LspServerConfig, home_dir: str) -> str needs { std.sys.Fs } {
+    if spec.program == "blood" && !home_dir.is_empty() {
+        let candidate = std.path.join(home_dir, ".blood/bin/blood")
+        if (std.sys.Fs.exists(candidate) ?? false) {
+            return candidate
+        }
+    }
+    spec.program.clone()
+}
+
+/// Drain `s.lsp_outbox` and forward every sync/query/restart to the background LSP supervisor,
+/// automatically ensuring the language server for each configured language is lazily started.
+pub fn forward_session_lsp_outbox(
+    mut s: Session,
+    workspace_abs: str,
+    home_dir: str,
+    to_lsp_tx: std.sync.Sink<LspSupervisorCmd>,
+) needs { std.sys.Fs } {
+    let items = s.drain_lsp_outbox()
+    if items.is_empty() {
+        return
+    }
+    let ensured = Set.new<str>()
+    for item in move items {
+        match move item {
+            LspDocSync.RestartRequested { lang } => {
+                if s.config.lsp_for_lang(lang) is .Some(spec) {
+                    let prog = resolve_lsp_program_with_home(spec, home_dir)
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Restart {
+                        lang: lang.clone()
+                        program: move prog
+                        args: move spec.args
+                        workspace_abs: workspace_abs.clone()
+                    })
+                    let _ = ensured.insert(lang.clone())
+                    // Re-open every file buffer for `lang` on the freshly restarted server
+                    for b in s.buffers {
+                        if b.path is .Some(p) {
+                            if buffer_language(b).mode_name == lang {
+                                let uri = path_to_file_uri(resolve_abs_path(workspace_abs, p))
+                                let json = build_did_open_json(uri, lang, b.rev.value, b.rope.to_str())
+                                let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                                    lang: lang.clone()
+                                    msg: LspOutgoing.RawJson(move json)
+                                })
+                                let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                                    lang: lang.clone()
+                                    msg: LspOutgoing.PullDiagnostics { uri: move uri }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            LspDocSync.DidOpen { lang, path, version, text } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let json = build_did_open_json(uri, lang, version, text)
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: lang.clone(), msg: LspOutgoing.RawJson(move json) })
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: move lang, msg: LspOutgoing.PullDiagnostics { uri: move uri } })
+                }
+            }
+            LspDocSync.DidChange { lang, path, version, text, pull_diag } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let json = build_did_change_json(uri, version, text)
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: lang.clone(), msg: LspOutgoing.RawJson(move json) })
+                    if pull_diag {
+                        let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: move lang, msg: LspOutgoing.PullDiagnostics { uri: move uri } })
+                    }
+                }
+            }
+            LspDocSync.DidSave { lang, path } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let json = build_did_save_json(uri)
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: lang.clone(), msg: LspOutgoing.RawJson(move json) })
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: move lang, msg: LspOutgoing.PullDiagnostics { uri: move uri } })
+                }
+            }
+            LspDocSync.DidClose { lang, path } => {
+                if s.config.lsp_for_lang(lang).is_some() {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let json = build_did_close_json(uri)
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: move lang, msg: LspOutgoing.RawJson(move json) })
+                }
+            }
+            LspDocSync.RequestHover { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestHover { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestDefinition { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestDefinition { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestReferences { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestReferences { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestDocumentSymbols { lang, path } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestDocumentSymbols { uri: move uri, path: move path }
+                    })
+                }
+            }
+            LspDocSync.RequestWorkspaceSymbols { lang, query } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestWorkspaceSymbols { query: move query }
+                    })
+                }
+            }
+            LspDocSync.RequestCompletion { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestCompletion { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestCompletionResolve { lang, raw_item_json } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestCompletionResolve { raw_item_json: move raw_item_json }
+                    })
+                }
+            }
+            LspDocSync.RequestRename { lang, path, line, col_u16, new_name } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestRename { uri: move uri, line: line, col_u16: col_u16, new_name: move new_name }
+                    })
+                }
+            }
+            LspDocSync.RequestCodeActions { lang, path, start_line, start_col_u16, end_line, end_col_u16, diagnostics } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestCodeActions {
+                            uri: move uri
+                            start_line: start_line
+                            start_col_u16: start_col_u16
+                            end_line: end_line
+                            end_col_u16: end_col_u16
+                            diagnostics: move diagnostics
+                        }
+                    })
+                }
+            }
+            LspDocSync.RequestFormatting { lang, path, tab_size, insert_spaces } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestFormatting {
+                            uri: move uri
+                            path: move path
+                            tab_size: tab_size
+                            insert_spaces: insert_spaces
+                        }
+                    })
+                }
+            }
+            LspDocSync.RequestExecuteCommand { lang, command, arguments_json } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestExecuteCommand { command: move command, arguments_json: move arguments_json }
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn ensure_lang_started(
+    s: Session,
+    lang: str,
+    workspace_abs: str,
+    home_dir: str,
+    mut ensured: Set<str>,
+    to_lsp_tx: std.sync.Sink<LspSupervisorCmd>,
+) -> bool needs { std.sys.Fs } {
+    if lang.is_empty() {
+        return false
+    }
+    match s.config.lsp_for_lang(lang) {
+        .None => false
+        .Some(spec) => {
+            if ensured.insert(lang.clone()) {
+                let prog = resolve_lsp_program_with_home(spec, home_dir)
+                let _ = to_lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
+                    lang: lang.clone()
+                    program: move prog
+                    args: move spec.args
+                    workspace_abs: workspace_abs.clone()
+                })
+            }
+            true
+        }
+    }
+}
+
+priv struct LiveLspSlot {
+    lang: str
+    workspace_abs: str
+    child: std.sys.IoChild
+    initialized: bool
+    supports_pull: bool
+    next_req_id: u64
+    pending_outbound: Vec<LspOutgoing>
+    pending_reqs: Map<u64, PendingLspReq>
+    rx: std.bytes.Bytes
+    idle_ticks: u64
+}
+
+priv fn abort_lsp_slot(move slot: LiveLspSlot) needs { std.sys.Process } {
+    let LiveLspSlot {
+        lang: _,
+        workspace_abs: _,
+        child,
+        initialized: _,
+        supports_pull: _,
+        next_req_id: _,
+        pending_outbound: _,
+        pending_reqs: _,
+        rx: _,
+        idle_ticks: _,
+    } = move slot
+    let _ = write_lsp_framed(mut child, build_shutdown_json(999999))
+    let _ = write_lsp_framed(mut child, build_exit_json())
+    child.close_stdin()
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn abort_all_lsp_slots(move slots: Vec<LiveLspSlot>) needs { std.sys.Process } {
+    for slot in move slots {
+        abort_lsp_slot(move slot)
+    }
+}
+
+priv fn find_lsp_slot_idx(slots: Vec<LiveLspSlot>, lang: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < slots.len() {
+        if slots[i].lang == lang {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn spawn_lsp_slot(
+    lang: str,
+    program: str,
+    move args: Vec<str>,
+    workspace_abs: str,
+    events_tx: std.sync.Sink<LspEvent>,
+    on_wake: || -> (),
+) -> Option<LiveLspSlot> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.cwd = workspace_abs.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    let child_opt: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let child = match move child_opt {
+        .Some(c) => c
+        .None => {
+            let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "Failed to spawn ${program}" })
+            on_wake()
+            return .None
+        }
+    }
+    let root_uri = path_to_file_uri(workspace_abs)
+    let init_json = build_initialize_json(1, root_uri)
+    if !write_lsp_framed(mut child, init_json) {
+        std.sys.IoChild.abort(move child)
+        let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "Failed writing initialize" })
+        on_wake()
+        return .None
+    }
+    .Some(LiveLspSlot {
+        lang: lang.clone()
+        workspace_abs: workspace_abs.clone()
+        child: move child
+        initialized: false
+        supports_pull: false
+        next_req_id: 2
+        pending_outbound: []
+        pending_reqs: Map.new<u64, PendingLspReq>()
+        rx: std.bytes.Bytes.with_capacity(8192)
+        idle_ticks: 0
+    })
+}
+
+priv fn handle_slot_incoming_frames(
+    mut slot: LiveLspSlot,
+    events_tx: std.sync.Sink<LspEvent>,
+    on_wake: || -> (),
+) -> bool {
+    let keep_alive = true
+    loop {
+        match try_decode_lsp_frame(slot.rx.view_of()) {
+            LspFrameDecode.NeedMore => break
+            LspFrameDecode.Malformed => {
+                slot.rx.clear()
+                break
+            }
+            LspFrameDecode.Message { body, consumed } => {
+                consume_lsp_prefix(mut slot.rx, consumed)
+                match parse_lsp_incoming(body, slot.workspace_abs) {
+                    LspIncoming.InitializeResult { server_name, supports_pull_diagnostics } => {
+                        slot.initialized = true
+                        slot.supports_pull = supports_pull_diagnostics
+                        let _ = write_lsp_framed(mut slot.child, build_initialized_json())
+                        let queued_list = std.mem.take(mut slot.pending_outbound)
+                        for queued in move queued_list {
+                            let _ = dispatch_outgoing_after_init(
+                                mut slot.child,
+                                move queued,
+                                slot.supports_pull,
+                                mut slot.next_req_id,
+                                mut slot.pending_reqs,
+                            )
+                        }
+                        let _ = events_tx.try_send(LspEvent.Ready {
+                            lang: slot.lang.clone()
+                            server_name: move server_name
+                        })
+                        on_wake()
+                    }
+                    LspIncoming.PublishDiagnostics { uri, diagnostics } => {
+                        let abs_p = file_uri_to_path(uri)
+                        let rel_p = relativize_to_root(slot.workspace_abs, abs_p)
+                        let _ = events_tx.try_send(LspEvent.Diagnostics {
+                            lang: slot.lang.clone()
+                            uri: move uri
+                            path: move rel_p
+                            diagnostics: move diagnostics
+                        })
+                        on_wake()
+                    }
+                    LspIncoming.ServerRequest { id_json, method, params_json } => {
+                        if method == "workspace/applyEdit" {
+                            let parsed = parse_apply_edit_params(params_json, slot.workspace_abs)
+                            let _ = write_lsp_framed(mut slot.child, build_apply_edit_response_json(id_json, true))
+                            if !parsed.1.files.is_empty() {
+                                let _ = events_tx.try_send(LspEvent.ServerApplyEdit {
+                                    lang: slot.lang.clone()
+                                    label: move parsed.0
+                                    edit: move parsed.1
+                                })
+                                on_wake()
+                            }
+                        } else {
+                            let _ = write_lsp_framed(mut slot.child, build_null_response_json(id_json))
+                        }
+                    }
+                    LspIncoming.Response { id, result_json } => {
+                        if slot.pending_reqs.remove(id) is .Some(preq) {
+                            match preq.kind {
+                                LspRequestKind.PullDiagnostics => {
+                                    let diags = parse_pull_diagnostics_result(result_json, preq.context, slot.workspace_abs)
+                                    let abs_p = file_uri_to_path(preq.context)
+                                    let rel_p = relativize_to_root(slot.workspace_abs, abs_p)
+                                    let _ = events_tx.try_send(LspEvent.Diagnostics {
+                                        lang: slot.lang.clone()
+                                        uri: move preq.context
+                                        path: move rel_p
+                                        diagnostics: move diags
+                                    })
+                                }
+                                LspRequestKind.Hover => {
+                                    let md = parse_hover_result(result_json)
+                                    let _ = events_tx.try_send(LspEvent.HoverResult {
+                                        lang: slot.lang.clone()
+                                        markdown: move md
+                                    })
+                                }
+                                LspRequestKind.Definition => {
+                                    let locs = parse_locations_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.DefinitionResult {
+                                        lang: slot.lang.clone()
+                                        locations: move locs
+                                    })
+                                }
+                                LspRequestKind.References => {
+                                    let locs = parse_locations_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.ReferencesResult {
+                                        lang: slot.lang.clone()
+                                        locations: move locs
+                                    })
+                                }
+                                LspRequestKind.DocumentSymbols => {
+                                    let syms = parse_symbols_result(result_json, preq.context, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.DocumentSymbolsResult {
+                                        lang: slot.lang.clone()
+                                        path: move preq.context
+                                        symbols: move syms
+                                    })
+                                }
+                                LspRequestKind.WorkspaceSymbols => {
+                                    let syms = parse_symbols_result(result_json, "", slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.WorkspaceSymbolsResult {
+                                        lang: slot.lang.clone()
+                                        symbols: move syms
+                                    })
+                                }
+                                LspRequestKind.Completion => {
+                                    let items = parse_completion_result(result_json)
+                                    let _ = events_tx.try_send(LspEvent.CompletionResult {
+                                        lang: slot.lang.clone()
+                                        items: move items
+                                    })
+                                }
+                                LspRequestKind.CompletionResolve => {
+                                    if parse_completion_resolve_result(result_json) is .Some(resolved) {
+                                        let _ = events_tx.try_send(LspEvent.CompletionResolved {
+                                            lang: slot.lang.clone()
+                                            label: move resolved.0
+                                            detail: move resolved.1
+                                            documentation: move resolved.2
+                                        })
+                                    }
+                                }
+                                LspRequestKind.Rename => {
+                                    let edit = parse_workspace_edit_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.RenameResult {
+                                        lang: slot.lang.clone()
+                                        edit: move edit
+                                    })
+                                }
+                                LspRequestKind.CodeActions => {
+                                    let actions = parse_code_actions_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.CodeActionsResult {
+                                        lang: slot.lang.clone()
+                                        actions: move actions
+                                    })
+                                }
+                                LspRequestKind.Formatting => {
+                                    let edits = parse_text_edits_result(result_json)
+                                    let _ = events_tx.try_send(LspEvent.FormatResult {
+                                        lang: slot.lang.clone()
+                                        path: move preq.context
+                                        edits: move edits
+                                    })
+                                }
+                                LspRequestKind.ExecuteCommand => {}
+                            }
+                            on_wake()
+                        }
+                    }
+                    LspIncoming.ErrorResponse { id, message } => {
+                        let _ = slot.pending_reqs.remove(id)
+                        if id == 1 {
+                            let _ = events_tx.try_send(LspEvent.Exited { lang: slot.lang.clone(), reason: move message })
+                            on_wake()
+                            keep_alive = false
+                            break
+                        } else {
+                            let _ = events_tx.try_send(LspEvent.RequestError { lang: slot.lang.clone(), message: move message })
+                            on_wake()
+                        }
+                    }
+                    LspIncoming.Other => {}
+                }
+            }
+        }
+    }
+    keep_alive
+}
+
+/// Long-lived multi-language LSP supervisor used by both standalone TUI and daemon mode:
+/// spawns language servers lazily on first use, supports `C-c l` live restart, and blocks
+/// at 0% CPU whenever no language servers are running.
+pub fn run_lsp_supervisor(
+    cmd_ch: std.sync.Channel<LspSupervisorCmd>,
+    events_tx: std.sync.Sink<LspEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Process } {
+    let slots: Vec<LiveLspSlot> = []
+    defer abort_all_lsp_slots(move slots)
+    let failed_langs = Set.new<str>()
+    let shutdown = false
+
+    loop {
+        if shutdown {
+            break
+        }
+
+        // Block cleanly at 0% CPU when no language servers are running
+        if slots.is_empty() {
+            let first = try { cmd_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            match move first {
+                LspSupervisorCmd.Shutdown => break
+                LspSupervisorCmd.EnsureStarted { lang, program, args, workspace_abs } => {
+                    if !failed_langs.contains(lang) {
+                        match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
+                            .Some(slot) => slots.push(move slot)
+                            .None => { let _ = failed_langs.insert(move lang) }
+                        }
+                    }
+                }
+                LspSupervisorCmd.Restart { lang, program, args, workspace_abs } => {
+                    let _ = failed_langs.remove(lang)
+                    match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
+                        .Some(slot) => slots.push(move slot)
+                        .None => { let _ = failed_langs.insert(move lang) }
+                    }
+                }
+                LspSupervisorCmd.Send { .. } => {}
+            }
+            continue
+        }
+
+        let had_activity = false
+        let queued_pulls = Set.new<str>()
+        loop {
+            match cmd_ch.try_recv() {
+                .Ok(LspSupervisorCmd.Shutdown) => {
+                    shutdown = true
+                    break
+                }
+                .Ok(LspSupervisorCmd.EnsureStarted { lang, program, args, workspace_abs }) => {
+                    if find_lsp_slot_idx(slots, lang).is_none() && !failed_langs.contains(lang) {
+                        had_activity = true
+                        match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
+                            .Some(slot) => slots.push(move slot)
+                            .None => { let _ = failed_langs.insert(move lang) }
+                        }
+                    }
+                }
+                .Ok(LspSupervisorCmd.Restart { lang, program, args, workspace_abs }) => {
+                    had_activity = true
+                    let _ = failed_langs.remove(lang)
+                    if find_lsp_slot_idx(slots, lang) is .Some(old_i) {
+                        let old_opt: Option<LiveLspSlot> = try { .Some(slots.swap_remove(old_i)?) } catch { NotFound => .None }
+                        if move old_opt is .Some(old_slot) {
+                            abort_lsp_slot(move old_slot)
+                        }
+                    }
+                    match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
+                        .Some(slot) => slots.push(move slot)
+                        .None => { let _ = failed_langs.insert(move lang) }
+                    }
+                }
+                .Ok(LspSupervisorCmd.Send { lang, msg }) => {
+                    if find_lsp_slot_idx(slots, lang) is .Some(si) {
+                        had_activity = true
+                        if msg is LspOutgoing.PullDiagnostics { uri } {
+                            let dedup_key = "${lang}:${uri}"
+                            if queued_pulls.contains(dedup_key) {
+                                continue
+                            }
+                            let _ = queued_pulls.insert(move dedup_key)
+                        }
+                        if slots[si].initialized {
+                            let ok = dispatch_outgoing_after_init(
+                                mut slots[si].child,
+                                move msg,
+                                slots[si].supports_pull,
+                                mut slots[si].next_req_id,
+                                mut slots[si].pending_reqs,
+                            )
+                            if !ok {
+                                let dead_opt: Option<LiveLspSlot> = try { .Some(slots.swap_remove(si)?) } catch { NotFound => .None }
+                                if move dead_opt is .Some(dead) {
+                                    let dlang = dead.lang.clone()
+                                    abort_lsp_slot(move dead)
+                                    let _ = events_tx.try_send(LspEvent.Exited { lang: move dlang, reason: "LSP pipe closed" })
+                                    on_wake()
+                                }
+                            }
+                        } else {
+                            slots[si].pending_outbound.push(move msg)
+                        }
+                    }
+                }
+                .Err(std.sync.TryRecvError.Empty) => break
+                .Err(std.sync.TryRecvError.Closed) => {
+                    shutdown = true
+                    break
+                }
+            }
+        }
+        if shutdown || slots.is_empty() {
+            continue
+        }
+
+        // Poll each active LSP server's stdout with adaptive latency
+        let idx: u64 = 0
+        while idx < slots.len() {
+            let wait_ns: u64 = if had_activity || !slots[idx].pending_reqs.is_empty() || slots[idx].idle_ticks < 25 {
+                2000000u64
+            } else if slots.len() == 1 {
+                15000000u64
+            } else {
+                5000000u64
+            }
+            let got = try {
+                slots[idx].child.read_stdout_within(mut slots[idx].rx, wait_ns)?
+            } catch {
+                std.sys.IoError { .. } => 0u64
+            }
+            if had_activity || got > 0 {
+                slots[idx].idle_ticks = 0
+            } else if slots[idx].idle_ticks < 100 {
+                slots[idx].idle_ticks = slots[idx].idle_ticks + 1
+            }
+
+            let alive = handle_slot_incoming_frames(mut slots[idx], events_tx, on_wake)
+            if !alive {
+                let dead_opt: Option<LiveLspSlot> = try { .Some(slots.swap_remove(idx)?) } catch { NotFound => .None }
+                if move dead_opt is .Some(dead) {
+                    abort_lsp_slot(move dead)
+                }
+                continue
+            }
+            if got == 0 {
+                let exited = try { slots[idx].child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+                if exited.is_some() {
+                    let dead_opt: Option<LiveLspSlot> = try { .Some(slots.swap_remove(idx)?) } catch { NotFound => .None }
+                    if move dead_opt is .Some(dead) {
+                        let dlang = dead.lang.clone()
+                        abort_lsp_slot(move dead)
+                        let _ = events_tx.try_send(LspEvent.Exited { lang: move dlang, reason: "LSP process exited" })
+                        on_wake()
+                    }
+                    continue
+                }
+            }
+            idx = idx + 1
+        }
+    }
+}

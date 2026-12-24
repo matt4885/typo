@@ -35,131 +35,6 @@ priv fn flush_osc52_clipboard(mut h: terminal.Host, frame: typo.proto.ViewFrame,
     }
 }
 
-priv fn forward_lsp_outbox(
-    mut session: typo.server.Session,
-    workspace_abs: str,
-    lsp_lang: str,
-    to_lsp_tx: std.sync.Sink<typo.server.LspOutgoing>,
-) {
-    let items = session.drain_lsp_outbox()
-    for item in move items {
-        match move item {
-            typo.server.LspDocSync.DidOpen { lang, path, version, text } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let json = typo.server.build_did_open_json(uri, lang, version, text)
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
-                }
-            }
-            typo.server.LspDocSync.DidChange { lang, path, version, text, pull_diag } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let json = typo.server.build_did_change_json(uri, version, text)
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
-                    if pull_diag {
-                        let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
-                    }
-                }
-            }
-            typo.server.LspDocSync.DidSave { lang, path } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let json = typo.server.build_did_save_json(uri)
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
-                }
-            }
-            typo.server.LspDocSync.DidClose { lang, path } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let json = typo.server.build_did_close_json(uri)
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
-                }
-            }
-            typo.server.LspDocSync.RequestHover { lang, path, line, col_u16 } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestHover { uri: move uri, line: line, col_u16: col_u16 })
-                }
-            }
-            typo.server.LspDocSync.RequestDefinition { lang, path, line, col_u16 } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestDefinition { uri: move uri, line: line, col_u16: col_u16 })
-                }
-            }
-            typo.server.LspDocSync.RequestReferences { lang, path, line, col_u16 } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestReferences { uri: move uri, line: line, col_u16: col_u16 })
-                }
-            }
-            typo.server.LspDocSync.RequestDocumentSymbols { lang, path } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestDocumentSymbols { uri: move uri, path: move path })
-                }
-            }
-            typo.server.LspDocSync.RequestWorkspaceSymbols { lang, query } => {
-                if lang == lsp_lang {
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestWorkspaceSymbols { query: move query })
-                }
-            }
-            typo.server.LspDocSync.RequestCompletion { lang, path, line, col_u16 } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCompletion { uri: move uri, line: line, col_u16: col_u16 })
-                }
-            }
-            typo.server.LspDocSync.RequestCompletionResolve { lang, raw_item_json } => {
-                if lang == lsp_lang {
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCompletionResolve { raw_item_json: move raw_item_json })
-                }
-            }
-            typo.server.LspDocSync.RequestRename { lang, path, line, col_u16, new_name } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestRename { uri: move uri, line: line, col_u16: col_u16, new_name: move new_name })
-                }
-            }
-            typo.server.LspDocSync.RequestCodeActions { lang, path, start_line, start_col_u16, end_line, end_col_u16, diagnostics } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCodeActions {
-                        uri: move uri
-                        start_line: start_line
-                        start_col_u16: start_col_u16
-                        end_line: end_line
-                        end_col_u16: end_col_u16
-                        diagnostics: move diagnostics
-                    })
-                }
-            }
-            typo.server.LspDocSync.RequestFormatting { lang, path, tab_size, insert_spaces } => {
-                if lang == lsp_lang {
-                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestFormatting {
-                        uri: move uri
-                        path: move path
-                        tab_size: tab_size
-                        insert_spaces: insert_spaces
-                    })
-                }
-            }
-            typo.server.LspDocSync.RequestExecuteCommand { lang, command, arguments_json } => {
-                if lang == lsp_lang {
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestExecuteCommand {
-                        command: move command
-                        arguments_json: move arguments_json
-                    })
-                }
-            }
-            typo.server.LspDocSync.RestartRequested { .. } => {}
-        }
-    }
-}
-
 priv fn forward_picker_outbox(
     mut session: typo.server.Session,
     to_picker_tx: std.sync.Sink<typo.server.PickerSearchReq>,
@@ -258,29 +133,15 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let waker = wch.waker()
 
     let workspace_abs = std.sys.Env.var("PWD") ?? "."
+    let home_dir = session.home_dir.clone()
     session.watch_root = workspace_abs.clone()
-    // Launch Blood LSP automatically when inside a Blood workspace or editing a `.blood` file
-    let start_lsp_lang = for b in session.buffers {
-        if b.path.is_some() {
-            let m = typo.server.buffer_language(b).mode_name
-            if session.config.lsp_for_lang(m).is_some() {
-                break m
-            }
-        }
-    } else {
-        if (std.sys.Fs.exists("workspace.blood") ?? false) || (std.sys.Fs.exists("package.blood") ?? false) {
-            "blood"
-        } else {
-            ""
-        }
-    }
 
-    let to_lsp_ch = std.sync.Channel.new<typo.server.LspOutgoing>(64)
+    let to_lsp_ch = std.sync.Channel.new<typo.server.LspSupervisorCmd>(128)
     defer std.sync.Channel.release(move to_lsp_ch)
     let to_lsp_tx = to_lsp_ch.sink()
     defer std.sync.Sink.release(move to_lsp_tx)
 
-    let from_lsp_ch = std.sync.Channel.new<typo.server.LspEvent>(64)
+    let from_lsp_ch = std.sync.Channel.new<typo.server.LspEvent>(128)
     defer std.sync.Channel.release(move from_lsp_ch)
     let from_lsp_tx = from_lsp_ch.sink()
     defer std.sync.Sink.release(move from_lsp_tx)
@@ -330,29 +191,17 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     defer std.tasks.CancelSource.close(move watch_cancel)
     let watch_stop_tok = watch_cancel.token()
 
-    let lsp_spec_opt: Option<typo.server.LspServerConfig> = if !start_lsp_lang.is_empty() {
-        session.config.lsp_for_lang(start_lsp_lang)
-    } else {
-        .None
-    }
-
-    let init_prog_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move init_prog_ch)
-    let init_args_ch = std.sync.Channel.new<Vec<str>>(1)
-    defer std.sync.Channel.release(move init_args_ch)
-    let init_lang_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move init_lang_ch)
-    let init_cwd_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move init_cwd_ch)
-
-    let has_lsp = false
-    if lsp_spec_opt is .Some(spec) {
-        let prog = typo.server.resolve_lsp_program(spec)
-        let _ = init_prog_ch.try_send(move prog)
-        let _ = init_args_ch.try_send(move spec.args)
-        let _ = init_lang_ch.try_send(spec.lang.clone())
-        let _ = init_cwd_ch.try_send(workspace_abs.clone())
-        has_lsp = true
+    // Pre-warm Blood LSP when launching inside a Blood workspace even before opening a `.blood` file
+    if (std.sys.Fs.exists("workspace.blood") ?? false) || (std.sys.Fs.exists("package.blood") ?? false) {
+        if session.config.lsp_for_lang("blood") is .Some(spec) {
+            let prog = typo.server.resolve_lsp_program_with_home(spec, home_dir)
+            let _ = to_lsp_tx.try_send(typo.server.LspSupervisorCmd.EnsureStarted {
+                lang: "blood"
+                program: move prog
+                args: move spec.args
+                workspace_abs: workspace_abs.clone()
+            })
+        }
     }
 
     let frame = match session.step(typo.proto.ClientEvent.Hello {
@@ -367,16 +216,10 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
 
     scope {
         let lsp_task = fork {
-            if has_lsp {
-                let p = init_prog_ch.recv() ?? "blood"
-                let a = init_args_ch.recv() ?? []
-                let l = init_lang_ch.recv() ?? "blood"
-                let cwd = init_cwd_ch.recv() ?? "."
-                let ev_tx = from_lsp_tx.share()
-                defer std.sync.Sink.release(move ev_tx)
-                typo.server.run_lsp_actor(l, p, move a, cwd, to_lsp_ch, ev_tx) {
-                    let _ = waker.wake()
-                }
+            let ev_tx = from_lsp_tx.share()
+            defer std.sync.Sink.release(move ev_tx)
+            typo.server.run_lsp_supervisor(to_lsp_ch, ev_tx) {
+                let _ = waker.wake()
             }
         }
         defer std.tasks.Task.join_ok(move lsp_task)
@@ -425,9 +268,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         }
         defer std.tasks.Task.join_ok(move term_task)
 
-        if has_lsp {
-            forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
-        }
+        typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
 
         let hit_map = typo.tui.PaneHitMap.new()
         let mouse = typo.tui.MouseTracker.new()
@@ -444,9 +285,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             if debounce_deadline_ns > 0u64 && h.now() >= debounce_deadline_ns {
                 debounce_deadline_ns = 0u64
                 if session.flush_debounced_sync() {
-                    if has_lsp {
-                        forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
-                    }
+                    typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
                     frame = session.snapshot()
                     rt.mark_dirty()
                 }
@@ -461,9 +300,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                     lsp_changed = true
                 }
             }
-            if has_lsp {
-                forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
-            }
+            typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
 
             // Drain incoming async picker search/index results
             let picker_changed = false
@@ -485,8 +322,8 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                     watch_changed = true
                 }
             }
-            if watch_changed && has_lsp {
-                forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+            if watch_changed {
+                typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
             }
 
             // Drain incoming live compilation output & exit events
@@ -581,9 +418,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
 
                 if client_ev is .Some(cev) {
                     let out = session.step(move cev)
-                    if has_lsp {
-                        forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
-                    }
+                    typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
                     forward_picker_outbox(mut session, to_picker_tx)
                     forward_compile_outbox(mut session, to_compile_tx)
                     forward_term_outbox(mut session, to_term_tx)
@@ -609,9 +444,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             }
         }
 
-        if has_lsp {
-            let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.Shutdown)
-        }
+        let _ = to_lsp_tx.try_send(typo.server.LspSupervisorCmd.Shutdown)
         let _ = to_picker_tx.try_send(typo.server.PickerSearchReq.Shutdown)
         let _ = to_compile_tx.try_send(typo.server.CompileReq.Shutdown)
         let _ = to_term_tx.try_send(typo.server.TermReq.Shutdown)

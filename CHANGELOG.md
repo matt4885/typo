@@ -5,6 +5,9 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Daemon mode full feature parity & lazy multi-language LSP supervisor (`pkg/typo/server/lsp/supervisor.blood`, `pkg/typo/server/daemon.blood`):
+  - Added `run_lsp_supervisor` and `forward_session_lsp_outbox` shared by both standalone TUI and multi-client loopback daemon: spawns configured language servers lazily on first file open/query across multiple languages simultaneously (0% CPU when none are running) and enables live `C-c l` (`lsp.restart`) with automatic re-sync of open buffers.
+  - Added `DaemonOptions`, `DaemonHub.apply_lsp_event` (routing hover/completion/goto-def/symbols/code-actions to the requesting client while broadcasting diagnostics/renames/formats to all attached clients), `DaemonHub.flush_debounced_sync`, a 0%-idle daemon debounce timer for LSP `didChange` / Git gutter / crash-recovery snapshots, and `kv` workspace memory loading/flushing in `typo --daemon`.
 - High-value Emacs daily-driver commands and keyboard macros (`pkg/typo/server/emacs_cmds.blood`):
   - **Interactive Query-Replace (`M-%` / `C-M-%`)**: `search.query-replace` and `search.query-replace-regex` supporting `y`/`Space` (replace), `n`/`Backspace`/`Delete` (skip), `!` (atomic single-undo replace all), `.` (replace and exit), `q`/`Esc`/`C-g`/`Enter` (quit), and active-region scoping.
   - **Language-Aware Comment DWIM (`M-;`)**: `edit.comment-dwim` toggling single-line or multi-line region/multi-cursor comments at minimum common indentation using the buffer's detected language (`//`, `#`, `--`, `;`) as a single undoable edit.

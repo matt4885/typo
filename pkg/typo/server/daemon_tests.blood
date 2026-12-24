@@ -187,3 +187,54 @@ test "live loopback TCP daemon serves two concurrent clients and broadcasts edit
     }
     }
 }
+
+test "DaemonHub routes client-local LSP hover, broadcasts shared LSP diagnostics, and flushes debounce" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("main.blood", "fn demo() -> u64 { 1 }\n")?
+        let hub = DaemonHub.new(EditorConfig.default_config(), "tok")
+        hub.session.debounce_enabled = true
+
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("main.blood"))
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.OpenFile("main.blood"))
+
+        // Client 1 triggers C-c h (lsp.hover) -> HoverResult routes ONLY to Client 1!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
+        let hover_dels = hub.apply_lsp_event(LspEvent.HoverResult { lang: "blood", markdown: .Some("fn demo() -> u64") })
+        assert hover_dels.len() == 1
+        assert hover_dels[0].client_id == 1
+
+        // Shared Diagnostics broadcast to BOTH Client 1 and Client 2!
+        let diags: Vec<Diagnostic> = []
+        diags.push(Diagnostic {
+            uri: "file:///main.blood"
+            path: "main.blood"
+            start_line: 0
+            start_col_u16: 0
+            end_line: 0
+            end_col_u16: 2
+            severity: .Error
+            message: "test error"
+            source: "blood"
+        })
+        let diag_dels = hub.apply_lsp_event(LspEvent.Diagnostics {
+            lang: "blood"
+            uri: "file:///main.blood"
+            path: "main.blood"
+            diagnostics: move diags
+        })
+        assert diag_dels.len() == 2
+
+        // Debounced flush after an edit drains lsp_dirty_buffers cleanly
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Paste("// "))
+        assert hub.session.has_pending_debounce()
+        let _ = hub.flush_debounced_sync()
+        assert !hub.session.has_pending_debounce()
+    }
+}
