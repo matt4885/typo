@@ -1,8 +1,8 @@
 namespace typo.core
 
-priv const TARGET_LEAF_BYTES: u64 = 256
-priv const MAX_LEAF_BYTES: u64 = 512
-priv const MAX_CHILDREN: u64 = 8
+priv const TARGET_LEAF_BYTES: u64 = 2048
+priv const MAX_LEAF_BYTES: u64 = 4096
+priv const MAX_CHILDREN: u64 = 16
 
 @derive(Copy, Eq)
 pub struct TextMetrics {
@@ -10,10 +10,11 @@ pub struct TextMetrics {
     pub chars: u64
     pub lines: u64
     pub utf16_units: u64
+    pub special_display_bytes: u64
 }
 
 pub fn TextMetrics.zero() -> TextMetrics {
-    TextMetrics { bytes: 0, chars: 0, lines: 0, utf16_units: 0 }
+    TextMetrics { bytes: 0, chars: 0, lines: 0, utf16_units: 0, special_display_bytes: 0 }
 }
 
 pub fn TextMetrics.add(a: TextMetrics, b: TextMetrics) -> TextMetrics {
@@ -22,7 +23,12 @@ pub fn TextMetrics.add(a: TextMetrics, b: TextMetrics) -> TextMetrics {
         chars: a.chars + b.chars
         lines: a.lines + b.lines
         utf16_units: a.utf16_units + b.utf16_units
+        special_display_bytes: a.special_display_bytes + b.special_display_bytes
     }
+}
+
+priv fn is_special_display_byte(b: u8) -> bool {
+    (b < 32u8 && b != 10u8) || b >= 127u8
 }
 
 pub fn TextMetrics.from_str(s: str) -> TextMetrics {
@@ -30,24 +36,38 @@ pub fn TextMetrics.from_str(s: str) -> TextMetrics {
     let chars: u64 = 0
     let lines: u64 = 0
     let utf16: u64 = 0
+    let special: u64 = 0
     let i: u64 = 0
     while i < n {
         let b = s.byte(i)
         if b == 10u8 {
             lines = lines + 1
-        }
-        // UTF-8 leading bytes satisfy (b & 0xC0) != 0x80
-        if (b & 192u8) != 128u8 {
             chars = chars + 1
-            if b >= 240u8 {
-                utf16 = utf16 + 2
-            } else {
-                utf16 = utf16 + 1
+            utf16 = utf16 + 1
+        } else if b >= 32u8 && b < 127u8 {
+            chars = chars + 1
+            utf16 = utf16 + 1
+        } else {
+            special = special + 1
+            // UTF-8 leading bytes satisfy (b & 0xC0) != 0x80
+            if (b & 192u8) != 128u8 {
+                chars = chars + 1
+                if b >= 240u8 {
+                    utf16 = utf16 + 2
+                } else {
+                    utf16 = utf16 + 1
+                }
             }
         }
         i = i + 1
     }
-    TextMetrics { bytes: n, chars: chars, lines: lines, utf16_units: utf16 }
+    TextMetrics {
+        bytes: n
+        chars: chars
+        lines: lines
+        utf16_units: utf16
+        special_display_bytes: special
+    }
 }
 
 priv enum RopeNode {
@@ -154,21 +174,6 @@ priv fn collect_leaves(node: RopeNode, mut out: Vec<RopeNode>) {
         RopeNode.Branch { children, metrics: _ } => {
             for child in children {
                 collect_leaves(child, mut out)
-            }
-        }
-    }
-}
-
-priv fn consume_leaves(move node: RopeNode, mut out: Vec<RopeNode>) {
-    match move node {
-        RopeNode.Leaf { text, metrics } => {
-            if metrics.bytes > 0 {
-                out.push(RopeNode.Leaf { text: move text, metrics: metrics })
-            }
-        }
-        RopeNode.Branch { children, metrics: _ } => {
-            for child in move children {
-                consume_leaves(move child, mut out)
             }
         }
     }
@@ -295,6 +300,24 @@ pub fn Rope.prev_char_boundary(r: Rope, offset: u64) -> u64 {
     pos
 }
 
+pub fn Rope.floor_char_boundary(r: Rope, offset: u64) -> u64 {
+    let len = r.byte_len()
+    let pos = if offset > len { len } else { offset }
+    while pos > 0 && !r.is_char_boundary(pos) {
+        pos = pos - 1
+    }
+    pos
+}
+
+pub fn Rope.ceil_char_boundary(r: Rope, offset: u64) -> u64 {
+    let len = r.byte_len()
+    let pos = if offset > len { len } else { offset }
+    while pos < len && !r.is_char_boundary(pos) {
+        pos = pos + 1
+    }
+    pos
+}
+
 /// Advance by one Unicode extended grapheme cluster (treating `\r\n` as a single break).
 pub fn Rope.next_grapheme_boundary(r: Rope, offset: u64) -> u64 {
     let len = r.byte_len()
@@ -311,6 +334,15 @@ pub fn Rope.next_grapheme_boundary(r: Rope, offset: u64) -> u64 {
         }
         return offset + 1
     }
+    // Fast O(log N) path: ASCII byte not followed by non-ASCII combining/extend sequence
+    if b < 128u8 {
+        if offset + 1 >= len {
+            return len
+        }
+        if node_byte_at(r.root, offset + 1) < 128u8 {
+            return offset + 1
+        }
+    }
     let line = r.byte_to_line(offset) ?? 0
     let line_start = r.line_to_byte(line) ?? 0
     let line_end = r.line_end_byte(line) ?? len
@@ -322,13 +354,26 @@ pub fn Rope.next_grapheme_boundary(r: Rope, offset: u64) -> u64 {
         }
         return r.next_char_boundary(offset)
     }
-    let text = r.slice(line_start, line_end) ?? ""
-    let local = offset - line_start
-    if local >= text.len() || !text.is_char_boundary(local) {
-        return r.next_char_boundary(offset)
+    let look_back: u64 = 128
+    let look_ahead: u64 = 256
+    loop {
+        let raw_lo = if offset > line_start + look_back { offset - look_back } else { line_start }
+        let raw_hi = if offset + look_ahead < line_end { offset + look_ahead } else { line_end }
+        let win_lo = r.floor_char_boundary(raw_lo)
+        let win_hi = r.ceil_char_boundary(raw_hi)
+        let clamped_lo = if win_lo < line_start { line_start } else { win_lo }
+        let clamped_hi = if win_hi > line_end { line_end } else { win_hi }
+        let text = r.slice(clamped_lo, clamped_hi) ?? ""
+        let local = offset - clamped_lo
+        if local >= text.len() || !text.is_char_boundary(local) {
+            return r.next_char_boundary(offset)
+        }
+        let next_local = std.text.next_grapheme(text, local)
+        if next_local < text.len() || clamped_hi >= line_end {
+            return clamped_lo + next_local
+        }
+        look_ahead = look_ahead * 2
     }
-    let next_local = std.text.next_grapheme(text, local)
-    line_start + next_local
 }
 
 /// Retreat by one Unicode extended grapheme cluster (treating `\r\n` as a single break).
@@ -345,6 +390,10 @@ pub fn Rope.prev_grapheme_boundary(r: Rope, offset: u64) -> u64 {
         }
         return pos - 1
     }
+    // Fast O(log N) path: printable ASCII never extends a preceding grapheme cluster in UAX #29
+    if prev_b >= 32u8 && prev_b < 127u8 {
+        return pos - 1
+    }
     let line = r.byte_to_line(pos) ?? 0
     let line_start = r.line_to_byte(line) ?? 0
     let line_end = r.line_end_byte(line) ?? len
@@ -352,13 +401,26 @@ pub fn Rope.prev_grapheme_boundary(r: Rope, offset: u64) -> u64 {
         return r.prev_char_boundary(pos)
     }
     let capped = if pos > line_end { line_end } else { pos }
-    let text = r.slice(line_start, line_end) ?? ""
-    let local = capped - line_start
-    if local == 0 || local > text.len() || !text.is_char_boundary(local) {
-        return r.prev_char_boundary(pos)
+    let look_back: u64 = 256
+    let look_ahead: u64 = 64
+    loop {
+        let raw_lo = if capped > line_start + look_back { capped - look_back } else { line_start }
+        let raw_hi = if capped + look_ahead < line_end { capped + look_ahead } else { line_end }
+        let win_lo = r.floor_char_boundary(raw_lo)
+        let win_hi = r.ceil_char_boundary(raw_hi)
+        let clamped_lo = if win_lo < line_start { line_start } else { win_lo }
+        let clamped_hi = if win_hi > line_end { line_end } else { win_hi }
+        let text = r.slice(clamped_lo, clamped_hi) ?? ""
+        let local = capped - clamped_lo
+        if local == 0 || local > text.len() || !text.is_char_boundary(local) {
+            return r.prev_char_boundary(pos)
+        }
+        let prev_local = std.text.prev_grapheme(text, local)
+        if prev_local > 0 || clamped_lo <= line_start {
+            return clamped_lo + prev_local
+        }
+        look_back = look_back * 2
     }
-    let prev_local = std.text.prev_grapheme(text, local)
-    line_start + prev_local
 }
 
 priv fn slice_node_into(node: RopeNode, start: u64, end: u64, mut buf: std.bytes.Bytes) {
@@ -719,6 +781,55 @@ pub fn Rope.pos_to_byte(r: Rope, pos: TextPos) -> u64 fails { Error } {
     node_char_to_byte(r.root, start_ch + clamped_col)
 }
 
+/// Return `true` if byte range `[start, end)` inside `node` contains any non-plain-ASCII byte
+/// (tabs, control chars other than `\n`, DEL, or multi-byte UTF-8). Runs in O(1) for pure-ASCII
+/// subtrees and O(log N) in general.
+priv fn node_has_special_in_range(node: RopeNode, start: u64, end: u64) -> bool {
+    if start >= end {
+        return false
+    }
+    let m = node_metrics(node)
+    if m.special_display_bytes == 0 {
+        return false
+    }
+    if start == 0 && end >= m.bytes {
+        return true
+    }
+    match node {
+        RopeNode.Leaf { text, metrics } => {
+            let lo = if start > metrics.bytes { metrics.bytes } else { start }
+            let hi = if end > metrics.bytes { metrics.bytes } else { end }
+            let i = lo
+            while i < hi {
+                if is_special_display_byte(text.byte(i)) {
+                    return true
+                }
+                i = i + 1
+            }
+            false
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let cur_start = start
+            let cur_end = end
+            for child in children {
+                let len = node_metrics(child).bytes
+                if cur_start < len && cur_end > 0 {
+                    let child_end = if cur_end < len { cur_end } else { len }
+                    if node_has_special_in_range(child, cur_start, child_end) {
+                        return true
+                    }
+                }
+                if cur_end <= len {
+                    break
+                }
+                cur_start = if cur_start > len { cur_start - len } else { 0 }
+                cur_end = cur_end - len
+            }
+            false
+        }
+    }
+}
+
 /// Terminal display width of one grapheme slice `g`, accounting for tab stops at `cur_col`.
 pub fn grapheme_display_width(g: str, cur_col: u64, tab_width: u64) -> u64 {
     let tw = if tab_width == 0 { 4 } else { tab_width }
@@ -730,28 +841,67 @@ pub fn grapheme_display_width(g: str, cur_col: u64, tab_width: u64) -> u64 {
 }
 
 /// Compute 0-based terminal display column of `offset` within its line (wide chars + tabs aware).
+/// Runs in O(log N) for pure-ASCII lines (even on 100 MB single-line files) and streams in
+/// bounded 4 KB chunks for lines containing tabs or non-ASCII characters.
 pub fn Rope.byte_to_display_col(r: Rope, offset: u64, tab_width: u64) -> u64 {
     let line = r.byte_to_line(offset) ?? 0
     let line_start = r.line_to_byte(line) ?? 0
     let line_end = r.line_end_byte(line) ?? line_start
     let target = if offset < line_start { line_start } else if offset > line_end { line_end } else { offset }
-    let text = r.slice(line_start, target) ?? ""
+    if target <= line_start {
+        return 0
+    }
+    if !node_has_special_in_range(r.root, line_start, target) {
+        return target - line_start
+    }
+    let tw = if tab_width == 0 { 4 } else { tab_width }
     let col: u64 = 0
-    let pos: u64 = 0
-    let n = text.len()
-    while pos < n {
-        let next = std.text.next_grapheme(text, pos)
-        if next <= pos {
-            break
+    let cur = line_start
+    while cur < target {
+        let raw_end = if cur + 4096 < target { cur + 4096 } else { target }
+        let chunk_end = r.ceil_char_boundary(raw_end)
+        if chunk_end > target {
+            chunk_end = target
         }
-        let g: view str = text[pos..next]
-        col = col + grapheme_display_width(g, col, tab_width)
-        pos = next
+        // Avoid splitting mid-cluster when non-ASCII combining/ZWJ bytes follow the boundary
+        while chunk_end < target && node_byte_at(r.root, chunk_end) >= 128u8 && chunk_end - cur < 8192 {
+            chunk_end = r.next_char_boundary(chunk_end)
+        }
+        if !node_has_special_in_range(r.root, cur, chunk_end)
+            && (chunk_end == target || node_byte_at(r.root, chunk_end) < 128u8)
+        {
+            col = col + (chunk_end - cur)
+        } else {
+            let text = r.slice(cur, chunk_end) ?? ""
+            let pos: u64 = 0
+            let n = text.len()
+            while pos < n {
+                let b = text.byte(pos)
+                if b >= 32u8 && b < 127u8 && (pos + 1 == n || text.byte(pos + 1) < 128u8) {
+                    col = col + 1
+                    pos = pos + 1
+                } else if b == 9u8 {
+                    col = col + (tw - (col % tw))
+                    pos = pos + 1
+                } else {
+                    let next = std.text.next_grapheme(text, pos)
+                    if next <= pos {
+                        break
+                    }
+                    let g: view str = text[pos..next]
+                    col = col + grapheme_display_width(g, col, tw)
+                    pos = next
+                }
+            }
+        }
+        cur = chunk_end
     }
     col
 }
 
 /// Map a 0-based `(line, display_col)` to the nearest grapheme-aligned byte offset on `line`.
+/// Runs in O(log N) when the prefix up to `target_col` is pure ASCII, and streams in bounded
+/// 4 KB chunks otherwise (never allocating the full line).
 pub fn Rope.display_col_to_byte(r: Rope, line: u64, target_col: u64, tab_width: u64) -> u64 fails { Error } {
     let lc = r.line_count()
     if line >= lc {
@@ -759,28 +909,71 @@ pub fn Rope.display_col_to_byte(r: Rope, line: u64, target_col: u64, tab_width: 
     }
     let line_start = r.line_to_byte(line)?
     let line_end = r.line_end_byte(line)?
-    let text = r.slice(line_start, line_end)?
-    let col: u64 = 0
-    let pos: u64 = 0
-    let n = text.len()
-    while pos < n && col < target_col {
-        let next = std.text.next_grapheme(text, pos)
-        if next <= pos {
-            break
-        }
-        let g: view str = text[pos..next]
-        let w = grapheme_display_width(g, col, tab_width)
-        if col + w > target_col {
-            // Clicked inside a wide emoji/tab: snap to cluster start if in first half
-            if target_col - col < (w + 1) / 2 {
-                return line_start + pos
-            }
-            return line_start + next
-        }
-        col = col + w
-        pos = next
+    if target_col == 0 || line_start >= line_end {
+        return line_start
     }
-    line_start + pos
+    let line_bytes = line_end - line_start
+    let candidate = if target_col <= line_bytes { line_start + target_col } else { line_end }
+    if !node_has_special_in_range(r.root, line_start, candidate)
+        && (candidate == line_end || node_byte_at(r.root, candidate) < 128u8)
+    {
+        return candidate
+    }
+
+    let tw = if tab_width == 0 { 4 } else { tab_width }
+    let col: u64 = 0
+    let cur = line_start
+    while cur < line_end && col < target_col {
+        let raw_end = if cur + 4096 < line_end { cur + 4096 } else { line_end }
+        let chunk_end = r.ceil_char_boundary(raw_end)
+        if chunk_end > line_end {
+            chunk_end = line_end
+        }
+        while chunk_end < line_end && node_byte_at(r.root, chunk_end) >= 128u8 && chunk_end - cur < 8192 {
+            chunk_end = r.next_char_boundary(chunk_end)
+        }
+        let chunk_len = chunk_end - cur
+        if !node_has_special_in_range(r.root, cur, chunk_end)
+            && (chunk_end == line_end || node_byte_at(r.root, chunk_end) < 128u8)
+        {
+            if col + chunk_len >= target_col {
+                return cur + (target_col - col)
+            }
+            col = col + chunk_len
+        } else {
+            let text = r.slice(cur, chunk_end)?
+            let pos: u64 = 0
+            let n = text.len()
+            while pos < n && col < target_col {
+                let b = text.byte(pos)
+                if b >= 32u8 && b < 127u8 && (pos + 1 == n || text.byte(pos + 1) < 128u8) {
+                    col = col + 1
+                    pos = pos + 1
+                } else {
+                    let next = if b == 9u8 { pos + 1 } else { std.text.next_grapheme(text, pos) }
+                    if next <= pos {
+                        break
+                    }
+                    let g: view str = text[pos..next]
+                    let w = grapheme_display_width(g, col, tw)
+                    if col + w > target_col {
+                        // Clicked inside a wide emoji/tab: snap to cluster start if in first half
+                        if target_col - col < (w + 1) / 2 {
+                            return cur + pos
+                        }
+                        return cur + next
+                    }
+                    col = col + w
+                    pos = next
+                }
+            }
+            if col >= target_col {
+                return cur + pos
+            }
+        }
+        cur = chunk_end
+    }
+    cur
 }
 
 /// Fast local edit when `start..end` falls completely inside a single leaf AND the result
@@ -834,90 +1027,263 @@ priv fn try_edit_local(move node: RopeNode, start: u64, end: u64, inserted: str,
     }
 }
 
-priv fn split_node_into_leaves(
-    move node: RopeNode,
-    at: u64,
-    mut left: Vec<RopeNode>,
-    mut right: Vec<RopeNode>,
-) {
-    match move node {
-        RopeNode.Leaf { text, metrics } => {
-            if at == 0 {
-                if metrics.bytes > 0 {
-                    right.push(RopeNode.Leaf { text: move text, metrics: metrics })
-                }
-            } else if at >= metrics.bytes {
-                if metrics.bytes > 0 {
-                    left.push(RopeNode.Leaf { text: move text, metrics: metrics })
-                }
-            } else {
-                left.push(make_leaf(copy_slice(text, 0, at)))
-                right.push(make_leaf(copy_slice(text, at, metrics.bytes)))
+priv fn empty_tree() -> BuiltTree {
+    BuiltTree { node: make_leaf(""), height: 0 }
+}
+
+priv fn split_children_half(move children: Vec<RopeNode>) -> (RopeNode, RopeNode) {
+    let mid = children.len() / 2
+    let left: Vec<RopeNode> = []
+    let right: Vec<RopeNode> = []
+    let i: u64 = 0
+    for c in move children {
+        if i < mid {
+            left.push(move c)
+        } else {
+            right.push(move c)
+        }
+        i = i + 1
+    }
+    (make_branch(move left), make_branch(move right))
+}
+
+priv fn merge_two_leaves(move a: RopeNode, move b: RopeNode) -> RopeNode {
+    match move a {
+        RopeNode.Leaf { text: ta, metrics: _ } => match move b {
+            RopeNode.Leaf { text: tb, metrics: _ } => {
+                let buf = std.bytes.Bytes.with_capacity(ta.len() + tb.len())
+                buf.push_str(ta)
+                buf.push_str(tb)
+                make_leaf(std.text.from_utf8_lossy(buf.view_of()))
+            }
+            other => move other
+        }
+        other => move other
+    }
+}
+
+priv fn concat_same_height(move a: RopeNode, move b: RopeNode, h: u64) -> BuiltTree {
+    if h == 0 {
+        let alen = node_metrics(a).bytes
+        let blen = node_metrics(b).bytes
+        if alen == 0 {
+            return BuiltTree { node: move b, height: 0 }
+        }
+        if blen == 0 {
+            return BuiltTree { node: move a, height: 0 }
+        }
+        if alen + blen <= TARGET_LEAF_BYTES {
+            return BuiltTree { node: merge_two_leaves(move a, move b), height: 0 }
+        }
+        let pair: Vec<RopeNode> = []
+        pair.push(move a)
+        pair.push(move b)
+        return BuiltTree { node: make_branch(move pair), height: 1 }
+    }
+    let combined: Vec<RopeNode> = []
+    match move a {
+        RopeNode.Branch { children, metrics: _ } => {
+            for c in move children {
+                combined.push(move c)
             }
         }
+        other => combined.push(move other)
+    }
+    match move b {
         RopeNode.Branch { children, metrics: _ } => {
+            for c in move children {
+                combined.push(move c)
+            }
+        }
+        other => combined.push(move other)
+    }
+    if combined.len() <= MAX_CHILDREN {
+        return BuiltTree { node: make_branch(move combined), height: h }
+    }
+    let (left_b, right_b) = split_children_half(move combined)
+    let top: Vec<RopeNode> = []
+    top.push(move left_b)
+    top.push(move right_b)
+    BuiltTree { node: make_branch(move top), height: h + 1 }
+}
+
+/// Concatenate `right` (height `rh`) onto the right edge of `left` (height `lh`), where `lh > rh`.
+priv fn concat_into_left(move left: RopeNode, lh: u64, move right: RopeNode, rh: u64) -> (RopeNode, Option<RopeNode>) {
+    match move left {
+        RopeNode.Branch { children, metrics: _ } => {
+            if lh == rh + 1 {
+                if rh == 0 && !children.is_empty() {
+                    let last_idx = children.len() - 1
+                    let prev_len = node_metrics(children[last_idx]).bytes
+                    let r_len = node_metrics(right).bytes
+                    if prev_len + r_len <= TARGET_LEAF_BYTES {
+                        let prev = try { children.pop()? } catch { NotFound => make_leaf("") }
+                        children.push(merge_two_leaves(move prev, move right))
+                        return (make_branch(move children), .None)
+                    }
+                }
+                children.push(move right)
+            } else {
+                let last = try { children.pop()? } catch { NotFound => make_leaf("") }
+                let (new_last, split_opt) = concat_into_left(move last, lh - 1, move right, rh)
+                children.push(move new_last)
+                if split_opt is .Some(extra) {
+                    children.push(move extra)
+                }
+            }
+            if children.len() <= MAX_CHILDREN {
+                (make_branch(move children), .None)
+            } else {
+                let (b1, b2) = split_children_half(move children)
+                (move b1, .Some(move b2))
+            }
+        }
+        other => (move other, .Some(move right))
+    }
+}
+
+/// Concatenate `left` (height `lh`) onto the left edge of `right` (height `rh`), where `lh < rh`.
+priv fn concat_into_right(move left: RopeNode, lh: u64, move right: RopeNode, rh: u64) -> (RopeNode, Option<RopeNode>) {
+    match move right {
+        RopeNode.Branch { children, metrics: _ } => {
+            let next_children: Vec<RopeNode> = []
+            let pending: Option<RopeNode> = .Some(move left)
+            if rh == lh + 1 {
+                for c in move children {
+                    if std.mem.take(mut pending) is .Some(l) {
+                        if lh == 0 && node_metrics(l).bytes + node_metrics(c).bytes <= TARGET_LEAF_BYTES {
+                            next_children.push(merge_two_leaves(move l, move c))
+                        } else {
+                            next_children.push(move l)
+                            next_children.push(move c)
+                        }
+                    } else {
+                        next_children.push(move c)
+                    }
+                }
+            } else {
+                for c in move children {
+                    if std.mem.take(mut pending) is .Some(l) {
+                        let (new_first, split_opt) = concat_into_right(move l, lh, move c, rh - 1)
+                        next_children.push(move new_first)
+                        if split_opt is .Some(extra) {
+                            next_children.push(move extra)
+                        }
+                    } else {
+                        next_children.push(move c)
+                    }
+                }
+            }
+            if std.mem.take(mut pending) is .Some(l) {
+                next_children.push(move l)
+            }
+            if next_children.len() <= MAX_CHILDREN {
+                (make_branch(move next_children), .None)
+            } else {
+                let (b1, b2) = split_children_half(move next_children)
+                (move b1, .Some(move b2))
+            }
+        }
+        other => (move left, .Some(move other))
+    }
+}
+
+/// Concatenate two balanced B-tree ropes in O(|ha - hb|) = O(log N) time.
+priv fn concat_trees(move a: BuiltTree, move b: BuiltTree) -> BuiltTree {
+    if node_metrics(a.node).bytes == 0 {
+        return b
+    }
+    if node_metrics(b.node).bytes == 0 {
+        return a
+    }
+    if a.height == b.height {
+        return concat_same_height(move a.node, move b.node, a.height)
+    }
+    if a.height > b.height {
+        let (n1, split_opt) = concat_into_left(move a.node, a.height, move b.node, b.height)
+        match move split_opt {
+            .Some(n2) => {
+                let top: Vec<RopeNode> = []
+                top.push(move n1)
+                top.push(move n2)
+                BuiltTree { node: make_branch(move top), height: a.height + 1 }
+            }
+            .None => BuiltTree { node: move n1, height: a.height }
+        }
+    } else {
+        let (n1, split_opt) = concat_into_right(move a.node, a.height, move b.node, b.height)
+        match move split_opt {
+            .Some(n2) => {
+                let top: Vec<RopeNode> = []
+                top.push(move n1)
+                top.push(move n2)
+                BuiltTree { node: make_branch(move top), height: b.height + 1 }
+            }
+            .None => BuiltTree { node: move n1, height: b.height }
+        }
+    }
+}
+
+priv fn children_to_tree(move children: Vec<RopeNode>, child_height: u64) -> BuiltTree {
+    if children.is_empty() {
+        return empty_tree()
+    }
+    if children.len() == 1 {
+        let only = try { children.pop()? } catch { NotFound => make_leaf("") }
+        return BuiltTree { node: move only, height: child_height }
+    }
+    BuiltTree { node: make_branch(move children), height: child_height + 1 }
+}
+
+/// Split a balanced B-tree rope at byte offset `at` into `(left, right)` in O(log N) time.
+priv fn split_tree(move node: RopeNode, height: u64, at: u64) -> (BuiltTree, BuiltTree) {
+    let total = node_metrics(node).bytes
+    if at == 0 {
+        return (empty_tree(), BuiltTree { node: move node, height: height })
+    }
+    if at >= total {
+        return (BuiltTree { node: move node, height: height }, empty_tree())
+    }
+    match move node {
+        RopeNode.Leaf { text, metrics } => {
+            let l = BuiltTree { node: make_leaf(copy_slice(text, 0, at)), height: 0 }
+            let r = BuiltTree { node: make_leaf(copy_slice(text, at, metrics.bytes)), height: 0 }
+            (move l, move r)
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let left_children: Vec<RopeNode> = []
+            let right_children: Vec<RopeNode> = []
+            let mid_left = empty_tree()
+            let mid_right = empty_tree()
             let rem = at
             let passed = false
             for child in move children {
                 if passed {
-                    consume_leaves(move child, mut right)
+                    right_children.push(move child)
                 } else {
                     let len = node_metrics(child).bytes
                     if rem == 0 {
                         passed = true
-                        consume_leaves(move child, mut right)
+                        right_children.push(move child)
                     } else if rem >= len {
                         rem = rem - len
-                        consume_leaves(move child, mut left)
+                        left_children.push(move child)
                     } else {
-                        split_node_into_leaves(move child, rem, mut left, mut right)
+                        let (ml, mr) = split_tree(move child, height - 1, rem)
+                        mid_left = move ml
+                        mid_right = move mr
                         rem = 0
                         passed = true
                     }
                 }
             }
+            let left_base = children_to_tree(move left_children, height - 1)
+            let right_base = children_to_tree(move right_children, height - 1)
+            let final_left = concat_trees(move left_base, move mid_left)
+            let final_right = concat_trees(move mid_right, move right_base)
+            (move final_left, move final_right)
         }
     }
-}
-
-/// Coalesce tiny adjacent leaves so repeated edits never fragment the rope.
-priv fn coalesce_leaves(move raw: Vec<RopeNode>) -> Vec<RopeNode> {
-    let out: Vec<RopeNode> = []
-    for item in move raw {
-        match move item {
-            RopeNode.Leaf { text, metrics } => {
-                if metrics.bytes == 0 {
-                    // skip empty
-                } else if !out.is_empty() {
-                    let last_idx = out.len() - 1
-                    let prev_len = node_metrics(out[last_idx]).bytes
-                    if prev_len + metrics.bytes <= TARGET_LEAF_BYTES {
-                        let prev = try { out.pop()? } catch { NotFound => make_leaf("") }
-                        match move prev {
-                            RopeNode.Leaf { text: pt, metrics: _ } => {
-                                let merged = pt
-                                merged.push(text)
-                                out.push(make_leaf(move merged))
-                            }
-                            other => {
-                                out.push(move other)
-                                out.push(RopeNode.Leaf { text: move text, metrics: metrics })
-                            }
-                        }
-                    } else {
-                        out.push(RopeNode.Leaf { text: move text, metrics: metrics })
-                    }
-                } else {
-                    out.push(RopeNode.Leaf { text: move text, metrics: metrics })
-                }
-            }
-            other => out.push(move other)
-        }
-    }
-    if out.is_empty() {
-        out.push(make_leaf(""))
-    }
-    out
 }
 
 pub fn Rope.replace_range(mut r: Rope, start: u64, end: u64, text: str) fails { Error } {
@@ -946,34 +1312,19 @@ pub fn Rope.replace_range(mut r: Rope, start: u64, end: u64, text: str) fails { 
         return
     }
 
-    // General path: split at `start` and `end`, splice `text` leaves, rebuild balanced B-tree
-    let left_leaves: Vec<RopeNode> = []
-    let mid_right_leaves: Vec<RopeNode> = []
-    split_node_into_leaves(move edited, start, mut left_leaves, mut mid_right_leaves)
-
-    let mid_right = build_from_level(move mid_right_leaves, 0)
-    let discarded: Vec<RopeNode> = []
-    let right_leaves: Vec<RopeNode> = []
-    split_node_into_leaves(move mid_right.node, end - start, mut discarded, mut right_leaves)
-
-    let combined: Vec<RopeNode> = []
-    for l in move left_leaves {
-        combined.push(move l)
-    }
-    if !text.is_empty() {
+    // O(log N + |text|) B-tree split & concat path
+    let (left, rest) = split_tree(move edited, r.height, start)
+    let (_, right) = split_tree(move rest.node, rest.height, end - start)
+    let mid = if text.is_empty() {
+        empty_tree()
+    } else {
         let mid_leaves = split_str_into_leaves(text)
-        for m in move mid_leaves {
-            combined.push(move m)
-        }
+        build_from_level(move mid_leaves, 0)
     }
-    for rl in move right_leaves {
-        combined.push(move rl)
-    }
-
-    let compact = coalesce_leaves(move combined)
-    let built = build_from_level(move compact, 0)
-    r.root = move built.node
-    r.height = built.height
+    let left_mid = concat_trees(move left, move mid)
+    let combined = concat_trees(move left_mid, move right)
+    r.root = move combined.node
+    r.height = combined.height
 }
 
 pub fn Rope.insert(mut r: Rope, offset: u64, text: str) fails { Error } {

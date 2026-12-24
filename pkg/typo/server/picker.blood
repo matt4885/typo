@@ -356,6 +356,9 @@ pub fn PickerState.selected_candidate_index(p: PickerState) -> Option<u64> {
     .Some(p.filtered[p.selected].index)
 }
 
+priv const MAX_PREVIEW_COLS: u64 = 512
+priv const MAX_PREVIEW_LINE_BYTES: u64 = 2048
+
 priv fn build_highlighted_preview_spans(
     line: str,
     tones: Vec<ToneSpan>,
@@ -368,11 +371,12 @@ priv fn build_highlighted_preview_spans(
     let col: u64 = 0
     let pos: u64 = 0
     let n = line.len()
-    while pos < n {
+    let tone_idx: u64 = 0
+    while pos < n && col < MAX_PREVIEW_COLS {
         let next = std.text.next_grapheme(line, pos)
         if next <= pos { break }
         let g: view str = line[pos..next]
-        let tone = tone_at_byte(tones, pos)
+        let tone = tone_at_byte_cursor(tones, pos, mut tone_idx)
         if g.len() == 1 && g.byte(0) == 9u8 {
             let spaces = tw - (col % tw)
             let sp_text = std.text.repeat(" ", spaces)
@@ -402,6 +406,61 @@ priv fn build_highlighted_preview_spans(
         spans.push(typo.proto.StyledSpan { text: "", kind: kind, tone: .Plain })
     }
     spans
+}
+
+/// Build a bounded picker preview directly from a `Rope` without materializing the full buffer.
+priv fn build_rope_preview(title: str, rope: typo.core.Rope, target_line: u64, max_lines: u64, tab_width: u64) -> typo.proto.PickerPreview {
+    let total = rope.line_count()
+    let focus = if target_line > 0 { target_line - 1 } else { 0 }
+    let half = max_lines / 2
+    let start = if focus > half { focus - half } else { 0 }
+
+    let lang_info = detect_language(title)
+    let hl = LineHighlighter.new(lang_info)
+    let tones: Vec<ToneSpan> = []
+    let warmup_from = if start > 500 { start - 500 } else { 0 }
+    let w_idx = warmup_from
+    while w_idx < start && w_idx < total {
+        let ls = rope.line_to_byte(w_idx) ?? 0
+        let le = rope.line_end_byte(w_idx) ?? ls
+        if le - ls <= MAX_HIGHLIGHT_LINE_BYTES {
+            let ltxt = rope.slice(ls, le) ?? ""
+            hl.step_line(ltxt, false, mut tones)
+        }
+        w_idx = w_idx + 1
+    }
+
+    let out: Vec<typo.proto.PreviewLine> = []
+    let i = start
+    while i < total && out.len() < max_lines {
+        let ls = rope.line_to_byte(i) ?? 0
+        let le = rope.line_end_byte(i) ?? ls
+        let cap_end = if le - ls > MAX_PREVIEW_LINE_BYTES {
+            rope.floor_char_boundary(ls + MAX_PREVIEW_LINE_BYTES)
+        } else {
+            le
+        }
+        let ltxt = rope.slice(ls, cap_end) ?? ""
+        if le - ls <= MAX_HIGHLIGHT_LINE_BYTES {
+            hl.step_line(ltxt, true, mut tones)
+        } else {
+            tones.clear()
+        }
+        let is_hl = target_line > 0 && (i + 1) == target_line
+        let spans = build_highlighted_preview_spans(ltxt, tones, tab_width, is_hl)
+        out.push(typo.proto.PreviewLine {
+            line_number: i + 1
+            spans: move spans
+            highlight: is_hl
+        })
+        i = i + 1
+    }
+    if out.is_empty() {
+        let empty_spans: Vec<typo.proto.StyledSpan> = []
+        empty_spans.push(typo.proto.StyledSpan { text: "(empty)", kind: .Normal, tone: .Comment })
+        out.push(typo.proto.PreviewLine { line_number: 1, spans: move empty_spans, highlight: false })
+    }
+    typo.proto.PickerPreview { title: title.clone(), lines: move out }
 }
 
 priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u64, tab_width: u64) -> typo.proto.PickerPreview {
@@ -522,30 +581,30 @@ pub fn build_picker_overlay(
             }
             .Some(build_text_preview(preview_title, pt, cand.target_line, vis, tab_width))
         } else if cand.target_buffer is .Some(bid) {
-            let found_text: Option<(str, str)> = for b in buffers {
-                if b.id == bid {
-                    break .Some((b.name.clone(), b.rope.to_str()))
+            let found_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
+                if buffers[idx].id == bid {
+                    break .Some(idx)
                 }
             } else {
                 .None
             }
-            match move found_text {
-                .Some((bname, btext)) => .Some(build_text_preview(bname, btext, cand.target_line, vis, tab_width))
+            match found_idx {
+                .Some(bidx) => .Some(build_rope_preview(buffers[bidx].name, buffers[bidx].rope, cand.target_line, vis, tab_width))
                 .None => .None
             }
         } else if cand.target_path is .Some(path) {
             // Prefer live in-memory buffer content if file is already open!
-            let open_text: Option<str> = for b in buffers {
-                if b.path is .Some(bp) {
+            let open_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
+                if buffers[idx].path is .Some(bp) {
                     if bp == path {
-                        break .Some(b.rope.to_str())
+                        break .Some(idx)
                     }
                 }
             } else {
                 .None
             }
-            match move open_text {
-                .Some(mem_content) => .Some(build_text_preview(path, mem_content, cand.target_line, vis, tab_width))
+            match open_idx {
+                .Some(bidx) => .Some(build_rope_preview(path, buffers[bidx].rope, cand.target_line, vis, tab_width))
                 .None => {
                     match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
                         SafeFileRead.Text(content) => .Some(build_text_preview(path, content, cand.target_line, vis, tab_width))

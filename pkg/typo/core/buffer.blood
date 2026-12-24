@@ -418,6 +418,8 @@ priv fn has_uppercase_ascii(s: str) -> bool {
     false
 }
 
+priv const SEARCH_CHUNK_BYTES: u64 = 65536
+
 priv fn find_smart_from(hay: str, query: str, from: u64, case_sensitive: bool) -> u64 fails { NotFound } {
     if case_sensitive {
         hay.find_from(query, from)?
@@ -426,31 +428,137 @@ priv fn find_smart_from(hay: str, query: str, from: u64, case_sensitive: bool) -
     }
 }
 
+/// Streaming forward search for the first occurrence of `query` starting in `[range_start, range_end)`.
+priv fn find_first_in_range(
+    r: Rope,
+    query: str,
+    range_start: u64,
+    range_end: u64,
+    case_sensitive: bool,
+) -> Option<u64> {
+    let doc_len = r.byte_len()
+    let qlen = query.len()
+    if qlen == 0 || range_start >= range_end || range_start >= doc_len {
+        return .None
+    }
+    let limit = if range_end > doc_len { doc_len } else { range_end }
+    let overlap = qlen * 2 + 8
+    let step = if SEARCH_CHUNK_BYTES > overlap { SEARCH_CHUNK_BYTES } else { overlap + 4096 }
+    let pos = r.floor_char_boundary(range_start)
+    while pos < limit {
+        let raw_end = pos + step + overlap
+        let chunk_end = if raw_end >= doc_len { doc_len } else { r.ceil_char_boundary(raw_end) }
+        let chunk = r.slice(pos, chunk_end) ?? ""
+        let local_min = if pos < range_start { range_start - pos } else { 0 }
+        let hit_local: Option<u64> = try {
+            .Some(find_smart_from(chunk, query, local_min, case_sensitive)?)
+        } catch {
+            NotFound => .None
+        }
+        if hit_local is .Some(local_idx) {
+            let abs_idx = pos + local_idx
+            if abs_idx < limit {
+                return .Some(abs_idx)
+            }
+            return .None
+        }
+        if chunk_end >= doc_len {
+            break
+        }
+        let next_pos = r.floor_char_boundary(pos + step)
+        if next_pos <= pos {
+            break
+        }
+        pos = next_pos
+    }
+    .None
+}
+
+/// Streaming backward search for the last occurrence of `query` starting in `[range_start, range_end)`.
+priv fn find_last_in_range(
+    r: Rope,
+    query: str,
+    range_start: u64,
+    range_end: u64,
+    case_sensitive: bool,
+) -> Option<u64> {
+    let doc_len = r.byte_len()
+    let qlen = query.len()
+    if qlen == 0 || range_start >= range_end || doc_len == 0 {
+        return .None
+    }
+    let overlap = qlen * 2 + 8
+    let step = if SEARCH_CHUNK_BYTES > overlap { SEARCH_CHUNK_BYTES } else { overlap + 4096 }
+    let cur_hi = if range_end > doc_len { doc_len } else { range_end }
+    while cur_hi > range_start {
+        let raw_lo = if cur_hi > range_start + step { cur_hi - step } else { range_start }
+        let chunk_lo = r.floor_char_boundary(raw_lo)
+        let raw_slice_hi = cur_hi + overlap
+        let chunk_hi = if raw_slice_hi >= doc_len { doc_len } else { r.ceil_char_boundary(raw_slice_hi) }
+        let chunk = r.slice(chunk_lo, chunk_hi) ?? ""
+        let chunk_len = chunk.len()
+        let best: Option<u64> = .None
+        let p: u64 = if chunk_lo < range_start { range_start - chunk_lo } else { 0 }
+        loop {
+            if p >= chunk_len {
+                break
+            }
+            let found: Option<u64> = try {
+                .Some(find_smart_from(chunk, query, p, case_sensitive)?)
+            } catch {
+                NotFound => .None
+            }
+            match found {
+                .Some(idx) => {
+                    let abs_idx = chunk_lo + idx
+                    if abs_idx >= cur_hi {
+                        break
+                    }
+                    if abs_idx >= range_start {
+                        best = .Some(abs_idx)
+                    }
+                    let next_p = idx + 1
+                    while next_p < chunk_len && !chunk.is_char_boundary(next_p) {
+                        next_p = next_p + 1
+                    }
+                    if next_p <= p {
+                        break
+                    }
+                    p = next_p
+                }
+                .None => break
+            }
+        }
+        if best.is_some() {
+            return best
+        }
+        if chunk_lo <= range_start {
+            break
+        }
+        cur_hi = chunk_lo
+    }
+    .None
+}
+
 /// Forward smart-case substring search (lowercase = case-insensitive, any uppercase = case-sensitive;
 /// wraps around to start of buffer if needed).
 pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64, u64)> {
     if query.is_empty() {
         return .None
     }
-    let full = b.rope.to_str()
-    let raw_pos = if from_offset <= full.len() { from_offset } else { full.len() }
-    let start_pos = full.floor_char_boundary(raw_pos)
+    let doc_len = b.rope.byte_len()
+    let raw_pos = if from_offset <= doc_len { from_offset } else { doc_len }
+    let start_pos = b.rope.floor_char_boundary(raw_pos)
     let cs = has_uppercase_ascii(query)
-    let hit: Option<(u64, u64)> = try {
-        let idx = find_smart_from(full, query, start_pos, cs)?
-        .Some((idx, idx + query.len()))
-    } catch {
-        NotFound => .None
+    if find_first_in_range(b.rope, query, start_pos, doc_len, cs) is .Some(idx) {
+        let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
+        return .Some((idx, end))
     }
-    if hit.is_some() {
-        return hit
+    if find_first_in_range(b.rope, query, 0, start_pos, cs) is .Some(idx) {
+        let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
+        return .Some((idx, end))
     }
-    try {
-        let idx = find_smart_from(full, query, 0, cs)?
-        .Some((idx, idx + query.len()))
-    } catch {
-        NotFound => .None
-    }
+    .None
 }
 
 /// Backward smart-case substring search (wrapping around to end of buffer if needed, UTF-8 safe).
@@ -458,50 +566,18 @@ pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u6
     if query.is_empty() {
         return .None
     }
-    let full = b.rope.to_str()
-    let full_len = full.len()
-    let limit = if before_offset <= full_len { before_offset } else { full_len }
+    let doc_len = b.rope.byte_len()
+    let limit = if before_offset <= doc_len { before_offset } else { doc_len }
     let cs = has_uppercase_ascii(query)
-    let best: Option<u64> = .None
-    let last_overall: Option<u64> = .None
-    let pos: u64 = 0
-    loop {
-        if pos > full_len {
-            break
-        }
-        let found: Option<u64> = try {
-            let idx = find_smart_from(full, query, pos, cs)?
-            .Some(idx)
-        } catch {
-            NotFound => .None
-        }
-        match found {
-            .Some(idx) => {
-                if idx < limit {
-                    best = .Some(idx)
-                } else if best.is_some() {
-                    break
-                }
-                last_overall = .Some(idx)
-                let next_pos = idx + 1
-                while next_pos < full_len && !full.is_char_boundary(next_pos) {
-                    next_pos = next_pos + 1
-                }
-                if next_pos <= pos {
-                    break
-                }
-                pos = next_pos
-            }
-            .None => break
-        }
+    if find_last_in_range(b.rope, query, 0, limit, cs) is .Some(idx) {
+        let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
+        return .Some((idx, end))
     }
-    match best {
-        .Some(idx) => .Some((idx, idx + query.len()))
-        .None => match last_overall {
-            .Some(idx) => .Some((idx, idx + query.len()))
-            .None => .None
-        }
+    if find_last_in_range(b.rope, query, limit, doc_len, cs) is .Some(idx) {
+        let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
+        return .Some((idx, end))
     }
+    .None
 }
 
 priv fn is_ident_byte(b: u8) -> bool {
@@ -588,21 +664,16 @@ pub fn Buffer.add_cursor_next_match(b: Buffer, sels: Selections) -> Selections {
     if needle.is_empty() {
         return sels.clone_sels()
     }
-    let full = b.rope.to_str()
-    let full_len = full.len()
+    let doc_len = b.rope.byte_len()
     let search_from = primary.end()
     let tried: u64 = 0
     let max_tries = sels.items.len() + 2
     while tried < max_tries {
-        let hit: Option<(u64, u64)> = try {
-            let idx = full.find_from(needle, search_from)?
-            .Some((idx, idx + needle.len()))
-        } catch {
-            NotFound => try {
-                let idx = full.find(needle)?
-                .Some((idx, idx + needle.len()))
-            } catch {
-                NotFound => .None
+        let hit: Option<(u64, u64)> = match find_first_in_range(b.rope, needle, search_from, doc_len, true) {
+            .Some(idx) => .Some((idx, idx + needle.len()))
+            .None => match find_first_in_range(b.rope, needle, 0, search_from, true) {
+                .Some(idx) => .Some((idx, idx + needle.len()))
+                .None => .None
             }
         }
         match hit {
@@ -612,7 +683,7 @@ pub fn Buffer.add_cursor_next_match(b: Buffer, sels: Selections) -> Selections {
                     return sels.add_selection(Selection { anchor: ms, head: me, active: true, sticky_col: 0 })
                 }
                 let next_from = me
-                if next_from >= full_len {
+                if next_from >= doc_len {
                     search_from = 0
                 } else {
                     search_from = next_from

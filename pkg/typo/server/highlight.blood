@@ -277,6 +277,8 @@ pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
     }
 }
 
+pub const MAX_HIGHLIGHT_LINE_BYTES: u64 = 16384
+
 /// Advance highlighter across `line` and optionally collect `ToneSpan`s (pass `emit: false` to
 /// fast-forward multiline lexer state before the viewport start with zero span allocations!).
 pub fn LineHighlighter.step_line(
@@ -287,6 +289,9 @@ pub fn LineHighlighter.step_line(
 ) {
     if emit {
         out.clear()
+    }
+    if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        return
     }
     match hl.lang {
         HighlightLang.Plain => {}
@@ -379,12 +384,37 @@ pub fn LineHighlighter.step_line(
     }
 }
 
-/// Look up the `SyntaxTone` covering byte offset `byte_off` inside a sorted `ToneSpan` list.
+/// Look up the `SyntaxTone` covering byte offset `byte_off` inside a sorted `ToneSpan` list
+/// using binary search in O(log M).
 pub fn tone_at_byte(spans: Vec<ToneSpan>, byte_off: u64) -> typo.proto.SyntaxTone {
-    for sp in spans {
+    let lo: u64 = 0
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let sp = spans[mid]
         if byte_off < sp.start {
-            break
+            hi = mid
+        } else if byte_off >= sp.end {
+            lo = mid + 1
+        } else {
+            return sp.tone
         }
+    }
+    .Plain
+}
+
+/// Amortized O(1) lookup for monotonically non-decreasing `byte_off` queries over sorted `ToneSpan`s.
+pub fn tone_at_byte_cursor(
+    spans: Vec<ToneSpan>,
+    byte_off: u64,
+    mut cursor: u64,
+) -> typo.proto.SyntaxTone {
+    let n = spans.len()
+    while cursor < n && spans[cursor].end <= byte_off {
+        cursor = cursor + 1
+    }
+    if cursor < n {
+        let sp = spans[cursor]
         if byte_off >= sp.start && byte_off < sp.end {
             return sp.tone
         }

@@ -577,6 +577,34 @@ test "Emacs Tier 1 motions: M-{ / M-} paragraphs, M-m indentation, M-r / M-g M-*
     }
 }
 
+test "streaming chunked search across 64KB chunk boundaries (forward, backward, wrap, smart-case)" {
+    let raw = std.bytes.Bytes.with_capacity(140000)
+    // Place an early match near start
+    raw.push_str("AlphaEarly ")
+    // Pad right up to 65530 so the next token straddles the 65536 chunk boundary!
+    raw.push_str(std.text.repeat(".", 65519))
+    raw.push_str("BOUNDARY_NEEDLE")
+    // Pad past 131072 and place a late match
+    raw.push_str(std.text.repeat(".", 65520))
+    raw.push_str("tail_needle_end")
+
+    let b = Buffer.from_file(BufferId { raw: 99 }, "big.txt", raw.to_str()?)
+
+    // Forward case-insensitive match straddling 65536 boundary
+    assert b.find_next("boundary_needle", 0) == .Some((65530, 65545))
+    // Forward smart-case (uppercase -> case-sensitive)
+    assert b.find_next("BOUNDARY_NEEDLE", 10) == .Some((65530, 65545))
+    assert b.find_next("Boundary_Needle", 0) == .None
+    // Wrap around from past the boundary match back to start
+    assert b.find_next("alphaearly", 70000) == .Some((0, 10))
+    // Backward search finds boundary match from end without scanning from 0
+    let tail_start = 65530 + 15 + 65520
+    assert b.find_prev("needle", b.rope.byte_len()) == .Some((tail_start + 5, tail_start + 11))
+    assert b.find_prev("needle", tail_start) == .Some((65539, 65545))
+    // Backward wrap-around when cursor is before all matches
+    assert b.find_prev("tail_needle_end", 5) == .Some((tail_start, tail_start + 15))
+}
+
 test "property: paragraph motion always makes strict progress and preserves char boundaries" {
     let chunks = ["alpha\n", "  beta\n", "\n", "   \n", "🦀\n", "gamma"]
     verify.property(seed: 5150, trials: 100) { mut t =>

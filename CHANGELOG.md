@@ -11,5 +11,11 @@ All notable changes to Typo are documented in this file.
 - Typo-tolerant *"Did you mean?"* config validation warnings for invalid `line_numbers` values.
 
 ### Changed
+- Optimized large-file and ultra-long single-line (e.g., 100 MB pretty/minified JSON) performance across `typo.core` and `typo.server`:
+  - Upgraded `Rope.replace_range` to an O(log N + |text|) B-tree `split`/`concat` with larger leaves (2 KB target / 4 KB max, 16-way branching), eliminating full-tree rebuild spikes and reducing memory overhead.
+  - Added O(log N) pure-ASCII fast paths (via `TextMetrics.special_display_bytes`) and bounded chunked fallbacks for `byte_to_display_col`, `display_col_to_byte`, `next_grapheme_boundary`, and `prev_grapheme_boundary`.
+  - Switched viewport rendering to slice only the visible horizontal window on ultra-long lines (> 16 KB) while skipping full-line syntax lexing, upgraded `tone_at_byte` to binary search and monotonic O(1) cursor lookup (`tone_at_byte_cursor`), and eliminated redundant full-line slicing.
+  - Replaced full-buffer `rope.to_str()` allocations in `Buffer.find_next`, `Buffer.find_prev`, and `Buffer.add_cursor_next_match` with 64 KB streaming chunked search (including true reverse chunk scanning for `C-r`).
+  - Bounded open-buffer picker previews (`C-x b`), `M-s o` Occur line ingestion, and synchronous Git gutter diffing (> 4 MB guard) so multi-megabyte buffers stay responsive.
 - Changed `[editor].line_numbers` from a boolean to a string mode (`"absolute"` | `"relative"` | `"none"`, default `"absolute"`), backed by `typo.proto.LineNumbers` in `EditorConfig` and `ViewFrame`.
 - Upgraded Blood toolchain and locked dependencies (`package.lock`) from `v0.0.21` to `v0.0.22`.

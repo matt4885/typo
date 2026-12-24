@@ -160,3 +160,68 @@ test "property: rope matches flat string across random edits" {
         ok
     }
 }
+
+test "rope O(log N) split/concat edits across multi-level B-tree and long-line display cols" {
+    // Build a ~80 KB multi-line rope spanning many 2 KB leaves & height >= 2
+    let big = std.bytes.Bytes.with_capacity(85000)
+    let i: u64 = 0
+    while i < 2000 {
+        big.push_str("row_")
+        big.push_u64(i)
+        big.push_str("_abcdefghijklmnopqrstuvwxyz_0123456789\n")
+        i = i + 1
+    }
+    let flat = big.to_str()?
+    let r = Rope.from_str(flat)
+    assert r.byte_len() == flat.len()
+    assert r.line_count() == 2001
+    assert r.metrics().special_display_bytes == 0
+
+    // Cross-branch splice: replace lines 200..1500 with a 6 KB block
+    let s200 = r.line_to_byte(200)?
+    let s1500 = r.line_to_byte(1500)?
+    let ins = std.text.repeat("INSERTED_LINE_0123456789\n", 250)
+    r.replace_range(s200, s1500, ins)?
+    assert r.line_count() == 2001 - 1300 + 250
+    assert r.line_str(199)? == "row_199_abcdefghijklmnopqrstuvwxyz_0123456789"
+    assert r.line_str(200)? == "INSERTED_LINE_0123456789"
+    assert r.line_str(450)? == "row_1500_abcdefghijklmnopqrstuvwxyz_0123456789"
+    assert r.metrics() == TextMetrics.from_str(r.to_str())
+
+    // Boundary edits at byte 0 and EOF
+    r.insert(0, "HEAD\n")?
+    let end_off = r.byte_len()
+    r.insert(end_off, "TAIL")?
+    assert r.line_str(0)? == "HEAD"
+    assert r.line_str(r.line_count() - 1)? == "TAIL"
+    assert r.metrics() == TextMetrics.from_str(r.to_str())
+
+    // Long single-line ASCII fast path + mixed chunked UTF-8/tab display columns (> 4096 bytes)
+    let ascii_long = Rope.from_str(std.text.repeat("a", 20000))
+    assert ascii_long.byte_to_display_col(19999, 4) == 19999
+    assert ascii_long.display_col_to_byte(0, 15000, 4)? == 15000
+    assert ascii_long.next_grapheme_boundary(15000) == 15001
+    assert ascii_long.prev_grapheme_boundary(15000) == 14999
+
+    // Mixed UTF-8 + tab across 4 KB chunk boundary: 5000 ASCII + "🦀" (4 bytes, 2 cols) + "\t" + "e\u{0301}" + "Z"
+    let mixed_buf = std.bytes.Bytes.with_capacity(5100)
+    mixed_buf.push_str(std.text.repeat("x", 5000))
+    mixed_buf.push_str("🦀\t")
+    mixed_buf.push_str("e")
+    mixed_buf.push_byte(204u8) // U+0301 combining acute accent
+    mixed_buf.push_byte(129u8)
+    mixed_buf.push_str("Z")
+    let mixed = Rope.from_str(mixed_buf.to_str()?)
+    // '🦀' at 5000..5004 occupies cols 5000..5002
+    assert mixed.byte_to_display_col(5000, 4) == 5000
+    assert mixed.byte_to_display_col(5004, 4) == 5002
+    assert mixed.display_col_to_byte(0, 5002, 4)? == 5004
+    // '\t' at 5004 (col 5002 -> next tab stop 5004)
+    assert mixed.byte_to_display_col(5005, 4) == 5004
+    assert mixed.display_col_to_byte(0, 5004, 4)? == 5005
+    // Combining cluster "e\u0301" at 5005..5008 is 1 grapheme of width 1!
+    assert mixed.next_grapheme_boundary(5005) == 5008
+    assert mixed.prev_grapheme_boundary(5008) == 5005
+    assert mixed.byte_to_display_col(5008, 4) == 5005
+    assert mixed.prev_grapheme_boundary(5009) == 5008
+}

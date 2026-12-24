@@ -976,3 +976,73 @@ test "Emacs editing and movement hotkeys inside floating pickers (C-x p f) and p
         assert session.snapshot().status.cursor.line == 1
     }
 }
+
+test "ultra-long minified single-line JSON renders visible slice at col 0 and EOL with editing & buffer preview" {
+    provide { std.sys.MemFs } {
+        // Build a ~25 KB single-line minified JSON (> MAX_HIGHLIGHT_LINE_BYTES = 16384)
+        let raw = std.bytes.Bytes.with_capacity(26000)
+        raw.push_str("{\"items\":[")
+        let i: u64 = 0
+        while i < 800 {
+            if i > 0 { raw.push_str(",") }
+            raw.push_str("{\"id\":")
+            raw.push_u64(i)
+            raw.push_str(",\"k\":\"val_abcdef\"}")
+            i = i + 1
+        }
+        raw.push_str("]}")
+        let text = raw.to_str()?
+        let total_len = text.len()
+        assert total_len > 20000
+        std.sys.write_text("minified.json", text)?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 16 })
+        session.open_file("minified.json")?
+
+        // Initial frame at col 0 renders the beginning of the line cleanly
+        let snap0 = session.snapshot()
+        assert snap0.status.cursor.line == 1
+        assert snap0.status.cursor.col == 1
+        match snap0.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines.len() == 1
+                let rendered = std.bytes.Bytes.new()
+                for sp in pv.lines[0].spans { rendered.push_str(sp.text) }
+                let rtxt = std.text.from_utf8_lossy(rendered.view_of())
+                assert rtxt.starts_with("{\"items\":[{\"id\":0")
+                assert rtxt.len() <= 80
+            }
+            _ => assert false
+        }
+
+        // Jump to EOL (C-e), verify horizontal scroll + cursor at EOL + tail text visible
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let snap_eol = session.snapshot()
+        assert snap_eol.status.cursor.col == total_len + 1
+        match snap_eol.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.scroll_col > 20000
+                let rendered = std.bytes.Bytes.new()
+                for sp in pv.lines[0].spans { rendered.push_str(sp.text) }
+                let rtxt = std.text.from_utf8_lossy(rendered.view_of())
+                assert rtxt.contains("\"id\":799")
+                assert rtxt.contains("]}")
+            }
+            _ => assert false
+        }
+
+        // Insert a char at EOL and verify it updates the buffer cleanly
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(33))) // '!'
+        assert session.buffers[session.active_buffer_index()].rope.byte_len() == total_len + 1
+
+        // Open Buffer picker (C-x b) and verify bounded preview works without full-line blowup
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(98)))
+        if session.snapshot().picker is .Some(p) {
+            assert p.preview.is_some()
+        } else {
+            assert false
+        }
+    }
+}

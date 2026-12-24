@@ -329,12 +329,16 @@ priv fn push_styled_piece(
     })
 }
 
-priv fn build_visible_line_for(
-    buf: typo.core.Buffer,
+priv fn build_visible_line_slice(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
     line_idx: u64,
+    line_start: u64,
+    line_end: u64,
+    slice_start_byte: u64,
+    slice_start_col: u64,
+    text: str,
     gutter: typo.proto.GutterMark,
     diag_sev: typo.proto.DiagSeverity,
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
@@ -342,30 +346,46 @@ priv fn build_visible_line_for(
     tab_width: u64,
     max_cols: u64,
 ) -> typo.proto.VisibleLine {
-    let line_start = buf.rope.line_to_byte(line_idx) ?? 0
-    let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
-    let text = buf.rope.slice(line_start, line_end) ?? ""
-
     let spans: Vec<typo.proto.StyledSpan> = []
     let win_start = pane.scroll_col
     let win_end = win_start + max_cols
-    let col: u64 = 0
+    let col = slice_start_col
     let pos: u64 = 0
     let text_len = text.len()
     let tw = if tab_width == 0 { 4 } else { tab_width }
+    let slice_line_off = slice_start_byte - line_start
+    let tone_idx: u64 = 0
 
     while pos < text_len && col < win_end {
-        let next = std.text.next_grapheme(text, pos)
-        if next <= pos {
-            break
+        let b = text.byte(pos)
+        let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == text_len || text.byte(pos + 1) < 128u8)
+        let is_tab = !is_plain_ascii && b == 9u8
+        let next = if is_plain_ascii || is_tab {
+            pos + 1
+        } else {
+            let ng = std.text.next_grapheme(text, pos)
+            if ng <= pos { break }
+            ng
         }
         let g: view str = text[pos..next]
-        let is_tab = g.len() == 1 && g.byte(0) == 9u8
-        let w = if is_tab { tw - (col % tw) } else { std.text.grapheme_width(g) }
-        let kind = style_at_cluster(pane, is_active_pane, search, diag_ranges, line_start + pos, line_start + next)
-        let tone = tone_at_byte(tones, pos)
+        let w = if is_plain_ascii {
+            1u64
+        } else if is_tab {
+            tw - (col % tw)
+        } else {
+            std.text.grapheme_width(g)
+        }
 
         if col + w > win_start {
+            let kind = style_at_cluster(
+                pane,
+                is_active_pane,
+                search,
+                diag_ranges,
+                slice_start_byte + pos,
+                slice_start_byte + next,
+            )
+            let tone = tone_at_byte_cursor(tones, slice_line_off + pos, mut tone_idx)
             if is_tab {
                 let vis_lo = if win_start > col { win_start - col } else { 0 }
                 let vis_hi = if col + w > win_end { win_end - col } else { w }
@@ -393,6 +413,7 @@ priv fn build_visible_line_for(
 
     let eol_kind = style_at_cluster(pane, is_active_pane, search, diag_ranges, line_end, line_end)
     if (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
+        && slice_start_byte + pos >= line_end
         && col >= win_start && col < win_end
     {
         push_styled_piece(mut spans, " ", eol_kind, .Plain)
@@ -412,6 +433,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let gutter_digits = if s.config.line_numbers != .None { compute_gutter_digits(lc) } else { 0 }
     let max_cols = pane_text_cols(s, pidx, bidx)
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
+    let tw = s.config.tab_width
 
     let lang_info = detect_language(buf.name)
     let hl = LineHighlighter.new(lang_info)
@@ -419,8 +441,12 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let warmup_from = if pane.scroll_line > 800 { pane.scroll_line - 800 } else { 0 }
     let w_line = warmup_from
     while w_line < pane.scroll_line && w_line < lc {
-        let ltxt = buf.rope.line_str(w_line) ?? ""
-        hl.step_line(ltxt, false, mut tones)
+        let w_start = buf.rope.line_to_byte(w_line) ?? 0
+        let w_end = buf.rope.line_end_byte(w_line) ?? w_start
+        if w_end - w_start <= MAX_HIGHLIGHT_LINE_BYTES {
+            let ltxt = buf.rope.slice(w_start, w_end) ?? ""
+            hl.step_line(ltxt, false, mut tones)
+        }
         w_line = w_line + 1
     }
 
@@ -428,29 +454,91 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let row: u64 = 0
     while row < pane_rows && pane.scroll_line + row < lc {
         let line_idx = pane.scroll_line + row
-        let ltxt = buf.rope.line_str(line_idx) ?? ""
-        hl.step_line(ltxt, true, mut tones)
+        let line_start = buf.rope.line_to_byte(line_idx) ?? 0
+        let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
+        let line_len = line_end - line_start
         let gutter = s.git_ctx.cached_mark_at(buf.id.raw, line_idx)
         let (diag_sev, diag_ranges) = line_diag_info(s, buf, line_idx)
-        lines.push(build_visible_line_for(
-            buf,
-            pane,
-            is_active,
-            s.search,
-            line_idx,
-            gutter,
-            diag_sev,
-            diag_ranges,
-            tones,
-            s.config.tab_width,
-            max_cols,
-        ))
+
+        if line_len <= MAX_HIGHLIGHT_LINE_BYTES {
+            let ltxt = buf.rope.slice(line_start, line_end) ?? ""
+            hl.step_line(ltxt, true, mut tones)
+            lines.push(build_visible_line_slice(
+                pane,
+                is_active,
+                s.search,
+                line_idx,
+                line_start,
+                line_end,
+                line_start,
+                0,
+                ltxt,
+                gutter,
+                diag_sev,
+                diag_ranges,
+                tones,
+                tw,
+                max_cols,
+            ))
+        } else {
+            // Ultra-long line (e.g. minified JSON): skip full-line lexing & slice only the visible viewport window!
+            tones.clear()
+            let win_start = pane.scroll_col
+            let raw_vis = buf.rope.display_col_to_byte(line_idx, win_start, tw) ?? line_start
+            let vis_start_byte = if raw_vis > line_start {
+                let prev = buf.rope.prev_grapheme_boundary(raw_vis)
+                if prev < line_start { line_start } else { prev }
+            } else {
+                line_start
+            }
+            let vis_start_col = buf.rope.byte_to_display_col(vis_start_byte, tw)
+            let budget = max_cols * 8 + 128
+            let raw_end = if vis_start_byte + budget < line_end { vis_start_byte + budget } else { line_end }
+            let vis_end_byte = buf.rope.ceil_char_boundary(raw_end)
+            if vis_end_byte > line_end {
+                vis_end_byte = line_end
+            }
+            let extra: u64 = 0
+            while vis_end_byte < line_end && extra < 64 {
+                let b_next = buf.rope.byte_at(vis_end_byte) ?? 0u8
+                if b_next < 128u8 {
+                    break
+                }
+                let next_cb = buf.rope.next_char_boundary(vis_end_byte)
+                if next_cb <= vis_end_byte {
+                    break
+                }
+                extra = extra + (next_cb - vis_end_byte)
+                vis_end_byte = next_cb
+            }
+            if vis_end_byte > line_end {
+                vis_end_byte = line_end
+            }
+            let slice_txt = buf.rope.slice(vis_start_byte, vis_end_byte) ?? ""
+            lines.push(build_visible_line_slice(
+                pane,
+                is_active,
+                s.search,
+                line_idx,
+                line_start,
+                line_end,
+                vis_start_byte,
+                vis_start_col,
+                slice_txt,
+                gutter,
+                diag_sev,
+                diag_ranges,
+                tones,
+                tw,
+                max_cols,
+            ))
+        }
         row = row + 1
     }
 
     let primary = pane.selections.primary_sel()
     let line_0 = buf.rope.byte_to_line(primary.head) ?? 0
-    let disp_col = buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
+    let disp_col = buf.rope.byte_to_display_col(primary.head, tw)
     typo.proto.PaneView {
         id: pane_id
         active: is_active

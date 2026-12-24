@@ -199,6 +199,10 @@ pub fn GitContext.cached_mark_at(gc: GitContext, buffer_id: u64, line_idx: u64) 
     .None
 }
 
+/// Skip synchronous full-file line diffing for very large buffers (> 4 MB) so opening or
+/// editing multi-megabyte files inside a Git repo stays instant.
+priv const MAX_GIT_DIFF_BYTES: u64 = 4194304
+
 /// Update and return cached `GitBufferDiff` for `buf` (recomputed only when `buf.rev` changes).
 pub fn GitContext.buffer_diff(
     mut gc: GitContext,
@@ -208,6 +212,10 @@ pub fn GitContext.buffer_diff(
     let path = match buf.path {
         .Some(p) => p.clone()
         .None => return .None
+    }
+    if buf.rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        gc.diff_cache.insert(buf.id.raw, GitBufferDiff { marks: [], hunks: [], rev: buf.rev.value })
+        return .None
     }
     if gc.diff_cache.get_view(buf.id.raw) is .Some(cached) {
         if cached.rev == buf.rev.value {
