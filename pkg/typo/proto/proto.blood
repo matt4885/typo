@@ -33,6 +33,7 @@ pub enum ClientEvent {
     }
     PaneScroll { pane: Option<typo.core.PaneId>, delta_lines: i32 }
     PickerClick { visible_row: u64, confirm: bool }
+    CompletionClick { visible_row: u64, confirm: bool }
     PrefixEntryClick { index: u64 }
     DismissOverlay
     Resize { cols: u32, rows: u32 }
@@ -179,6 +180,19 @@ pub struct HoverOverlay {
 }
 
 @derive(bind.Pack)
+pub struct CompletionOverlay {
+    pub title: str
+    pub prefix: str
+    pub total_count: u64
+    pub selected: u64
+    pub scroll_offset: u64
+    pub anchor_row: u32
+    pub anchor_col: u32
+    pub rows: Vec<PickerRow>
+    pub doc: Option<HoverOverlay>
+}
+
+@derive(bind.Pack)
 pub struct PromptOverlay {
     pub label: str
     pub input: str
@@ -216,6 +230,7 @@ pub struct ViewFrame {
     pub status: StatusModel
     pub prefix_hint: Option<PrefixHintOverlay>
     pub picker: Option<PickerOverlay>
+    pub completion: Option<CompletionOverlay>
     pub hover: Option<HoverOverlay>
     pub prompt: Option<PromptOverlay>
     pub search_prompt: Option<SearchPrompt>

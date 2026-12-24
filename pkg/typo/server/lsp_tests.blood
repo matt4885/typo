@@ -270,3 +270,200 @@ test "Milestone 4.2 LSP parsers and Session hover, M-. goto def, M-, jump-back, 
         }
     }
 }
+
+test "Milestone 4.3 LSP parsers: completion, snippet strip, workspace edit, code actions, and formatting" {
+    // 1. Snippet placeholder stripping
+    assert strip_lsp_snippet(r#"greet(${1:name}, ${2:count})$0"#) == "greet(name, count)"
+    assert strip_lsp_snippet("plain_ident") == "plain_ident"
+
+    // 2. CompletionList parsing with textEdit + Markdown documentation
+    let comp_json = r#"{"isIncomplete":false,"items":[{"label":"getJson","kind":2,"detail":"(method) ApiClient.getJson<T>(path: string): Promise<T>","documentation":{"kind":"markdown","value":"Fetch JSON from endpoint."},"insertText":"getJson(${1:path})$0"},{"label":"getHealth","kind":2,"detail":"() => Promise<boolean>"}]}"#
+    let items = parse_completion_result(comp_json)
+    assert items.len() == 2
+    assert items[0].label == "getJson"
+    assert items[0].kind_label == "method"
+    assert items[0].insert_text == "getJson(path)"
+    assert items[0].documentation == "Fetch JSON from endpoint."
+    assert items[1].label == "getHealth"
+
+    // 3. WorkspaceEdit parsing (both `changes` map and `documentChanges` array)
+    let we_changes_json = r#"{"changes":{"file:///ws/a.ts":[{"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":13}},"newText":"renamed"}],"file:///ws/b.ts":[{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":6}},"newText":"renamed"}]}}"#
+    let we1 = parse_workspace_edit_result(we_changes_json, "/ws")
+    assert we1.files.len() == 2
+    assert we1.files[0].edits[0].new_text == "renamed"
+
+    let we_doc_json = r#"{"documentChanges":[{"textDocument":{"uri":"file:///ws/a.ts","version":1},"edits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"let"}]}]}"#
+    let we2 = parse_workspace_edit_result(we_doc_json, "/ws")
+    assert we2.files.len() == 1
+    assert we2.files[0].path == "a.ts"
+    assert we2.files[0].edits[0].new_text == "let"
+
+    // 4. CodeAction + Command parsing
+    let ca_json = r#"[{"title":"Add missing import","kind":"quickfix","isPreferred":true,"edit":{"changes":{"file:///ws/a.ts":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"import { x } from './x';\n"}]}}},{"title":"Organize imports","kind":"source.organizeImports","command":{"title":"Organize","command":"ts.organizeImports","arguments":["a.ts"]}}]"#
+    let actions = parse_code_actions_result(ca_json, "/ws")
+    assert actions.len() == 2
+    assert actions[0].title == "Add missing import"
+    assert actions[0].is_preferred
+    assert actions[0].edit.is_some()
+    assert actions[1].command_name == "ts.organizeImports"
+
+    // 5. Formatting TextEdit[] parsing
+    let fmt_json = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"newText":"const"}]"#
+    let fmt_edits = parse_text_edits_result(fmt_json)
+    assert fmt_edits.len() == 1
+    assert fmt_edits[0].new_text == "const"
+}
+
+test "Milestone 4.3 Session: floating completion, multi-file C-c r rename, C-c a code actions, and C-c f format" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("main.ts", "import { oldFn } from './lib';\noldFn();\nclient.get\n")?
+        std.sys.write_text("lib.ts", "export function oldFn(): number {\n  return 1;\n}\n")?
+
+        let session = Session.new()
+        session.open_file("main.ts")?
+        let _ = session.drain_lsp_outbox()
+
+        // --- A. Floating Completion Popup (`C-c c`), live filtering, doc preview, Tab accept & atomic C-/ undo ---
+        // Move to end of line 3 ("client.get|")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+
+        // Trigger C-c c -> queues RequestCompletion
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(99)))
+        let out_c = session.drain_lsp_outbox()
+        assert out_c.len() == 1
+        match out_c[0] {
+            LspDocSync.RequestCompletion { lang, path, line, col_u16 } => {
+                assert lang == "typescript"
+                assert path == "main.ts"
+                assert line == 2
+                assert col_u16 == 10
+            }
+            _ => assert false
+        }
+
+        let comp_items = parse_completion_result(r#"[{"label":"getJson","kind":2,"detail":"getJson(): Promise<void>","documentation":"Fetches JSON."},{"label":"getHealth","kind":2,"detail":"getHealth(): boolean","documentation":"Checks health."}]"#)
+        let _ = session.apply_lsp_event(LspEvent.CompletionResult { lang: "typescript", items: move comp_items })
+        if session.snapshot().completion is .Some(comp) {
+            assert comp.total_count == 2
+            assert comp.prefix == "get"
+            assert comp.doc.is_some()
+        } else {
+            assert false
+        }
+
+        // Type 'H' live -> narrows to "getHealth" while inserting 'H' into buffer
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(72)))
+        if session.snapshot().completion is .Some(comp2) {
+            assert comp2.total_count == 1
+            assert comp2.rows[0].label == "getHealth"
+        } else {
+            assert false
+        }
+
+        // Press Tab -> accepts "getHealth" replacing "getH" atomically
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert session.snapshot().completion.is_none()
+        assert session.buffers[session.active_buffer_index()].rope.to_str().contains("client.getHealth")
+
+        // C-/ undoes the completion cleanly
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert !session.buffers[session.active_buffer_index()].rope.to_str().contains("client.getHealth")
+
+        // --- B. Multi-File Symbol Rename (`C-c r`) ---
+        let _ = session.drain_lsp_outbox()
+        // Move back to line 2 ("oldFn();") and press C-c r -> prompt pre-filled with "oldFn"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(112)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(114)))
+        if session.snapshot().prompt is .Some(pr) {
+            assert pr.input == "oldFn"
+        } else {
+            assert false
+        }
+        // Clear prompt (C-u), type "newFn", press Enter -> queues RequestRename
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(117)))
+        let _ = session.step(typo.proto.ClientEvent.Paste("newFn"))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let out_r = session.drain_lsp_outbox()
+        assert out_r.len() == 1
+        match out_r[0] {
+            LspDocSync.RequestRename { lang: _, path, line: _, col_u16: _, new_name } => {
+                assert path == "main.ts"
+                assert new_name == "newFn"
+            }
+            _ => assert false
+        }
+
+        // Apply multi-file RenameResult affecting both main.ts AND unopened lib.ts!
+        let rename_edit = parse_workspace_edit_result(
+            r#"{"changes":{"file:///main.ts":[{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":14}},"newText":"newFn"},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":5}},"newText":"newFn"}],"file:///lib.ts":[{"range":{"start":{"line":0,"character":16},"end":{"line":0,"character":21}},"newText":"newFn"}]}}"#,
+            "/",
+        )
+        let _ = session.apply_lsp_event(LspEvent.RenameResult { lang: "typescript", edit: move rename_edit })
+        let main_text = session.buffers[session.active_buffer_index()].rope.to_str()
+        assert main_text.contains("import { newFn }")
+        assert main_text.contains("newFn();")
+        // Verify lib.ts was loaded in background and renamed too!
+        let found_lib = false
+        for b in session.buffers {
+            if b.name == "lib.ts" {
+                assert b.rope.to_str().contains("export function newFn()")
+                assert b.is_dirty()
+                found_lib = true
+            }
+        }
+        assert found_lib
+
+        // --- C. Code Actions (`C-c a`) ---
+        let _ = session.drain_lsp_outbox()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97)))
+        let out_a = session.drain_lsp_outbox()
+        assert out_a.len() == 1
+        match out_a[0] {
+            LspDocSync.RequestCodeActions { lang, path, .. } => {
+                assert lang == "typescript"
+                assert path == "main.ts"
+            }
+            _ => assert false
+        }
+        let ca_list = parse_code_actions_result(
+            r#"[{"title":"Add strict header","kind":"quickfix","isPreferred":true,"edit":{"changes":{"file:///main.ts":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"'use strict';\n"}]}}}]"#,
+            "/",
+        )
+        let _ = session.apply_lsp_event(LspEvent.CodeActionsResult { lang: "typescript", actions: move ca_list })
+        if session.snapshot().picker is .Some(p) {
+            assert p.title.contains("Code Actions")
+            assert p.rows[0].label == "Add strict header"
+            assert p.preview.is_some()
+        } else {
+            assert false
+        }
+        // Confirm code action with Enter -> applies edit immediately!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.buffers[session.active_buffer_index()].rope.to_str().starts_with("'use strict';\n")
+
+        // --- D. Document Formatting (`C-c f`) ---
+        let _ = session.drain_lsp_outbox()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+        let out_f = session.drain_lsp_outbox()
+        assert out_f.len() == 1
+        match out_f[0] {
+            LspDocSync.RequestFormatting { lang, path, tab_size, insert_spaces } => {
+                assert lang == "typescript"
+                assert path == "main.ts"
+                assert tab_size == 4
+                assert insert_spaces
+            }
+            _ => assert false
+        }
+        let fmt_edits = parse_text_edits_result(r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":13}},"newText":"\"use strict\";"}]"#)
+        let _ = session.apply_lsp_event(LspEvent.FormatResult { lang: "typescript", path: "main.ts", edits: move fmt_edits })
+        assert session.buffers[session.active_buffer_index()].rope.to_str().starts_with("\"use strict\";\n")
+    }
+}

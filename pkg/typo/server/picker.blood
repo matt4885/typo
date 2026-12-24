@@ -64,6 +64,7 @@ pub enum PickerKind {
     Diagnostics
     Locations
     Symbols
+    CodeActions
 }
 
 pub struct PickerCandidate {
@@ -79,6 +80,7 @@ pub struct PickerCandidate {
     pub target_theme: Option<str>
     pub kill_index: Option<u64>
     pub preview_text: Option<str>
+    pub action_index: Option<u64> = .None
 }
 
 @derive(Copy, Eq)

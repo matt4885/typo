@@ -173,6 +173,30 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     })
                     s.message = "Searching workspace symbols..."
                 }
+                PromptKind.RenameSymbol => {
+                    let new_name = pr.input.trim()
+                    if new_name.is_empty() {
+                        s.message = "Rename cancelled"
+                    } else {
+                        let pidx = s.layout.active_index()
+                        let bidx = s.active_buffer_index()
+                        if s.buffers[bidx].path is .Some(p) {
+                            let lang = detect_language(p).mode_name
+                            let head = s.layout.panes[pidx].selections.primary_sel().head
+                            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+                            s.lsp_outbox.push(LspDocSync.RequestRename {
+                                lang: move lang
+                                path: p.clone()
+                                line: u16_pos.line
+                                col_u16: u16_pos.col
+                                new_name: new_name.clone()
+                            })
+                            s.message = "Renaming to '${new_name}'..."
+                        } else {
+                            s.message = "Rename requires a file buffer"
+                        }
+                    }
+                }
             }
         }
         return

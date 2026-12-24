@@ -87,6 +87,66 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
             s.message = "Hover requires a saved/file buffer"
         }
         return
+    } else if name == "lsp.complete" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestCompletion { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Requesting completions..."
+        } else {
+            s.message = "Completion requires a file buffer"
+        }
+        return
+    } else if name == "lsp.rename" {
+        if s.buffers[bidx].path.is_some() {
+            let cur_word = word_under_cursor(s.buffers[bidx].rope, sels.primary_sel().head)
+            let label = if cur_word.is_empty() { "Rename symbol to: " } else { "Rename '${cur_word}' to: " }
+            s.prompt = .Some(PromptState { kind: .RenameSymbol, label: move label, input: move cur_word })
+        } else {
+            s.message = "Rename requires a file buffer"
+        }
+        return
+    } else if name == "lsp.code-actions" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let prim = sels.primary_sel()
+            let lo = if prim.active { prim.start() } else { prim.head }
+            let hi = if prim.active { prim.end() } else { prim.head }
+            let start_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(lo) ?? typo.core.TextPos { line: 0, col: 0 }
+            let end_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(hi) ?? start_u16
+            let diags = diagnostics_overlapping_lines(s, p, start_u16.line, end_u16.line)
+            s.lsp_outbox.push(LspDocSync.RequestCodeActions {
+                lang: move lang
+                path: p.clone()
+                start_line: start_u16.line
+                start_col_u16: start_u16.col
+                end_line: end_u16.line
+                end_col_u16: end_u16.col
+                diagnostics: move diags
+            })
+            s.message = "Requesting code actions..."
+        } else {
+            s.message = "Code actions require a file buffer"
+        }
+        return
+    } else if name == "lsp.format" {
+        if s.buffers[bidx].path is .Some(p) {
+            if s.buffers[bidx].read_only {
+                s.message = "Buffer is read-only"
+                return
+            }
+            let lang = detect_language(p).mode_name
+            s.lsp_outbox.push(LspDocSync.RequestFormatting {
+                lang: move lang
+                path: p.clone()
+                tab_size: s.config.tab_width
+                insert_spaces: !s.config.use_tabs
+            })
+            s.message = "Formatting ${p}..."
+        } else {
+            s.message = "Format requires a file buffer"
+        }
+        return
     } else if name == "lsp.definition" {
         if s.buffers[bidx].path is .Some(p) {
             let lang = detect_language(p).mode_name
@@ -397,6 +457,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.pending_keys.clear()
         s.search = .None
         s.picker = .None
+        s.completion = .None
         s.hover = .None
         s.prompt = .None
         s.confirm_exit_pending = false
@@ -444,6 +505,11 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     if s.picker.is_some() {
         handle_picker_key(mut s, key)
         return
+    }
+    if s.completion.is_some() {
+        if handle_completion_key(mut s, key) {
+            return
+        }
     }
     if s.prompt.is_some() {
         handle_prompt_key(mut s, key)

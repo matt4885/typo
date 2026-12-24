@@ -235,6 +235,108 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             s.rev = typo.core.Revision.next(s.rev)
             true
         }
+        LspEvent.CompletionResult { lang, items } => {
+            if items.is_empty() {
+                s.completion = .None
+                s.message = "No completions at cursor"
+            } else {
+                let pidx = s.layout.active_index()
+                let bidx = s.active_buffer_index()
+                let bid = s.buffers[bidx].id
+                let head = s.layout.panes[pidx].selections.primary_sel().head
+                let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+                let prefix = if head > pstart { s.buffers[bidx].rope.slice(pstart, head) ?? "" } else { "" }
+                let comp = CompletionState {
+                    lang: move lang
+                    buffer_id: bid
+                    prefix_start_byte: pstart
+                    items: move items
+                    filtered: []
+                    selected: 0
+                    scroll_offset: 0
+                }
+                refilter_completion(mut comp, prefix)
+                if comp.filtered.is_empty() {
+                    s.completion = .None
+                    s.message = "No matching completions for '${prefix}'"
+                } else {
+                    s.hover = .None
+                    s.completion = .Some(move comp)
+                    s.message = ""
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.RenameResult { lang: _, edit } => {
+            if edit.files.is_empty() {
+                s.message = "Rename returned no edits"
+            } else {
+                let res = apply_workspace_edit(mut s, edit)
+                if res.1 == 0 {
+                    s.message = "Rename made no changes"
+                } else if res.0 > 1 {
+                    log_message(mut s, "Renamed across ${res.0} file(s) (${res.1} edit(s)) — C-x s to save all")
+                } else {
+                    log_message(mut s, "Renamed (${res.1} edit(s))")
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.CodeActionsResult { lang, actions } => {
+            if actions.is_empty() {
+                s.message = "No code actions available at cursor"
+            } else {
+                open_code_actions_picker(mut s, move lang, move actions)
+                s.message = ""
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.FormatResult { lang: _, path, edits } => {
+            if edits.is_empty() {
+                s.message = "Buffer already formatted"
+            } else if find_buffer_index_by_path(s, path) is .Some(bidx) {
+                let active_pidx = s.layout.active_index()
+                let bid = s.buffers[bidx].id
+                let is_active = s.layout.panes[active_pidx].buffer_id == bid
+                let cur_sels = if is_active {
+                    s.layout.panes[active_pidx].selections.clone_sels()
+                } else {
+                    typo.core.Selections.single(0)
+                }
+                let res = apply_text_edits_to_buffer(mut s.buffers[bidx], cur_sels, edits)
+                if res.1 > 0 {
+                    if is_active {
+                        s.layout.panes[active_pidx].selections = move res.0
+                    }
+                    let p: u64 = 0
+                    while p < s.layout.panes.len() {
+                        if s.layout.panes[p].buffer_id == bid && (!is_active || p != active_pidx) {
+                            clamp_pane_selections(mut s, p)
+                        }
+                        p = p + 1
+                    }
+                    refresh_visible_git_diffs(mut s)
+                    queue_lsp_sync_for_buffer(mut s, bidx, false)
+                    ensure_cursor_visible(mut s)
+                    log_message(mut s, "Formatted ${path} (${res.1} edit(s))")
+                } else {
+                    s.message = "Buffer already formatted"
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.ServerApplyEdit { lang: _, label, edit } => {
+            let res = apply_workspace_edit(mut s, edit)
+            if res.1 > 0 {
+                log_message(mut s, "Applied ${label} (${res.0} file(s), ${res.1} edit(s))")
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
         LspEvent.RequestError { lang, message } => {
             log_message(mut s, "LSP (${lang}): ${message}")
             s.rev = typo.core.Revision.next(s.rev)

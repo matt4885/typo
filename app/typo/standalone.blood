@@ -104,6 +104,50 @@ priv fn forward_lsp_outbox(
                     let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestWorkspaceSymbols { query: move query })
                 }
             }
+            typo.server.LspDocSync.RequestCompletion { lang, path, line, col_u16 } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCompletion { uri: move uri, line: line, col_u16: col_u16 })
+                }
+            }
+            typo.server.LspDocSync.RequestRename { lang, path, line, col_u16, new_name } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestRename { uri: move uri, line: line, col_u16: col_u16, new_name: move new_name })
+                }
+            }
+            typo.server.LspDocSync.RequestCodeActions { lang, path, start_line, start_col_u16, end_line, end_col_u16, diagnostics } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCodeActions {
+                        uri: move uri
+                        start_line: start_line
+                        start_col_u16: start_col_u16
+                        end_line: end_line
+                        end_col_u16: end_col_u16
+                        diagnostics: move diagnostics
+                    })
+                }
+            }
+            typo.server.LspDocSync.RequestFormatting { lang, path, tab_size, insert_spaces } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestFormatting {
+                        uri: move uri
+                        path: move path
+                        tab_size: tab_size
+                        insert_spaces: insert_spaces
+                    })
+                }
+            }
+            typo.server.LspDocSync.RequestExecuteCommand { lang, command, arguments_json } => {
+                if lang == lsp_lang {
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestExecuteCommand {
+                        command: move command
+                        arguments_json: move arguments_json
+                    })
+                }
+            }
             typo.server.LspDocSync.RestartRequested { .. } => {}
         }
     }
@@ -320,7 +364,10 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             for ev in events {
                 let picker_scroll = match frame.picker {
                     .Some(p) => p.scroll_offset
-                    .None => 0u64
+                    .None => match frame.completion {
+                        .Some(c) => c.scroll_offset
+                        .None => 0u64
+                    }
                 }
                 let modal_open = frame.picker.is_some() || frame.prompt.is_some()
                 let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {

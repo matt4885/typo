@@ -55,6 +55,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
         }
         prefix_hint: .None
         picker: .None
+        completion: .None
         hover: .None
         prompt: .None
         search_prompt: .None
@@ -119,6 +120,7 @@ test "TestApp renders centered two-pane Helix floating picker with live preview"
             })
         })
         hover: .None
+        completion: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -191,6 +193,7 @@ test "TestApp renders split panes and Helix prefix hint popup" {
         })
         picker: .None
         hover: .None
+        completion: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -234,6 +237,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
         }
         prefix_hint: .None
         picker: .None
+        completion: .None
         hover: .None
         prompt: .None
         search_prompt: .None
@@ -397,6 +401,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         }
         prefix_hint: .None
         picker: .None
+        completion: .None
         hover: .None
         prompt: .None
         search_prompt: .None
@@ -553,6 +558,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
             preview: .None
         })
         hover: .None
+        completion: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -566,5 +572,80 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
     assert bg_ix.is_some()
     if bg_ix is .Some(ix) {
         assert papp.rt.msg_at(ix) == .Some(UiMsg.DismissOverlay)
+    }
+}
+
+test "TestApp renders floating two-pane CompletionOverlay with doc preview and click routing" {
+    let rows: Vec<typo.proto.PickerRow> = []
+    rows.push(typo.proto.PickerRow { label: "getJson", detail: "getJson()", badge: "method", match_positions: [0, 1, 2] })
+    rows.push(typo.proto.PickerRow { label: "getHealth", detail: "getHealth()", badge: "method", match_positions: [0, 1, 2] })
+
+    let doc_spans: Vec<typo.proto.StyledSpan> = []
+    doc_spans.push(typo.proto.StyledSpan { text: "Fetches JSON payload.", kind: .Normal, tone: .Plain })
+    let doc_lines: Vec<typo.proto.PreviewLine> = []
+    doc_lines.push(typo.proto.PreviewLine { line_number: 1, spans: move doc_spans, highlight: false })
+
+    let comp_frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 4 }
+        cols: 96
+        rows: 22
+        show_line_numbers: true
+        show_git_gutter: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("api.ts", false, [])
+        status: typo.proto.StatusModel {
+            buffer_name: "api.ts"
+            dirty: false
+            mode_name: "typescript"
+            git_branch: "main"
+            lsp_status: "lsp:typescript"
+            cursor: typo.core.TextPos { line: 4, col: 12 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .Some(typo.proto.CompletionOverlay {
+            title: "Complete (typescript)"
+            prefix: "get"
+            total_count: 2
+            selected: 0
+            scroll_offset: 0
+            anchor_row: 5u32
+            anchor_col: 14u32
+            rows: move rows
+            doc: .Some(typo.proto.HoverOverlay { title: "getJson", lines: move doc_lines })
+        })
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(96, 22)
+    let _ = app.draw { mut v =>
+        draw_frame(comp_frame, mut v)
+    }
+    let rendered = app.text()
+    assert rendered.contains("Complete (typescript)")
+    assert rendered.contains("getJson")
+    assert rendered.contains("method")
+    assert rendered.contains("Fetches JSON payload.")
+
+    let tracker = MouseTracker.new()
+    match tracker.resolve_ui_msg(UiMsg.CompletionRowClick { visible_row: 1 }, 0, 1000000) {
+        .Some(typo.proto.ClientEvent.CompletionClick { visible_row, confirm }) => {
+            assert visible_row == 1
+            assert !confirm
+        }
+        _ => assert false
+    }
+    match tracker.resolve_ui_msg(UiMsg.CompletionRowClick { visible_row: 1 }, 0, 150000000) {
+        .Some(typo.proto.ClientEvent.CompletionClick { visible_row, confirm }) => {
+            assert visible_row == 1
+            assert confirm
+        }
+        _ => assert false
     }
 }

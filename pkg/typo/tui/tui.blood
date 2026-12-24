@@ -430,6 +430,132 @@ priv fn draw_picker(
     }
 }
 
+priv fn draw_completion(
+    comp: typo.proto.CompletionOverlay,
+    frame_cols: u32,
+    frame_rows: u32,
+    palette: ThemePalette,
+    mut v: tui.View<UiMsg>,
+) {
+    let fc = frame_cols.to_u16()
+    let fr = frame_rows.to_u16()
+    let has_doc = comp.doc.is_some() && fc >= 72u16
+    let want_w: u16 = if has_doc { 78u16 } else { 42u16 }
+    let max_w = if fc > 4u16 { fc - 2u16 } else { fc }
+    let popup_w = if want_w < max_w { want_w } else { max_w }
+
+    let row_count = comp.rows.len().to_u16()
+    let doc_rows: u16 = match comp.doc {
+        .Some(d) => d.lines.len().to_u16() + 2u16
+        .None => 0u16
+    }
+    let body_rows = if has_doc && doc_rows > row_count { doc_rows } else { row_count }
+    let want_h: u16 = (if body_rows < 3u16 { 3u16 } else { body_rows }) + 4u16
+    let max_h = if fr > 6u16 { fr - 4u16 } else { fr }
+    let popup_h = if want_h < max_h { want_h } else { max_h }
+
+    let ax = comp.anchor_col.to_u16()
+    let x: i16 = if ax + popup_w <= fc {
+        ax.to_i16()
+    } else if fc > popup_w + 1u16 {
+        (fc - popup_w - 1u16).to_i16()
+    } else {
+        0i16
+    }
+    let ay = comp.anchor_row.to_u16()
+    let y: i16 = if ay + popup_h + 1u16 <= fr {
+        ay.to_i16()
+    } else if ay > popup_h + 1u16 {
+        (ay - popup_h - 1u16).to_i16()
+    } else if fr > popup_h + 1u16 {
+        (fr - popup_h - 1u16).to_i16()
+    } else {
+        0i16
+    }
+
+    let sel_num = if comp.total_count == 0 { 0 } else { comp.selected + 1 }
+    let header_right = "${sel_num}/${comp.total_count}  Tab/Ret"
+
+    v.overlay(
+        "lsp-completion",
+        tui.Overlay {
+            width: .Fixed { cells: popup_w }
+            height: .Fixed { cells: popup_h }
+            anchor: .Absolute
+            offset_x: x
+            offset_y: y
+            background: palette.surface
+            border_color: palette.function
+            border: .Rounded
+            padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
+            backdrop: false
+            trap_focus: false
+        },
+    ) { mut v =>
+        v.on_backdrop_click(UiMsg.DismissOverlay)
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+            v.text(comp.title, tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
+            v.text(header_right, tui.TextOptions { align: .End, foreground: palette.gutter_fg })
+        }
+        v.divider(tui.DividerOptions { foreground: palette.border })
+        v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
+            // Left list of completion candidates
+            v.col(tui.Box { width: if has_doc { .Percent { percent: 50u8 } } else { .Fill }, height: .Fill, clip: true }) { mut v =>
+                let idx: u64 = 0
+                for row in comp.rows {
+                    let abs_idx = comp.scroll_offset + idx
+                    let is_sel = abs_idx == comp.selected
+                    let row_bg = if is_sel { palette.selection_bg } else { palette.surface }
+                    let prefix_str = if is_sel { "▸ " } else { "  " }
+                    v.row_keyed(
+                        "comp-row-${idx}",
+                        tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: row_bg },
+                    ) { mut v =>
+                        v.on_click(UiMsg.CompletionRowClick { visible_row: idx })
+                        draw_picker_row_label(prefix_str, row.label, "", row.match_positions, is_sel, palette, mut v)
+                        if !row.badge.is_empty() {
+                            v.text(
+                                row.badge,
+                                tui.TextOptions {
+                                    align: .End
+                                    foreground: if is_sel { palette.keyword } else { palette.type_name }
+                                    background: row_bg
+                                },
+                            )
+                        }
+                    }
+                    idx = idx + 1
+                }
+            }
+            // Right doc preview pane when available
+            if has_doc {
+                if comp.doc is .Some(doc) {
+                    v.col(tui.Box {
+                        width: .Percent { percent: 50u8 }
+                        height: .Fill
+                        background: palette.bg
+                        padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
+                        clip: true
+                    }) { mut v =>
+                        v.text_untrusted(doc.title, tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
+                        v.divider(tui.DividerOptions { foreground: palette.border })
+                        for pl in doc.lines {
+                            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+                                v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
+                                    for sp in pl.spans {
+                                        let clean = safe_span_text(sp.text)
+                                        v.span(clean, span_style(sp.kind, sp.tone, palette))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_hover(
     hover: typo.proto.HoverOverlay,
     frame_cols: u32,
@@ -547,6 +673,8 @@ pub fn draw_frame_with_hits(
 
     if frame.picker is .Some(picker) {
         draw_picker(picker, frame.cols, frame.rows, palette, mut v)
+    } else if frame.completion is .Some(comp) {
+        draw_completion(comp, frame.cols, frame.rows, palette, mut v)
     } else if frame.hover is .Some(hover) {
         draw_hover(hover, frame.cols, frame.rows, palette, mut v)
     } else if frame.prefix_hint is .Some(hint) {

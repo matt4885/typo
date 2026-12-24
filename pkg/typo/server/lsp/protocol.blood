@@ -12,6 +12,7 @@ pub struct Diagnostic {
     pub severity: typo.proto.DiagSeverity
     pub message: str
     pub source: str
+    pub code_json: str = ""
 }
 
 pub struct LspLocation {
@@ -29,6 +30,42 @@ pub struct LspSymbol {
     pub col_u16: u64
 }
 
+pub struct LspTextEdit {
+    pub start_line: u64
+    pub start_col_u16: u64
+    pub end_line: u64
+    pub end_col_u16: u64
+    pub new_text: str
+}
+
+pub struct LspFileEdits {
+    pub path: str
+    pub edits: Vec<LspTextEdit>
+}
+
+pub struct LspWorkspaceEdit {
+    pub files: Vec<LspFileEdits>
+}
+
+pub struct LspCompletionItem {
+    pub label: str
+    pub kind_label: str
+    pub detail: str
+    pub documentation: str
+    pub insert_text: str
+    pub filter_text: str
+    pub text_edit: Option<LspTextEdit>
+}
+
+pub struct LspCodeAction {
+    pub title: str
+    pub kind: str
+    pub is_preferred: bool
+    pub edit: Option<LspWorkspaceEdit>
+    pub command_name: str
+    pub command_args_json: str
+}
+
 @derive(Copy, Eq)
 pub enum LspRequestKind {
     PullDiagnostics
@@ -37,6 +74,11 @@ pub enum LspRequestKind {
     References
     DocumentSymbols
     WorkspaceSymbols
+    Completion
+    Rename
+    CodeActions
+    Formatting
+    ExecuteCommand
 }
 
 pub enum LspFrameDecode {
@@ -48,7 +90,7 @@ pub enum LspFrameDecode {
 pub enum LspIncoming {
     InitializeResult { server_name: str, supports_pull_diagnostics: bool }
     PublishDiagnostics { uri: str, diagnostics: Vec<Diagnostic> }
-    ServerRequest { id_json: str, method: str }
+    ServerRequest { id_json: str, method: str, params_json: str }
     Response { id: u64, result_json: str }
     ErrorResponse { id: u64, message: str }
     Other
@@ -65,6 +107,19 @@ pub enum LspDocSync {
     RequestReferences { lang: str, path: str, line: u64, col_u16: u64 }
     RequestDocumentSymbols { lang: str, path: str }
     RequestWorkspaceSymbols { lang: str, query: str }
+    RequestCompletion { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestRename { lang: str, path: str, line: u64, col_u16: u64, new_name: str }
+    RequestCodeActions {
+        lang: str
+        path: str
+        start_line: u64
+        start_col_u16: u64
+        end_line: u64
+        end_col_u16: u64
+        diagnostics: Vec<Diagnostic>
+    }
+    RequestFormatting { lang: str, path: str, tab_size: u64, insert_spaces: bool }
+    RequestExecuteCommand { lang: str, command: str, arguments_json: str }
     RestartRequested { lang: str }
 }
 
@@ -77,6 +132,18 @@ pub enum LspOutgoing {
     RequestReferences { uri: str, line: u64, col_u16: u64 }
     RequestDocumentSymbols { uri: str, path: str }
     RequestWorkspaceSymbols { query: str }
+    RequestCompletion { uri: str, line: u64, col_u16: u64 }
+    RequestRename { uri: str, line: u64, col_u16: u64, new_name: str }
+    RequestCodeActions {
+        uri: str
+        start_line: u64
+        start_col_u16: u64
+        end_line: u64
+        end_col_u16: u64
+        diagnostics: Vec<Diagnostic>
+    }
+    RequestFormatting { uri: str, path: str, tab_size: u64, insert_spaces: bool }
+    RequestExecuteCommand { command: str, arguments_json: str }
     Shutdown
 }
 
@@ -89,6 +156,11 @@ pub enum LspEvent {
     ReferencesResult { lang: str, locations: Vec<LspLocation> }
     DocumentSymbolsResult { lang: str, path: str, symbols: Vec<LspSymbol> }
     WorkspaceSymbolsResult { lang: str, symbols: Vec<LspSymbol> }
+    CompletionResult { lang: str, items: Vec<LspCompletionItem> }
+    RenameResult { lang: str, edit: LspWorkspaceEdit }
+    CodeActionsResult { lang: str, actions: Vec<LspCodeAction> }
+    FormatResult { lang: str, path: str, edits: Vec<LspTextEdit> }
+    ServerApplyEdit { lang: str, label: str, edit: LspWorkspaceEdit }
     RequestError { lang: str, message: str }
     Exited { lang: str, reason: str }
 }
@@ -253,12 +325,12 @@ priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
 }
 
 pub fn build_initialize_json(id: u64, root_uri: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(420)
+    let out = std.bytes.Bytes.with_capacity(720)
     out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
     out.push_u64(id)
     out.push_str(",\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":")
     push_json_str(mut out, root_uri)
-    out.push_str(",\"capabilities\":{\"textDocument\":{\"synchronization\":{\"didSave\":true},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{\"dynamicRegistration\":false}}}}}")
+    out.push_str(",\"capabilities\":{\"workspace\":{\"applyEdit\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"documentationFormat\":[\"markdown\",\"plaintext\"]}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"refactor.extract\",\"refactor.inline\",\"refactor.rewrite\",\"source\",\"source.organizeImports\",\"source.fixAll\"]}}},\"rename\":{\"prepareSupport\":false},\"formatting\":{\"dynamicRegistration\":false},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{\"dynamicRegistration\":false}}}}}")
     std.text.from_utf8_lossy(out.view_of())
 }
 
@@ -328,6 +400,125 @@ pub fn build_workspace_symbols_json(id: u64, query: str) -> str {
     push_json_str(mut out, query)
     out.push_str("}}")
     std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_completion_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/completion", uri, line, col_u16)
+}
+
+pub fn build_rename_json(id: u64, uri: str, line: u64, col_u16: u64, new_name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(240)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("},\"position\":{\"line\":")
+    out.push_u64(line)
+    out.push_str(",\"character\":")
+    out.push_u64(col_u16)
+    out.push_str("},\"newName\":")
+    push_json_str(mut out, new_name)
+    out.push_str("}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn diag_severity_to_u64(sev: typo.proto.DiagSeverity) -> u64 {
+    match sev {
+        typo.proto.DiagSeverity.Error => 1
+        typo.proto.DiagSeverity.Warning => 2
+        typo.proto.DiagSeverity.Info => 3
+        typo.proto.DiagSeverity.Hint => 4
+        typo.proto.DiagSeverity.None => 1
+    }
+}
+
+pub fn build_code_actions_json(
+    id: u64,
+    uri: str,
+    start_line: u64,
+    start_col_u16: u64,
+    end_line: u64,
+    end_col_u16: u64,
+    diagnostics: Vec<Diagnostic>,
+) -> str {
+    let out = std.bytes.Bytes.with_capacity(320)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("},\"range\":{\"start\":{\"line\":")
+    out.push_u64(start_line)
+    out.push_str(",\"character\":")
+    out.push_u64(start_col_u16)
+    out.push_str("},\"end\":{\"line\":")
+    out.push_u64(end_line)
+    out.push_str(",\"character\":")
+    out.push_u64(end_col_u16)
+    out.push_str("}},\"context\":{\"diagnostics\":[")
+    let i: u64 = 0
+    while i < diagnostics.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let d = diagnostics[i]
+        out.push_str("{\"range\":{\"start\":{\"line\":")
+        out.push_u64(d.start_line)
+        out.push_str(",\"character\":")
+        out.push_u64(d.start_col_u16)
+        out.push_str("},\"end\":{\"line\":")
+        out.push_u64(d.end_line)
+        out.push_str(",\"character\":")
+        out.push_u64(d.end_col_u16)
+        out.push_str("}},\"severity\":")
+        out.push_u64(diag_severity_to_u64(d.severity))
+        out.push_str(",\"message\":")
+        push_json_str(mut out, d.message)
+        if !d.source.is_empty() {
+            out.push_str(",\"source\":")
+            push_json_str(mut out, d.source)
+        }
+        if !d.code_json.is_empty() && d.code_json != "null" {
+            out.push_str(",\"code\":")
+            out.push_str(d.code_json)
+        }
+        out.push_str("}")
+        i = i + 1
+    }
+    out.push_str("]}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_formatting_json(id: u64, uri: str, tab_size: u64, insert_spaces: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(200)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("},\"options\":{\"tabSize\":")
+    out.push_u64(if tab_size == 0 { 4 } else { tab_size })
+    out.push_str(",\"insertSpaces\":")
+    out.push_str(if insert_spaces { "true" } else { "false" })
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_execute_command_json(id: u64, command: str, arguments_json: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(180 + arguments_json.len())
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"workspace/executeCommand\",\"params\":{\"command\":")
+    push_json_str(mut out, command)
+    if !arguments_json.is_empty() && arguments_json != "null" {
+        out.push_str(",\"arguments\":")
+        out.push_str(arguments_json)
+    }
+    out.push_str("}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_apply_edit_response_json(id_json: str, applied: bool) -> str {
+    let flag = if applied { "true" } else { "false" }
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"result\":{\"applied\":${flag}}}"
 }
 
 pub fn build_initialized_json() -> str {

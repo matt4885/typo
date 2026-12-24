@@ -365,7 +365,10 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
             for ev in events {
                 let picker_scroll = match frame.picker {
                     .Some(p) => p.scroll_offset
-                    .None => 0u64
+                    .None => match frame.completion {
+                        .Some(c) => c.scroll_offset
+                        .None => 0u64
+                    }
                 }
                 let modal_open = frame.picker.is_some() || frame.prompt.is_some()
                 let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {

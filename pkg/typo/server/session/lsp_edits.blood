@@ -1,0 +1,655 @@
+namespace typo.server
+
+priv const COMPLETION_VISIBLE_ROWS: u64 = 10
+
+priv struct CompletionState {
+    lang: str
+    buffer_id: typo.core.BufferId
+    prefix_start_byte: u64
+    items: Vec<LspCompletionItem>
+    filtered: Vec<RankedCandidate>
+    selected: u64
+    scroll_offset: u64
+}
+
+priv fn is_ident_scalar(c: u32) -> bool {
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+/// Find the byte offset of the start of the identifier prefix immediately before `head`.
+priv fn ident_prefix_start_before(rope: typo.core.Rope, head: u64) -> u64 {
+    let line_idx = rope.byte_to_line(head) ?? 0
+    let line_start = rope.line_to_byte(line_idx) ?? 0
+    if head <= line_start {
+        return head
+    }
+    let slice = rope.slice(line_start, head) ?? ""
+    let n = slice.len()
+    let i = n
+    while i > 0 && is_ident_byte(slice.byte(i - 1)) {
+        i = i - 1
+    }
+    line_start + i
+}
+
+/// Extract the identifier word surrounding `head` (used to pre-fill `C-c r` Rename prompt).
+priv fn word_under_cursor(rope: typo.core.Rope, head: u64) -> str {
+    let line_idx = rope.byte_to_line(head) ?? 0
+    let line_start = rope.line_to_byte(line_idx) ?? 0
+    let line_end = rope.line_end_byte(line_idx) ?? line_start
+    let line_text = rope.slice(line_start, line_end) ?? ""
+    let rel = if head >= line_start { head - line_start } else { 0 }
+    let n = line_text.len()
+    let pos = if rel > n { n } else { rel }
+    // If cursor is right after an identifier char (not on one), step back 1 to grab the word
+    let anchor = if pos < n && is_ident_byte(line_text.byte(pos)) {
+        pos
+    } else if pos > 0 && is_ident_byte(line_text.byte(pos - 1)) {
+        pos - 1
+    } else {
+        return ""
+    }
+    let lo = anchor
+    while lo > 0 && is_ident_byte(line_text.byte(lo - 1)) {
+        lo = lo - 1
+    }
+    let hi = anchor
+    while hi < n && is_ident_byte(line_text.byte(hi)) {
+        hi = hi + 1
+    }
+    let v: view str = line_text[lo..hi]
+    let out = std.bytes.Bytes.with_capacity(v.len())
+    out.push_str(v)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn refilter_completion(mut comp: CompletionState, prefix: str) {
+    comp.filtered.clear()
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let needle_bytes = std.bytes.of_str(prefix)
+    let i: u64 = 0
+    while i < comp.items.len() {
+        let item = comp.items[i]
+        let key = if !item.filter_text.is_empty() { item.filter_text } else { item.label }
+        if prefix.is_empty() {
+            comp.filtered.push(RankedCandidate { index: i, score: 0 })
+        } else {
+            let hay = std.bytes.of_str(key)
+            if matcher.score_only(needle_bytes.view_of(), hay.view_of()) is .Some(sc) {
+                let bonus: i64 = if key.starts_with(prefix) { 2000 } else { 0 }
+                comp.filtered.push(RankedCandidate { index: i, score: sc + bonus })
+            }
+        }
+        i = i + 1
+    }
+    if !prefix.is_empty() {
+        comp.filtered.sort_by { a, b =>
+            if a.score > b.score {
+                Ordering.Less
+            } else if a.score < b.score {
+                Ordering.Greater
+            } else if a.index < b.index {
+                Ordering.Less
+            } else if a.index > b.index {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        }
+    }
+    comp.selected = 0
+    comp.scroll_offset = 0
+}
+
+priv fn move_completion_selection(mut comp: CompletionState, delta: i64) {
+    let n = comp.filtered.len()
+    if n == 0 {
+        comp.selected = 0
+        comp.scroll_offset = 0
+        return
+    }
+    let cur = comp.selected.to_i64()
+    let next = if cur + delta < 0 {
+        (n - 1).to_i64()
+    } else if (cur + delta).to_u64() >= n {
+        0i64
+    } else {
+        cur + delta
+    }
+    comp.selected = next.to_u64()
+    if comp.selected < comp.scroll_offset {
+        comp.scroll_offset = comp.selected
+    } else if comp.selected >= comp.scroll_offset + COMPLETION_VISIBLE_ROWS {
+        comp.scroll_offset = comp.selected + 1 - COMPLETION_VISIBLE_ROWS
+    }
+}
+
+priv fn current_completion_prefix(s: Session, comp: CompletionState) -> str {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    if head <= comp.prefix_start_byte {
+        return ""
+    }
+    s.buffers[bidx].rope.slice(comp.prefix_start_byte, head) ?? ""
+}
+
+priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.proto.CompletionOverlay {
+    let prefix = current_completion_prefix(s, comp)
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let needle_bytes = std.bytes.of_str(prefix)
+    let rows: Vec<typo.proto.PickerRow> = []
+    let i = comp.scroll_offset
+    while i < comp.filtered.len() && rows.len() < COMPLETION_VISIBLE_ROWS {
+        let idx = comp.filtered[i].index
+        let item = comp.items[idx]
+        let positions: Vec<u64> = if !prefix.is_empty() {
+            let hay = std.bytes.of_str(item.label)
+            match matcher.match_indices(needle_bytes.view_of(), hay.view_of()) {
+                .Some(m) => m.positions
+                .None => []
+            }
+        } else {
+            []
+        }
+        rows.push(typo.proto.PickerRow {
+            label: item.label.clone()
+            detail: item.detail.clone()
+            badge: item.kind_label.clone()
+            match_positions: move positions
+        })
+        i = i + 1
+    }
+
+    let doc_opt: Option<typo.proto.HoverOverlay> = if comp.selected < comp.filtered.len() {
+        let sel_item = comp.items[comp.filtered[comp.selected].index]
+        let md = ""
+        if !sel_item.detail.is_empty() {
+            md.push("```${comp.lang}\n${sel_item.detail}\n```")
+        }
+        if !sel_item.documentation.is_empty() {
+            if !md.is_empty() {
+                md.push("\n\n")
+            }
+            md.push(sel_item.documentation)
+        }
+        if !md.is_empty() {
+            .Some(build_markdown_hover_overlay(sel_item.label, md, 14, s.config.tab_width))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    // Approximate cursor screen coordinates for anchoring near cursor
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let pane = s.layout.panes[pidx]
+    let head = pane.selections.primary_sel().head
+    let line_0 = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+    let disp_col = s.buffers[bidx].rope.byte_to_display_col(head, s.config.tab_width)
+    let tab_rows: u64 = if has_tab_bar(s) { 1 } else { 0 }
+    let vis_row = if line_0 >= pane.scroll_line { line_0 - pane.scroll_line } else { 0 }
+    let gutter_w: u64 = if s.config.line_numbers { compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1 } else { 0 }
+    let git_w: u64 = if s.config.git_gutter { 2 } else { 0 }
+    let vis_col = if disp_col >= pane.scroll_col { disp_col - pane.scroll_col } else { 0 }
+
+    typo.proto.CompletionOverlay {
+        title: "Complete (${comp.lang})"
+        prefix: move prefix
+        total_count: comp.filtered.len()
+        selected: comp.selected
+        scroll_offset: comp.scroll_offset
+        anchor_row: (tab_rows + vis_row + 1).to_u32()
+        anchor_col: (gutter_w + git_w + vis_col).to_u32()
+        rows: move rows
+        doc: move doc_opt
+    }
+}
+
+/// Apply the currently highlighted completion item to the active buffer as one atomic undo step.
+priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
+    let comp = match std.mem.take(mut s.completion) {
+        .Some(c) => c
+        .None => return
+    }
+    if comp.selected >= comp.filtered.len() {
+        return
+    }
+    let item = comp.items[comp.filtered[comp.selected].index]
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let active_bid = s.buffers[bidx].id
+    if active_bid != comp.buffer_id {
+        return
+    }
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    let head = sels.primary_sel().head
+    let doc_len = s.buffers[bidx].rope.byte_len()
+
+    let start_b = if comp.prefix_start_byte <= head { comp.prefix_start_byte } else { head }
+    let end_b = if head <= doc_len { head } else { doc_len }
+
+    // If the LSP supplied an explicit textEdit whose start is <= our prefix start, honor its start
+    if item.text_edit is .Some(te) {
+        let te_start = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: te.start_line, col: te.start_col_u16 }) ?? start_b
+        let te_end = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: te.end_line, col: te.end_col_u16 }) ?? end_b
+        if te_start <= start_b && te_end <= doc_len {
+            start_b = te_start
+            if te_end > end_b {
+                end_b = te_end
+            }
+        }
+    }
+
+    let insert = if !item.insert_text.is_empty() { item.insert_text.clone() } else { item.label.clone() }
+    let new_head = start_b + insert.len()
+    let cs = typo.core.ChangeSet.single(start_b, end_b, move insert)
+    let after_sels = typo.core.Selections.single(new_head)
+    let applied = try {
+        s.buffers[bidx].apply_edit(move cs, sels, after_sels, .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if applied {
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, active_bid, active_pid)
+        refresh_visible_git_diffs(mut s)
+        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        ensure_cursor_visible(mut s)
+        s.message = ""
+    }
+}
+
+/// Handle a key event while the floating completion popup is open.
+/// Returns `true` if the key was consumed, or `false` if completion was dismissed and key should proceed normally.
+priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs { std.sys.Fs } {
+    if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        s.completion = .None
+        s.message = ""
+        return true
+    }
+    if key == typo.core.KeyEvent.plain(.Enter) || key == typo.core.KeyEvent.plain(.Tab) {
+        accept_completion(mut s)
+        return true
+    }
+    if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
+        if std.mem.take(mut s.completion) is .Some(comp) {
+            move_completion_selection(mut comp, 1)
+            s.completion = .Some(move comp)
+        }
+        return true
+    }
+    if key == typo.core.KeyEvent.ctrl(112) || key == typo.core.KeyEvent.plain(.Up) {
+        if std.mem.take(mut s.completion) is .Some(comp) {
+            move_completion_selection(mut comp, -1)
+            s.completion = .Some(move comp)
+        }
+        return true
+    }
+    if key == typo.core.KeyEvent.plain(.Backspace) {
+        let pidx = s.layout.active_index()
+        let bidx = s.active_buffer_index()
+        let active_bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        let sels = s.layout.panes[pidx].selections.clone_sels()
+        s.layout.panes[pidx].selections = s.buffers[bidx].delete_backward(sels) ?? sels
+        clamp_sibling_panes(mut s, active_bid, active_pid)
+        refresh_visible_git_diffs(mut s)
+        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        ensure_cursor_visible(mut s)
+
+        if std.mem.take(mut s.completion) is .Some(comp) {
+            let new_head = s.layout.panes[pidx].selections.primary_sel().head
+            if new_head >= comp.prefix_start_byte && active_bid == comp.buffer_id {
+                let prefix = current_completion_prefix(s, comp)
+                refilter_completion(mut comp, prefix)
+                s.completion = .Some(move comp)
+            }
+        }
+        return true
+    }
+    if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+        if key.code is typo.core.KeyCode.Char(c) {
+            if is_ident_scalar(c) {
+                let ch = std.text.from_scalar(c)
+                let pidx = s.layout.active_index()
+                let bidx = s.active_buffer_index()
+                let active_bid = s.buffers[bidx].id
+                let active_pid = s.layout.active
+                let sels = s.layout.panes[pidx].selections.clone_sels()
+                s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
+                clamp_sibling_panes(mut s, active_bid, active_pid)
+                refresh_visible_git_diffs(mut s)
+                queue_lsp_sync_for_buffer(mut s, bidx, false)
+                ensure_cursor_visible(mut s)
+
+                if std.mem.take(mut s.completion) is .Some(comp) {
+                    let prefix = current_completion_prefix(s, comp)
+                    refilter_completion(mut comp, prefix)
+                    s.completion = .Some(move comp)
+                }
+                return true
+            }
+        }
+    }
+    // Non-identifier key or chord: dismiss completion and let normal editing process the key
+    s.completion = .None
+    false
+}
+
+// --- Atomic TextEdit & Multi-File WorkspaceEdit application ---
+
+priv struct ByteEdit {
+    start: u64
+    end: u64
+    new_text: str
+}
+
+/// Apply a set of LSP `TextEdit`s atomically as a single `ChangeSet` undo step, mapping selections forward.
+pub fn apply_text_edits_to_buffer(
+    mut buf: typo.core.Buffer,
+    sels: typo.core.Selections,
+    edits: Vec<LspTextEdit>,
+) -> (typo.core.Selections, u64) {
+    if buf.read_only || edits.is_empty() {
+        return (sels.clone_sels(), 0)
+    }
+    let raw: Vec<ByteEdit> = []
+    let doc_len = buf.rope.byte_len()
+    for e in edits {
+        let sb = buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: e.start_line, col: e.start_col_u16 }) ?? doc_len
+        let eb = buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: e.end_line, col: e.end_col_u16 }) ?? doc_len
+        let lo = if sb <= eb { sb } else { eb }
+        let hi = if sb <= eb { eb } else { sb }
+        raw.push(ByteEdit { start: lo, end: hi, new_text: e.new_text.clone() })
+    }
+    raw.sort_by { a, b =>
+        if a.start < b.start {
+            Ordering.Less
+        } else if a.start > b.start {
+            Ordering.Greater
+        } else if a.end < b.end {
+            Ordering.Less
+        } else if a.end > b.end {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    let cs_edits: Vec<typo.core.Edit> = []
+    let prev_end: u64 = 0
+    let first = true
+    for be in move raw {
+        if !first && be.start < prev_end {
+            continue
+        }
+        prev_end = be.end
+        first = false
+        cs_edits.push(typo.core.Edit { start: be.start, end: be.end, inserted: move be.new_text })
+    }
+    if cs_edits.is_empty() {
+        return (sels.clone_sels(), 0)
+    }
+    let applied_count = cs_edits.len()
+    let cs = typo.core.ChangeSet { edits: move cs_edits }
+    let mapped_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        let na = cs.map_offset(sel.anchor, false)
+        let nh = cs.map_offset(sel.head, true)
+        mapped_items.push(typo.core.Selection { anchor: na, head: nh, active: sel.active, sticky_col: 0 })
+    }
+    let after_sels = typo.core.Selections.normalize(move mapped_items, sels.primary)
+    let ok = try {
+        buf.apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        (move after_sels, applied_count)
+    } else {
+        (sels.clone_sels(), 0)
+    }
+}
+
+priv fn find_buffer_index_by_path(s: Session, path: str) -> Option<u64> {
+    let norm = normalize_file_path(path)
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].path is .Some(bp) {
+            if normalize_file_path(bp) == norm {
+                return .Some(i)
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Ensure a file is loaded in `s.buffers` without switching the active pane away from the user's current view.
+priv fn open_file_in_background(mut s: Session, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if find_buffer_index_by_path(s, path) is .Some(idx) {
+        return .Some(idx)
+    }
+    let target = if path.starts_with("/") || s.workspace_root == "." || s.workspace_root.is_empty() {
+        path.clone()
+    } else {
+        std.path.join(s.workspace_root, path)
+    }
+    let content_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(target)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
+    }
+    let content = match move content_opt {
+        .Some(c) => c
+        .None => return .None
+    }
+    let norm = normalize_file_path(path)
+    let id = typo.core.BufferId { raw: s.next_buffer_id }
+    s.next_buffer_id = s.next_buffer_id + 1
+    let buf = typo.core.Buffer.from_file(id, norm, content)
+    let bidx = s.buffers.len()
+    s.buffers.push(move buf)
+    record_disk_meta(mut s, id, target)
+    queue_lsp_sync_for_buffer(mut s, bidx, true)
+    .Some(bidx)
+}
+
+/// Apply a multi-file `LspWorkspaceEdit` across open and on-disk buffers, returning `(files_changed, total_edits)`.
+priv fn apply_workspace_edit(mut s: Session, edit: LspWorkspaceEdit) -> (u64, u64) needs { std.sys.Fs } {
+    let files_changed: u64 = 0
+    let total_edits: u64 = 0
+    let active_pidx = s.layout.active_index()
+    let active_bid = s.layout.panes[active_pidx].buffer_id
+
+    for fe in edit.files {
+        if fe.edits.is_empty() {
+            continue
+        }
+        if open_file_in_background(mut s, fe.path) is .Some(bidx) {
+            let bid = s.buffers[bidx].id
+            let cur_sels = if bid == active_bid {
+                s.layout.panes[active_pidx].selections.clone_sels()
+            } else {
+                typo.core.Selections.single(0)
+            }
+            let res = apply_text_edits_to_buffer(mut s.buffers[bidx], cur_sels, fe.edits)
+            if res.1 > 0 {
+                files_changed = files_changed + 1
+                total_edits = total_edits + res.1
+                if bid == active_bid {
+                    s.layout.panes[active_pidx].selections = move res.0
+                }
+                let p: u64 = 0
+                while p < s.layout.panes.len() {
+                    if s.layout.panes[p].buffer_id == bid && p != active_pidx {
+                        clamp_pane_selections(mut s, p)
+                    }
+                    p = p + 1
+                }
+                queue_lsp_sync_for_buffer(mut s, bidx, false)
+            }
+        }
+    }
+    if files_changed > 0 {
+        refresh_visible_git_diffs(mut s)
+        ensure_cursor_visible(mut s)
+    }
+    (files_changed, total_edits)
+}
+
+// --- Code Actions Picker (`C-c a`) ---
+
+priv fn build_code_action_preview(action: LspCodeAction) -> str {
+    let out = "# ${action.title}\n"
+    if !action.kind.is_empty() {
+        out.push("Kind: ${action.kind}\n")
+    }
+    if action.is_preferred {
+        out.push("Preferred quickfix\n")
+    }
+    out.push("\n")
+    if action.edit is .Some(we) {
+        for fe in we.files {
+            out.push("## ${fe.path} (${fe.edits.len()} edit(s))\n")
+            for te in fe.edits {
+                out.push("- L${te.start_line + 1}:${te.start_col_u16 + 1}..L${te.end_line + 1}:${te.end_col_u16 + 1}\n")
+                if !te.new_text.is_empty() {
+                    out.push("```text\n${te.new_text}\n```\n")
+                } else {
+                    out.push("  (delete range)\n")
+                }
+            }
+        }
+    }
+    if !action.command_name.is_empty() {
+        out.push("LSP command: `${action.command_name}`\n")
+    }
+    out
+}
+
+priv fn open_code_actions_picker(mut s: Session, move lang: str, move actions: Vec<LspCodeAction>) {
+    let cands: Vec<PickerCandidate> = []
+    let i: u64 = 0
+    while i < actions.len() {
+        let act = actions[i]
+        let badge = if act.is_preferred {
+            "★ ${if act.kind.is_empty() { "fix" } else { act.kind }}"
+        } else if !act.kind.is_empty() {
+            act.kind.clone()
+        } else {
+            "action"
+        }
+        let detail = if act.edit is .Some(we) {
+            "${we.files.len()} file(s)"
+        } else {
+            act.command_name.clone()
+        }
+        let preview = build_code_action_preview(act)
+        cands.push(PickerCandidate {
+            label: act.title.clone()
+            detail: move detail
+            badge: move badge
+            search_text: "${act.title} ${act.kind}"
+            target_path: .None
+            target_buffer: .None
+            target_line: 0
+            target_col_u16: 0
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .Some(move preview)
+            action_index: .Some(i)
+        })
+        i = i + 1
+    }
+    s.code_actions = move actions
+    s.code_actions_lang = move lang
+    let p = PickerState {
+        kind: .CodeActions
+        title: "Code Actions (C-c a) — preview.md"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+priv fn apply_code_action_at(mut s: Session, idx: u64) needs { std.sys.Fs } {
+    let actions = std.mem.take(mut s.code_actions)
+    let lang = s.code_actions_lang.clone()
+    if idx >= actions.len() {
+        return
+    }
+    let act = actions[idx]
+    let title = act.title.clone()
+    let applied_edits: u64 = 0
+    let applied_files: u64 = 0
+    if act.edit is .Some(we) {
+        let res = apply_workspace_edit(mut s, we)
+        applied_files = res.0
+        applied_edits = res.1
+    }
+    if !act.command_name.is_empty() {
+        s.lsp_outbox.push(LspDocSync.RequestExecuteCommand {
+            lang: move lang
+            command: act.command_name.clone()
+            arguments_json: act.command_args_json.clone()
+        })
+    }
+    if applied_edits > 0 {
+        log_message(mut s, "Applied '${title}' (${applied_files} file(s), ${applied_edits} edit(s))")
+    } else if !act.command_name.is_empty() {
+        log_message(mut s, "Executed code action '${title}'")
+    } else {
+        log_message(mut s, "Code action '${title}' made no changes")
+    }
+}
+
+/// Collect diagnostics in the active buffer that overlap `[start_line..=end_line]` to pass to `textDocument/codeAction`.
+priv fn diagnostics_overlapping_lines(s: Session, path: str, start_line: u64, end_line: u64) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    let norm = normalize_file_path(path)
+    if s.diagnostics.get_view(norm) is .Some(list) {
+        let i: u64 = 0
+        while i < list.len() {
+            let d = list[i]
+            if d.end_line >= start_line && d.start_line <= end_line {
+                out.push(Diagnostic {
+                    uri: d.uri.clone()
+                    path: d.path.clone()
+                    start_line: d.start_line
+                    start_col_u16: d.start_col_u16
+                    end_line: d.end_line
+                    end_col_u16: d.end_col_u16
+                    severity: d.severity
+                    message: d.message.clone()
+                    source: d.source.clone()
+                    code_json: d.code_json.clone()
+                })
+            }
+            i = i + 1
+        }
+    }
+    out
+}

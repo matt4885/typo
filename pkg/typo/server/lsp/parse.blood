@@ -21,6 +21,10 @@ priv fn parse_diagnostic_item(val: std.json.Value, uri: str, rel_path: str) -> O
         .Some(src_v) => src_v.as_str() ?? ""
         .None => ""
     }
+    let code_json = match val.get_view("code") {
+        .Some(cv) => if cv.is_null() { "" } else { cv.encode() }
+        .None => ""
+    }
     let start_line: u64 = 0
     let start_col: u64 = 0
     let end_line: u64 = 0
@@ -45,6 +49,7 @@ priv fn parse_diagnostic_item(val: std.json.Value, uri: str, rel_path: str) -> O
         severity: severity_from_u64(sev_num)
         message: move message
         source: move source
+        code_json: move code_json
     })
 }
 
@@ -62,9 +67,13 @@ pub fn parse_lsp_incoming(body: str, workspace_abs: str) -> LspIncoming {
     // Notification or server-to-client request with "method"
     if root.get_view("method") is .Some(mv) {
         let method = mv.as_str() ?? ""
-        // Server-to-client request (has both `id` and `method`, e.g. `client/registerCapability`)
+        // Server-to-client request (has both `id` and `method`, e.g. `client/registerCapability` or `workspace/applyEdit`)
         if root.get_view("id") is .Some(idv) {
-            return .ServerRequest { id_json: idv.encode(), method: move method }
+            let params_json = match root.get_view("params") {
+                .Some(pv) => pv.encode()
+                .None => "null"
+            }
+            return .ServerRequest { id_json: idv.encode(), method: move method, params_json: move params_json }
         }
         if method == "textDocument/publishDiagnostics" {
             if root.get_view("params") is .Some(params) {

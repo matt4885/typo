@@ -8,6 +8,7 @@ pub enum UiMsg {
     SelectTab { buffer_id: typo.core.BufferId }
     FocusPane { pane_id: typo.core.PaneId }
     PickerRowClick { visible_row: u64 }
+    CompletionRowClick { visible_row: u64 }
     PrefixEntryClick { index: u64 }
     DismissOverlay
 }
@@ -81,6 +82,23 @@ pub fn MouseTracker.resolve_ui_msg(
                 tracker.last_picker_abs_row = .Some(abs_row)
                 tracker.last_picker_ns = now_ns
                 .Some(typo.proto.ClientEvent.PickerClick { visible_row: visible_row, confirm: false })
+            }
+        }
+        UiMsg.CompletionRowClick { visible_row } => {
+            tracker.dragging_pane = .None
+            let abs_row = picker_scroll_offset + visible_row
+            let is_double = match tracker.last_picker_abs_row {
+                .Some(prev) => prev == abs_row && now_ns >= tracker.last_picker_ns && (now_ns - tracker.last_picker_ns) <= DOUBLE_CLICK_NS
+                .None => false
+            }
+            if is_double {
+                tracker.last_picker_abs_row = .None
+                tracker.last_picker_ns = 0
+                .Some(typo.proto.ClientEvent.CompletionClick { visible_row: visible_row, confirm: true })
+            } else {
+                tracker.last_picker_abs_row = .Some(abs_row)
+                tracker.last_picker_ns = now_ns
+                .Some(typo.proto.ClientEvent.CompletionClick { visible_row: visible_row, confirm: false })
             }
         }
         UiMsg.PrefixEntryClick { index } => {

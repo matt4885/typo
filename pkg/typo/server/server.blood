@@ -14,6 +14,7 @@ priv enum PromptKind {
     SelectRegex
     SaveAs
     WorkspaceSymbol
+    RenameSymbol
 }
 
 @derive(Copy, Eq)
@@ -45,6 +46,9 @@ pub struct ClientViewState {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv completion: Option<CompletionState>
+    priv code_actions: Vec<LspCodeAction>
+    priv code_actions_lang: str
     priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
     priv jump_stack: Vec<JumpMark>
@@ -78,6 +82,9 @@ pub struct Session {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv completion: Option<CompletionState>
+    priv code_actions: Vec<LspCodeAction>
+    priv code_actions_lang: str
     priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
     priv jump_stack: Vec<JumpMark>
@@ -124,6 +131,9 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         search: .None
         last_search_query: ""
         picker: .None
+        completion: .None
+        code_actions: []
+        code_actions_lang: ""
         hover: .None
         prompt: .None
         jump_stack: []
@@ -164,6 +174,9 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         search: .None
         last_search_query: ""
         picker: .None
+        completion: .None
+        code_actions: []
+        code_actions_lang: ""
         hover: .None
         prompt: .None
         jump_stack: []
@@ -206,6 +219,15 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
 
     let tmp_picker = std.mem.take(mut s.picker)
     s.picker = std.mem.replace(mut view.picker, move tmp_picker)
+
+    let tmp_comp = std.mem.take(mut s.completion)
+    s.completion = std.mem.replace(mut view.completion, move tmp_comp)
+
+    let tmp_ca = std.mem.take(mut s.code_actions)
+    s.code_actions = std.mem.replace(mut view.code_actions, move tmp_ca)
+
+    let tmp_cal = std.mem.replace(mut s.code_actions_lang, "")
+    s.code_actions_lang = std.mem.replace(mut view.code_actions_lang, move tmp_cal)
 
     let tmp_hover = std.mem.take(mut s.hover)
     s.hover = std.mem.replace(mut view.hover, move tmp_hover)

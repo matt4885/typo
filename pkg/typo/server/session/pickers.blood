@@ -594,6 +594,10 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
     }
     if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
+        if cand.action_index is .Some(aidx) {
+            apply_code_action_at(mut s, aidx)
+            return
+        }
         if cand.target_theme is .Some(th) {
             s.config.theme = th.clone()
             s.theme_before_picker = .None

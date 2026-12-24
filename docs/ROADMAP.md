@@ -133,7 +133,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
     - [x] Document sync (`initialize`/`initialized`, `didOpen`, `didChange`, `didSave`, `didClose`, clean `shutdown`/`exit`)
     - [x] Live diagnostics gutter (`●`/`▲`/`i`), UTF-16 token underlines (`DiagError`/`DiagWarning`), statusline badge (`[lsp:blood E:N W:M]`), `C-c d` Diagnostics Picker with live preview, and `M-g n`/`p` navigation
   - [x] **4.2 — Navigation & Hover**: `C-c h` Markdown/code-highlighted hover docs popup, `M-.` / `M-g d` goto definition + `M-,` / `M-g b` jump-back stack, `M-g s` document symbols picker, `M-g w` workspace symbols picker, `M-g r` references picker
-  - [ ] **4.3 — Interactive Editing Intelligence**: floating completion popup (with `md` doc previews), `C-c r` rename, `C-c a` code actions picker, `C-c f` formatting
+  - [x] **4.3 — Interactive Editing Intelligence**: floating completion popup (`C-c c` / `M-/` / `M-Tab` with live fuzzy filtering, Markdown/code doc previews, click/Tab/Ret accept & atomic `C-/` undo), `C-c r` multi-file workspace rename, `C-c a` code actions picker (with `WorkspaceEdit` + `workspace/executeCommand` + `workspace/applyEdit`), and `C-c f` document formatting
 - [ ] **4.4 — `typo.std` Extension SDK**:
   - [ ] Stabilize public Blood APIs for custom commands, modes, hooks, keymaps, pickers, and overlays
   - [ ] Document and test a sample custom user package (`examples/custom_typo/`) showing capability-sandboxed Blood extensions

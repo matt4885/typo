@@ -47,6 +47,10 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     // Goto & Motion
     out.push(CommandInfo { name: "goto.line", title: "Goto line", doc: "Jump cursor to a 1-based line number", category: "Goto" })
     out.push(CommandInfo { name: "lsp.hover", title: "Hover documentation", doc: "Show LSP type signature and docs under cursor", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.complete", title: "LSP completion", doc: "Open floating LSP completion popup with doc preview (C-c c / M-/)", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.rename", title: "Rename symbol", doc: "Rename symbol under cursor across workspace files via LSP (C-c r)", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.code-actions", title: "Code actions", doc: "Browse and apply LSP quickfixes and refactors at cursor (C-c a)", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.format", title: "Format buffer", doc: "Format the active buffer using the LSP formatter (C-c f)", category: "LSP" })
     out.push(CommandInfo { name: "lsp.definition", title: "Goto definition", doc: "Jump to symbol definition via LSP (M-. / M-g d)", category: "LSP" })
     out.push(CommandInfo { name: "lsp.jump-back", title: "Jump back", doc: "Return to previous location before goto definition/symbol (M-, / M-g b)", category: "LSP" })
     out.push(CommandInfo { name: "lsp.references", title: "Find references", doc: "Browse all LSP references to symbol under cursor with preview", category: "LSP" })

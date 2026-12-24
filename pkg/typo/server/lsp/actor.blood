@@ -92,6 +92,39 @@ priv fn dispatch_outgoing_after_init(
             pending_reqs.insert(id, PendingLspReq { kind: .WorkspaceSymbols, context: "" })
             write_lsp_framed(mut child, build_workspace_symbols_json(id, query))
         }
+        LspOutgoing.RequestCompletion { uri, line, col_u16 } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .Completion, context: uri.clone() })
+            write_lsp_framed(mut child, build_completion_json(id, uri, line, col_u16))
+        }
+        LspOutgoing.RequestRename { uri, line, col_u16, new_name } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .Rename, context: uri.clone() })
+            write_lsp_framed(mut child, build_rename_json(id, uri, line, col_u16, new_name))
+        }
+        LspOutgoing.RequestCodeActions { uri, start_line, start_col_u16, end_line, end_col_u16, diagnostics } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .CodeActions, context: uri.clone() })
+            write_lsp_framed(
+                mut child,
+                build_code_actions_json(id, uri, start_line, start_col_u16, end_line, end_col_u16, diagnostics),
+            )
+        }
+        LspOutgoing.RequestFormatting { uri, path, tab_size, insert_spaces } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .Formatting, context: move path })
+            write_lsp_framed(mut child, build_formatting_json(id, uri, tab_size, insert_spaces))
+        }
+        LspOutgoing.RequestExecuteCommand { command, arguments_json } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .ExecuteCommand, context: command.clone() })
+            write_lsp_framed(mut child, build_execute_command_json(id, command, arguments_json))
+        }
         LspOutgoing.Shutdown => false
     }
 }
@@ -227,8 +260,21 @@ pub fn run_lsp_actor(
                             })
                             on_wake()
                         }
-                        LspIncoming.ServerRequest { id_json, method: _ } => {
-                            let _ = write_lsp_framed(mut child, build_null_response_json(id_json))
+                        LspIncoming.ServerRequest { id_json, method, params_json } => {
+                            if method == "workspace/applyEdit" {
+                                let parsed = parse_apply_edit_params(params_json, workspace_abs)
+                                let _ = write_lsp_framed(mut child, build_apply_edit_response_json(id_json, true))
+                                if !parsed.1.files.is_empty() {
+                                    let _ = events_tx.try_send(LspEvent.ServerApplyEdit {
+                                        lang: lang.clone()
+                                        label: move parsed.0
+                                        edit: move parsed.1
+                                    })
+                                    on_wake()
+                                }
+                            } else {
+                                let _ = write_lsp_framed(mut child, build_null_response_json(id_json))
+                            }
                         }
                         LspIncoming.Response { id, result_json } => {
                             if pending_reqs.remove(id) is .Some(preq) {
@@ -280,6 +326,36 @@ pub fn run_lsp_actor(
                                             symbols: move syms
                                         })
                                     }
+                                    LspRequestKind.Completion => {
+                                        let items = parse_completion_result(result_json)
+                                        let _ = events_tx.try_send(LspEvent.CompletionResult {
+                                            lang: lang.clone()
+                                            items: move items
+                                        })
+                                    }
+                                    LspRequestKind.Rename => {
+                                        let edit = parse_workspace_edit_result(result_json, workspace_abs)
+                                        let _ = events_tx.try_send(LspEvent.RenameResult {
+                                            lang: lang.clone()
+                                            edit: move edit
+                                        })
+                                    }
+                                    LspRequestKind.CodeActions => {
+                                        let actions = parse_code_actions_result(result_json, workspace_abs)
+                                        let _ = events_tx.try_send(LspEvent.CodeActionsResult {
+                                            lang: lang.clone()
+                                            actions: move actions
+                                        })
+                                    }
+                                    LspRequestKind.Formatting => {
+                                        let edits = parse_text_edits_result(result_json)
+                                        let _ = events_tx.try_send(LspEvent.FormatResult {
+                                            lang: lang.clone()
+                                            path: move preq.context
+                                            edits: move edits
+                                        })
+                                    }
+                                    LspRequestKind.ExecuteCommand => {}
                                 }
                                 on_wake()
                             }

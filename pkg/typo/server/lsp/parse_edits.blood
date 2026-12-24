@@ -1,0 +1,458 @@
+namespace typo.server
+
+/// Strip simple LSP snippet placeholders (`$0`, `$1`, `${1:default}`) so plain insertion never leaks `$1`.
+pub fn strip_lsp_snippet(text: str) -> str {
+    let n = text.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == 92u8 && i + 1 < n {
+            let next = text.byte(i + 1)
+            if next == 36u8 || next == 125u8 || next == 92u8 {
+                out.push_byte(next)
+                i = i + 2
+                continue
+            }
+        }
+        if b == 36u8 && i + 1 < n {
+            let next = text.byte(i + 1)
+            // $0, $12
+            if next >= 48u8 && next <= 57u8 {
+                i = i + 2
+                while i < n && text.byte(i) >= 48u8 && text.byte(i) <= 57u8 {
+                    i = i + 1
+                }
+                continue
+            }
+            // ${1:placeholder} or ${1}
+            if next == 123u8 {
+                let j = i + 2
+                while j < n && text.byte(j) >= 48u8 && text.byte(j) <= 57u8 {
+                    j = j + 1
+                }
+                if j < n && text.byte(j) == 125u8 {
+                    i = j + 1
+                    continue
+                }
+                if j < n && text.byte(j) == 58u8 {
+                    let start_def = j + 1
+                    let depth: u64 = 1
+                    let k = start_def
+                    while k < n && depth > 0 {
+                        let kb = text.byte(k)
+                        if kb == 92u8 && k + 1 < n {
+                            k = k + 2
+                            continue
+                        }
+                        if kb == 123u8 {
+                            depth = depth + 1
+                        } else if kb == 125u8 {
+                            depth = depth - 1
+                            if depth == 0 {
+                                break
+                            }
+                        }
+                        k = k + 1
+                    }
+                    if depth == 0 {
+                        let inner_v: view str = text[start_def..k]
+                        let inner_buf = std.bytes.Bytes.with_capacity(inner_v.len())
+                        inner_buf.push_str(inner_v)
+                        let inner = strip_lsp_snippet(std.text.from_utf8_lossy(inner_buf.view_of()))
+                        out.push_str(inner)
+                        i = k + 1
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn completion_kind_label(kind: u64) -> str {
+    if kind == 1 { return "text" }
+    if kind == 2 { return "method" }
+    if kind == 3 { return "fn" }
+    if kind == 4 { return "ctor" }
+    if kind == 5 { return "field" }
+    if kind == 6 { return "var" }
+    if kind == 7 { return "class" }
+    if kind == 8 { return "iface" }
+    if kind == 9 { return "mod" }
+    if kind == 10 { return "prop" }
+    if kind == 11 { return "unit" }
+    if kind == 12 { return "val" }
+    if kind == 13 { return "enum" }
+    if kind == 14 { return "kw" }
+    if kind == 15 { return "snip" }
+    if kind == 16 { return "color" }
+    if kind == 17 { return "file" }
+    if kind == 18 { return "ref" }
+    if kind == 19 { return "dir" }
+    if kind == 20 { return "variant" }
+    if kind == 21 { return "const" }
+    if kind == 22 { return "struct" }
+    if kind == 23 { return "event" }
+    if kind == 24 { return "op" }
+    if kind == 25 { return "tparam" }
+    "item"
+}
+
+priv fn parse_range_coords(r: std.json.Value) -> (u64, u64, u64, u64) {
+    let sl: u64 = 0
+    let sc: u64 = 0
+    let el: u64 = 0
+    let ec: u64 = 0
+    if r.get_view("start") is .Some(st) {
+        if st.get_view("line") is .Some(lv) { sl = lv.as_u64() ?? 0 }
+        if st.get_view("character") is .Some(cv) { sc = cv.as_u64() ?? 0 }
+    }
+    if r.get_view("end") is .Some(en) {
+        if en.get_view("line") is .Some(lv) { el = lv.as_u64() ?? sl }
+        if en.get_view("character") is .Some(cv) { ec = cv.as_u64() ?? sc }
+    }
+    (sl, sc, el, ec)
+}
+
+priv fn parse_text_edit_value(v: std.json.Value) -> Option<LspTextEdit> {
+    let new_text = match v.get_view("newText") {
+        .Some(tv) => tv.as_str() ?? ""
+        .None => return .None
+    }
+    let range_opt: Option<view std.json.Value> = match v.get_view("range") {
+        .Some(r) => .Some(r)
+        .None => match v.get_view("replace") {
+            .Some(r) => .Some(r)
+            .None => v.get_view("insert")
+        }
+    }
+    let range_v = match range_opt {
+        .Some(r) => r
+        .None => return .None
+    }
+    let coords = parse_range_coords(range_v)
+    .Some(LspTextEdit {
+        start_line: coords.0
+        start_col_u16: coords.1
+        end_line: coords.2
+        end_col_u16: coords.3
+        new_text: move new_text
+    })
+}
+
+priv fn parse_text_edits_array(arr: std.json.Value) -> Vec<LspTextEdit> {
+    let out: Vec<LspTextEdit> = []
+    if !arr.is_array() {
+        return out
+    }
+    let n = arr.len()
+    let i: u64 = 0
+    while i < n {
+        if arr.at_view(i) is .Some(item) {
+            if parse_text_edit_value(item) is .Some(te) {
+                out.push(move te)
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Parse `textDocument/formatting` result JSON (`TextEdit[] | null`).
+pub fn parse_text_edits_result(result_json: str) -> Vec<LspTextEdit> {
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    match move val_opt {
+        .Some(v) => parse_text_edits_array(v)
+        .None => []
+    }
+}
+
+priv fn push_file_edits(mut files: Vec<LspFileEdits>, move path: str, move edits: Vec<LspTextEdit>) {
+    if edits.is_empty() {
+        return
+    }
+    let i: u64 = 0
+    while i < files.len() {
+        if files[i].path == path {
+            for e in move edits {
+                files[i].edits.push(move e)
+            }
+            return
+        }
+        i = i + 1
+    }
+    files.push(LspFileEdits { path: move path, edits: move edits })
+}
+
+priv fn parse_workspace_edit_value(v: std.json.Value, workspace_abs: str) -> LspWorkspaceEdit {
+    let files: Vec<LspFileEdits> = []
+    if v.is_null() {
+        return LspWorkspaceEdit { files: move files }
+    }
+    // LSP 3.17 `documentChanges: (TextDocumentEdit | CreateFile | RenameFile | DeleteFile)[]`
+    if v.get_view("documentChanges") is .Some(dc) {
+        if dc.is_array() {
+            let n = dc.len()
+            let i: u64 = 0
+            while i < n {
+                if dc.at_view(i) is .Some(entry) {
+                    if entry.get_view("textDocument") is .Some(td) {
+                        if td.get_view("uri") is .Some(uv) {
+                            let uri = uv.as_str() ?? ""
+                            if !uri.is_empty() {
+                                if entry.get_view("edits") is .Some(ev) {
+                                    let edits = parse_text_edits_array(ev)
+                                    let rel = relativize_to_root(workspace_abs, file_uri_to_path(uri))
+                                    push_file_edits(mut files, move rel, move edits)
+                                }
+                            }
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+    }
+    // LSP `changes: { [uri: DocumentUri]: TextEdit[] }`
+    if files.is_empty() {
+        if v.get_view("changes") is .Some(ch) {
+            if ch is std.json.Value.Object { keys, values } {
+                let n = keys.len()
+                let i: u64 = 0
+                while i < n && i < values.len() {
+                    let uri = keys[i]
+                    let edits = parse_text_edits_array(values[i])
+                    let rel = relativize_to_root(workspace_abs, file_uri_to_path(uri))
+                    push_file_edits(mut files, move rel, move edits)
+                    i = i + 1
+                }
+            }
+        }
+    }
+    LspWorkspaceEdit { files: move files }
+}
+
+/// Parse `textDocument/rename` result JSON (`WorkspaceEdit | null`).
+pub fn parse_workspace_edit_result(result_json: str, workspace_abs: str) -> LspWorkspaceEdit {
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    match move val_opt {
+        .Some(v) => parse_workspace_edit_value(v, workspace_abs)
+        .None => LspWorkspaceEdit { files: [] }
+    }
+}
+
+/// Parse server-to-client `workspace/applyEdit` request params (`{ label?, edit: WorkspaceEdit }`).
+pub fn parse_apply_edit_params(params_json: str, workspace_abs: str) -> (str, LspWorkspaceEdit) {
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(params_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    match move val_opt {
+        .Some(v) => {
+            let label = match v.get_view("label") {
+                .Some(lv) => lv.as_str() ?? "LSP edit"
+                .None => "LSP edit"
+            }
+            let edit = match v.get_view("edit") {
+                .Some(ev) => parse_workspace_edit_value(ev, workspace_abs)
+                .None => LspWorkspaceEdit { files: [] }
+            }
+            (move label, move edit)
+        }
+        .None => ("LSP edit", LspWorkspaceEdit { files: [] })
+    }
+}
+
+priv fn parse_one_completion_item(item: std.json.Value) -> Option<LspCompletionItem> {
+    let label = match item.get_view("label") {
+        .Some(lv) => lv.as_str() ?? ""
+        .None => return .None
+    }
+    if label.is_empty() {
+        return .None
+    }
+    let kind_num: u64 = match item.get_view("kind") {
+        .Some(kv) => kv.as_u64() ?? 0
+        .None => 0
+    }
+    let detail = match item.get_view("detail") {
+        .Some(dv) => dv.as_str() ?? ""
+        .None => ""
+    }
+    let doc = match item.get_view("documentation") {
+        .Some(dv) => extract_marked_string(dv)
+        .None => ""
+    }
+    let filter_text = match item.get_view("filterText") {
+        .Some(fv) => fv.as_str() ?? label.clone()
+        .None => label.clone()
+    }
+    let text_edit_opt: Option<LspTextEdit> = match item.get_view("textEdit") {
+        .Some(tv) => {
+            match parse_text_edit_value(tv) {
+                .Some(te) => .Some(LspTextEdit {
+                    start_line: te.start_line
+                    start_col_u16: te.start_col_u16
+                    end_line: te.end_line
+                    end_col_u16: te.end_col_u16
+                    new_text: strip_lsp_snippet(te.new_text)
+                })
+                .None => .None
+            }
+        }
+        .None => .None
+    }
+    let insert_text = match text_edit_opt {
+        .Some(te) => te.new_text.clone()
+        .None => match item.get_view("insertText") {
+            .Some(iv) => strip_lsp_snippet(iv.as_str() ?? label.clone())
+            .None => label.clone()
+        }
+    }
+    .Some(LspCompletionItem {
+        label: move label
+        kind_label: completion_kind_label(kind_num)
+        detail: move detail
+        documentation: move doc
+        insert_text: move insert_text
+        filter_text: move filter_text
+        text_edit: move text_edit_opt
+    })
+}
+
+/// Parse `textDocument/completion` result JSON (`CompletionItem[] | CompletionList | null`).
+pub fn parse_completion_result(result_json: str) -> Vec<LspCompletionItem> {
+    let out: Vec<LspCompletionItem> = []
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let val = match move val_opt {
+        .Some(v) => v
+        .None => return out
+    }
+    if val.is_null() {
+        return out
+    }
+    let items_opt: Option<view std.json.Value> = if val.is_array() {
+        .Some(val)
+    } else {
+        val.get_view("items")
+    }
+    if items_opt is .Some(arr) {
+        if arr.is_array() {
+            let n = arr.len()
+            let cap = if n > 400 { 400 } else { n }
+            let i: u64 = 0
+            while i < cap {
+                if arr.at_view(i) is .Some(item) {
+                    if parse_one_completion_item(item) is .Some(ci) {
+                        out.push(move ci)
+                    }
+                }
+                i = i + 1
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_one_code_action(item: std.json.Value, workspace_abs: str) -> Option<LspCodeAction> {
+    let title = match item.get_view("title") {
+        .Some(tv) => tv.as_str() ?? ""
+        .None => return .None
+    }
+    if title.is_empty() {
+        return .None
+    }
+    let kind = match item.get_view("kind") {
+        .Some(kv) => kv.as_str() ?? ""
+        .None => ""
+    }
+    let is_preferred = match item.get_view("isPreferred") {
+        .Some(pv) => pv.as_bool() ?? false
+        .None => false
+    }
+    let edit_opt: Option<LspWorkspaceEdit> = match item.get_view("edit") {
+        .Some(ev) => {
+            if ev.is_null() {
+                .None
+            } else {
+                let we = parse_workspace_edit_value(ev, workspace_abs)
+                if we.files.is_empty() { .None } else { .Some(move we) }
+            }
+        }
+        .None => .None
+    }
+    let command_name = ""
+    let command_args_json = ""
+    // Either `CodeAction.command` (an object `{ command, arguments }`) or top-level `Command` (`command` is a string)
+    if item.get_view("command") is .Some(cv) {
+        if cv.as_str() is .Some(cmd_s) {
+            command_name = move cmd_s
+            if item.get_view("arguments") is .Some(av) {
+                command_args_json = av.encode()
+            }
+        } else {
+            if cv.get_view("command") is .Some(ncv) {
+                command_name = ncv.as_str() ?? ""
+            }
+            if cv.get_view("arguments") is .Some(av) {
+                command_args_json = av.encode()
+            }
+        }
+    }
+    if edit_opt.is_none() && command_name.is_empty() {
+        return .None
+    }
+    .Some(LspCodeAction {
+        title: move title
+        kind: move kind
+        is_preferred: is_preferred
+        edit: move edit_opt
+        command_name: move command_name
+        command_args_json: move command_args_json
+    })
+}
+
+/// Parse `textDocument/codeAction` result JSON (`(Command | CodeAction)[] | null`).
+pub fn parse_code_actions_result(result_json: str, workspace_abs: str) -> Vec<LspCodeAction> {
+    let out: Vec<LspCodeAction> = []
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let val = match move val_opt {
+        .Some(v) => v
+        .None => return out
+    }
+    if !val.is_array() {
+        return out
+    }
+    let n = val.len()
+    let i: u64 = 0
+    while i < n {
+        if val.at_view(i) is .Some(item) {
+            if parse_one_code_action(item, workspace_abs) is .Some(ca) {
+                out.push(move ca)
+            }
+        }
+        i = i + 1
+    }
+    out
+}

@@ -541,6 +541,11 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
+    let completion_overlay: Option<typo.proto.CompletionOverlay> = match s.completion {
+        .Some(comp) => .Some(build_completion_overlay(s, comp))
+        .None => .None
+    }
+
     let hover_overlay: Option<typo.proto.HoverOverlay> = match s.hover {
         .Some(h) => {
             let lines_copy: Vec<typo.proto.PreviewLine> = []
@@ -597,6 +602,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         }
         prefix_hint: move prefix_hint
         picker: move picker_overlay
+        completion: move completion_overlay
         hover: move hover_overlay
         prompt: move prompt_overlay
         search_prompt: move search_prompt
