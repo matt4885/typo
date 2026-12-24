@@ -517,6 +517,62 @@ priv fn draw_prefix_hint(
     }
 }
 
+priv fn has_match_pos(positions: Vec<u64>, byte_idx: u64) -> bool {
+    for p in positions {
+        if p == byte_idx {
+            return true
+        }
+        if p > byte_idx {
+            break
+        }
+    }
+    false
+}
+
+priv fn draw_picker_row_label(
+    prefix: str,
+    label: str,
+    detail: str,
+    match_positions: Vec<u64>,
+    is_sel: bool,
+    palette: ThemePalette,
+    mut v: tui.View<UiMsg>,
+) {
+    let base_fg = if is_sel { palette.function } else { palette.fg }
+    let base_style = tui.Style { foreground: base_fg, bold: is_sel }
+    let match_style = tui.Style { foreground: palette.search_bg, bold: true, underline: true }
+    let detail_style = tui.Style { foreground: palette.gutter_fg }
+
+    v.rich(tui.TextOptions { width: .Fill, foreground: base_fg }) { mut v =>
+        v.span(prefix, base_style)
+        if match_positions.is_empty() {
+            v.span(safe_span_text(label), base_style)
+        } else {
+            let clean = safe_span_text(label)
+            let n = clean.len()
+            let pos: u64 = 0
+            while pos < n {
+                let next = std.text.next_grapheme(clean, pos)
+                if next <= pos { break }
+                let g: view str = clean[pos..next]
+                let g_buf = std.bytes.Bytes.with_capacity(next - pos)
+                g_buf.push_str(g)
+                let g_owned = std.text.from_utf8_lossy(g_buf.view_of())
+                if has_match_pos(match_positions, pos) {
+                    v.span(g_owned, match_style)
+                } else {
+                    v.span(g_owned, base_style)
+                }
+                pos = next
+            }
+        }
+        if !detail.is_empty() {
+            v.span("  ", detail_style)
+            v.span(safe_span_text(detail), detail_style)
+        }
+    }
+}
+
 priv fn draw_picker(
     picker: typo.proto.PickerOverlay,
     frame_cols: u32,
@@ -578,11 +634,6 @@ priv fn draw_picker(
                     for row in picker.rows {
                         let is_sel = row_idx == picker.selected
                         let prefix = if is_sel { "> " } else { "  " }
-                        let line_label = if row.detail.is_empty() {
-                            "${prefix}${row.label}"
-                        } else {
-                            "${prefix}${row.label}  ${row.detail}"
-                        }
                         v.row_keyed(
                             "picker-row-${row_idx}",
                             tui.Box {
@@ -593,13 +644,14 @@ priv fn draw_picker(
                             },
                         ) { mut v =>
                             v.on_click(UiMsg.PickerRowClick { visible_row: row_idx })
-                            v.text_untrusted(
-                                line_label,
-                                tui.TextOptions {
-                                    width: .Fill
-                                    foreground: if is_sel { palette.function } else { palette.fg }
-                                    bold: is_sel
-                                },
+                            draw_picker_row_label(
+                                prefix,
+                                row.label,
+                                row.detail,
+                                row.match_positions,
+                                is_sel,
+                                palette,
+                                mut v,
                             )
                             if !row.badge.is_empty() {
                                 v.text(

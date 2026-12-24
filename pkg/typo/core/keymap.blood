@@ -416,6 +416,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     let cxv = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cxv.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "git.status", title: "Changed files" })
     cxv.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "git.diff", title: "Buffer diff" })
+    cxv.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "git.log", title: "Commit log" })
     cxv.insert(KeyEvent.char_key(93), KeyBinding.Command { name: "git.next-hunk", title: "Next hunk" })
     cxv.insert(KeyEvent.char_key(91), KeyBinding.Command { name: "git.prev-hunk", title: "Previous hunk" })
     cxv.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "git.refresh", title: "Refresh Git" })

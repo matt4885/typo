@@ -56,5 +56,17 @@ test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ 
         assert diff_snap.status.mode_name == "read-only"
         let diff_text = session.buffers[session.active_buffer_index()].rope.to_str()
         assert diff_text.contains("+EDITED ")
+
+        // C-x v l opens Git Commit Log picker with recent commits from real repo!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(118)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(108)))
+        if session.snapshot().picker is .Some(p) {
+            assert p.title.contains("Git Commit Log")
+            assert p.matched_count >= 1
+            assert p.preview.is_some()
+        } else {
+            assert false
+        }
     }
 }

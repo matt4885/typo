@@ -12,6 +12,15 @@ pub struct GitChangedFile {
     pub unified_diff: str
 }
 
+pub struct GitCommitSummary {
+    pub short_oid: str
+    pub full_oid: str
+    pub summary: str
+    pub author_name: str
+    pub author_email: str
+    pub detail_text: str
+}
+
 pub struct GitContext {
     pub branch: str
     pub repo_root: str
@@ -265,6 +274,47 @@ pub fn GitContext.list_changed_files(
             path: move rel
             xy: entry.xy()
             unified_diff: move udiff
+        })
+    }
+    out
+}
+
+priv fn walk_commits_fallible(repo: git.Repo, limit: u64) -> Vec<git.rev.Entry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let head_oid = match git.refs.resolve_head(repo)? {
+        .Some(oid) => oid
+        .None => return []
+    }
+    let store = git.object.Store.open(repo)?
+    let opts = git.rev.WalkOptions { max_count: limit, ..git.rev.WalkOptions.default() }
+    let w = git.rev.Walk.new(opts)
+    w.push(head_oid)
+    w.walk(mut store)?
+}
+
+/// List recent Git commits reachable from HEAD (`C-x v l`).
+pub fn GitContext.list_recent_commits(
+    mut gc: GitContext,
+    workspace_root: str,
+    limit: u64,
+) -> Vec<GitCommitSummary> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let out: Vec<GitCommitSummary> = []
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return out
+    }
+    let entries = walk_commits_fallible(repo, limit) ?? []
+    for entry in entries {
+        let short_id = entry.oid.short_hex(7)
+        let full_id = entry.oid.to_hex()
+        let detail = "commit ${full_id}\nAuthor: ${entry.commit.author.name} <${entry.commit.author.email}>\n\n${entry.commit.message}\n"
+        out.push(GitCommitSummary {
+            short_oid: move short_id
+            full_oid: move full_id
+            summary: entry.commit.summary.clone()
+            author_name: entry.commit.author.name.clone()
+            author_email: entry.commit.author.email.clone()
+            detail_text: move detail
         })
     }
     out

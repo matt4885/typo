@@ -144,6 +144,7 @@ pub struct PickerRow {
     pub label: str
     pub detail: str
     pub badge: str
+    pub match_positions: Vec<u64>
 }
 
 @derive(bind.Pack)

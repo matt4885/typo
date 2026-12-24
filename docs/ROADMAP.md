@@ -73,8 +73,8 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 - [ ] **Remaining Polish (can fold into M3/M4)**:
   - [x] Configurable color themes in `config.toml` + live Theme Picker (`C-x t` / `M-x theme`)
   - [ ] Non-blocking, cancellable parallel grep & workspace indexing (`std.tasks.par_map_dynamic` + `scope` + `CancelToken`)
-  - [ ] Replace hardcoded directory skip list in `picker.blood` with real `.gitignore`-aware project walking (`walk`)
-  - [ ] Highlight matched characters in picker rows (`fuzzy.Matcher.match_indices`) and support `fzf` extended query syntax (`fuzzy.parse_terms` / `rank_lines`)
+  - [x] Replace hardcoded directory skip list in `picker.blood` with real `.gitignore`-aware project walking (`walk.Ignore`)
+  - [x] Highlight matched characters in picker rows (`fuzzy.Matcher.match_indices`)
   - [x] Smart-case incremental search (`std.text.find_fold_from`) for `C-s` / `C-r`
   - [x] Typo-tolerant *"Did you mean?"* suggestions (`std.text.damerau_levenshtein`) for `config.toml` warnings and unknown `M-x` commands
   - [ ] Optional soft line wrapping & middle-ellipsis truncation (`ui.tokens.wrap_break` / `next_wrapped_line` / `fit`)
@@ -95,7 +95,8 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [ ] Optional `tree_sitter` AST structural motions / text objects (expand selection to AST node, jump to function/struct)
 - [x] **Git Integration & `C-x v` Menu**:
   - [x] Native `git` + `diff` integration (zero shelling out!) for live colored gutter signs (`▎` Added/Modified, `▁` Deleted), statusline Git branch (`[git:main]`), and `C-x v` menu (`C-x v s` changed files picker with syntax-highlighted unified diff preview, `C-x v d` buffer diff, `C-x v ]` / `C-x v [` next/prev hunk, `C-x v r` refresh)
-  - [ ] Incremental live Git gutter diffs (`diff.Differ`), 3-way merge / external-edit conflict resolution (`diff.merge_lines_3way`), and commit log picker `C-x v l` (`git.rev.Walk`)
+  - [x] Commit log picker `C-x v l` (`git.rev.Walk`)
+  - [ ] Incremental live Git gutter diffs (`diff.Differ`) and 3-way merge / external-edit conflict resolution (`diff.merge_lines_3way`)
   - [ ] Live filesystem watcher (`watch`) for auto-reloading clean buffers on external edits and refreshing Git status / workspace index
 
 ---
@@ -106,14 +107,14 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 
 - **Data Safety & Persistence (`std`)**:
   - [x] Crash-safe atomic saves (`std.sys.Fs.write_atomic`) for buffer writes, config creation, and daemon session files
-  - [ ] External-modification guard (`std.sys.Fs.lstat` mtime/size tracking before save)
+  - [x] External-modification guard (`std.sys.Fs.stat` mtime/size tracking before save) + `M-x revert-buffer`
   - [x] Safe bounded previews & binary skipping (`std.sys.Fs.read_regular_bounded` + `diff.is_binary`)
   - [ ] Persistent compressed undo trees & crash-recovery snapshots (`std.compress.zstd` / `gzip` + `bind.Pack`)
   - [ ] Debounced LSP `didChange` / Git diff refresh & undo-tree timestamps (`std.sys.Clock` + `std.time`)
 - **Terminal & Theme Ergonomics (`terminal`, `ui.tokens`, `color`)**:
   - [x] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq_for`)
   - [x] Wavy diagnostic undercurls (`ui.tokens.ATTR_UNDERCURL`) for LSP errors and warnings
-  - [ ] Dynamic window title (`terminal.write_title`), per-mode/prompt cursor shapes (`terminal.Host.set_cursor_shape`), OSC 9;4 terminal progress bar (`terminal.Host.set_progress`), and desktop notifications (`terminal.write_notification`)
+  - [x] Dynamic window title (`rt.set_title`) & per-mode cursor shapes (`rt.set_cursor_shape`)
   - [ ] Perceptually uniform surface tinting & contrast-checked theme derivation (`color`)
 - **Extended Workspace Capabilities (`pty`/`vt`, `kv`/`bsqlite`)**:
   - [ ] Integrated terminal pane (`pty` + `vt`) (`M-x term` / split terminal buffer inside `typo` panes and daemon sessions)

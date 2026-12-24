@@ -60,6 +60,7 @@ pub enum PickerKind {
     KillRing
     Themes
     GitStatus
+    GitLog
     Diagnostics
 }
 
@@ -93,20 +94,37 @@ pub struct PickerState {
     pub scroll_offset: u64
 }
 
-priv fn should_skip_dir(name: str) -> bool {
+priv fn should_skip_dir_default(name: str) -> bool {
     name == ".git"
         || name == ".blood"
         || name == "target"
         || name == "node_modules"
         || name == ".cache"
-        || name == "dist"
-        || name == "build"
 }
 
-priv fn walk_dir_recursive(dir: str, prefix: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+priv fn walk_dir_recursive(
+    dir: str,
+    prefix: str,
+    depth: u64,
+    mut ig: walk.Ignore,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } {
     if depth > 12 || out.len() >= MAX_WALK_FILES {
         return
     }
+    let mark = ig.mark()
+    let gi_path = if dir == "." { ".gitignore" } else { "${dir}/.gitignore" }
+    if (std.sys.Fs.exists(gi_path) ?? false) {
+        let gi_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(gi_path)?)
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None
+        }
+        if gi_opt is .Some(gi_text) {
+            ig.add(prefix, gi_text)
+        }
+    }
+
     let entries = std.sys.Fs.list(dir) ?? []
     for entry in entries {
         if out.len() >= MAX_WALK_FILES {
@@ -119,24 +137,26 @@ priv fn walk_dir_recursive(dir: str, prefix: str, depth: u64, mut out: Vec<str>)
         }
         match entry.kind {
             std.sys.FileKind.Dir => {
-                if !should_skip_dir(entry.name) {
+                if !should_skip_dir_default(entry.name) && !ig.ignored(rel, .Dir) {
                     let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
-                    walk_dir_recursive(sub_dir, rel, depth + 1, mut out)
+                    walk_dir_recursive(sub_dir, rel, depth + 1, mut ig, mut out)
                 }
             }
             std.sys.FileKind.File => {
-                if !(depth == 0 && entry.name == "typo") {
+                if !ig.ignored(rel, .File) {
                     out.push(move rel)
                 }
             }
             _ => {}
         }
     }
+    ig.rewind(mark)
 }
 
 pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    walk_dir_recursive(root, "", 0, mut out)
+    let ig = walk.Ignore.empty()
+    walk_dir_recursive(root, "", 0, mut ig, mut out)
     out.sort()
     out
 }
@@ -422,15 +442,28 @@ pub fn build_picker_overlay(
 ) -> typo.proto.PickerOverlay needs { std.sys.Fs } {
     let vis = if visible_rows == 0 { 1 } else { visible_rows }
     let rows: Vec<typo.proto.PickerRow> = []
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let needle_bytes = std.bytes.of_str(p.query)
+    let has_query = !p.query.is_empty() && p.kind != .ProjectGrep
     let start = p.scroll_offset
     let i = start
     while i < p.filtered.len() && rows.len() < vis {
         let cand_idx = p.filtered[i].index
         let cand = p.candidates[cand_idx]
+        let positions: Vec<u64> = if has_query {
+            let hay = std.bytes.of_str(cand.label)
+            match matcher.match_indices(needle_bytes.view_of(), hay.view_of()) {
+                .Some(m) => m.positions
+                .None => []
+            }
+        } else {
+            []
+        }
         rows.push(typo.proto.PickerRow {
             label: cand.label.clone()
             detail: cand.detail.clone()
             badge: cand.badge.clone()
+            match_positions: move positions
         })
         i = i + 1
     }

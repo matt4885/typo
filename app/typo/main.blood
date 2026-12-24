@@ -14,6 +14,23 @@ priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {
     if ok { 0u8 } else { 1u8 }
 }
 
+priv fn sync_terminal_chrome(
+    mut rt: tui.Runtime<typo.tui.UiMsg>,
+    frame: typo.proto.ViewFrame,
+    session_tag: str,
+    mut last_title: str,
+) {
+    let dirty_mark = if frame.status.dirty { " *" } else { "" }
+    let tag_part = if session_tag.is_empty() { "" } else { " (${session_tag})" }
+    let want_title = "typo — ${frame.status.buffer_name}${dirty_mark}${tag_part}"
+    if want_title != last_title {
+        rt.set_title(want_title.clone())
+        last_title = move want_title
+    }
+    let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
+    rt.set_cursor_shape(if in_input { .Bar } else { .Block })
+}
+
 priv fn flush_osc52_clipboard(mut h: terminal.Host, frame: typo.proto.ViewFrame, mux: terminal.Mux) needs {
     terminal.HostSys,
     std.os.Libc,
@@ -218,6 +235,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         let scratch: [u8; 4096] = [0; 4096]
         let events: Vec<terminal.Event> = []
         let empty_bytes: [u8; 0] = []
+        let last_title = ""
         let quit = false
 
         while !quit && h.is_tty() {
@@ -239,6 +257,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             }
 
             if rt.is_dirty() {
+                sync_terminal_chrome(mut rt, frame, "", mut last_title)
                 let now = h.now()
                 let _ = rt.render(now) { mut v =>
                     let vw = v.width().to_u32()
@@ -620,6 +639,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
         let scratch: [u8; 4096] = [0; 4096]
         let events: Vec<terminal.Event> = []
         let empty_bytes: [u8; 0] = []
+        let last_title = ""
         let quit = false
         let last_cols = init_cols.to_u32()
         let last_rows = init_rows.to_u32()
@@ -650,6 +670,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
             }
 
             if rt.is_dirty() {
+                sync_terminal_chrome(mut rt, frame, session_name, mut last_title)
                 let now = h.now()
                 let _ = rt.render(now) { mut v =>
                     typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)

@@ -19,12 +19,14 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     // Version Control (Git)
     out.push(CommandInfo { name: "git.status", title: "Git changed files", doc: "Browse modified/untracked files with live unified diff preview", category: "Git" })
     out.push(CommandInfo { name: "git.diff", title: "Git buffer diff", doc: "Open a syntax-highlighted unified diff of the active buffer against HEAD", category: "Git" })
+    out.push(CommandInfo { name: "git.log", title: "Git commit log", doc: "Browse recent Git commits with details & preview", category: "Git" })
     out.push(CommandInfo { name: "git.next-hunk", title: "Next Git hunk", doc: "Jump cursor to the next changed Git hunk in the buffer", category: "Git" })
     out.push(CommandInfo { name: "git.prev-hunk", title: "Previous Git hunk", doc: "Jump cursor to the previous changed Git hunk in the buffer", category: "Git" })
     out.push(CommandInfo { name: "git.refresh", title: "Refresh Git status", doc: "Reload Git branch and HEAD baselines from repository", category: "Git" })
 
     // Buffers
     out.push(CommandInfo { name: "buffer.switch", title: "Switch buffer", doc: "Fuzzy-switch open buffers with live preview", category: "Buffer" })
+    out.push(CommandInfo { name: "buffer.revert", title: "Revert buffer", doc: "Reload the active buffer from disk, discarding unsaved edits", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.kill", title: "Kill buffer", doc: "Close the current buffer", category: "Buffer" })
 
     // Windows / Panes

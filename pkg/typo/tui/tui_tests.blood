@@ -76,8 +76,8 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
 
 test "TestApp renders centered two-pane Helix floating picker with live preview" {
     let rows: Vec<typo.proto.PickerRow> = []
-    rows.push(typo.proto.PickerRow { label: "Find project file", detail: "project.find-file", badge: "C-x p f" })
-    rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3" })
+    rows.push(typo.proto.PickerRow { label: "Find project file", detail: "project.find-file", badge: "C-x p f", match_positions: [0, 1, 2, 3] })
+    rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3", match_positions: [] })
 
     let prev_spans: Vec<typo.proto.StyledSpan> = []
     prev_spans.push(span("Fuzzy-find any file in workspace", .SearchMatch))
@@ -515,8 +515,8 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
 
     // Verify TestApp backdrop click & picker row click routing on live PickerOverlay
     let rows: Vec<typo.proto.PickerRow> = []
-    rows.push(typo.proto.PickerRow { label: "Save buffer", detail: "file.save", badge: "C-x C-s" })
-    rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3" })
+    rows.push(typo.proto.PickerRow { label: "Save buffer", detail: "file.save", badge: "C-x C-s", match_positions: [] })
+    rows.push(typo.proto.PickerRow { label: "Split vertical", detail: "window.split-vertical", badge: "C-x 3", match_positions: [] })
     let picker_frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 2 }
         cols: 80

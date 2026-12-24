@@ -648,6 +648,44 @@ test "stdlib polish: Did-you-mean config suggestions, binary-safe preview, and O
             .Some(typo.proto.ServerMsg.Frame(f)) => assert f.clipboard_copy.is_none()
             _ => assert false
         }
+
+        // 5. .gitignore-aware workspace walking + fuzzy match_positions highlighting
+        std.sys.write_text(".gitignore", "*.log\nignored_dir/\n")?
+        std.sys.Fs.make_dir_all("ignored_dir")?
+        std.sys.write_text("ignored_dir/secret.blood", "skip")?
+        std.sys.write_text("debug.log", "skip")?
+        std.sys.write_text("keep_me.blood", "keep")?
+        let walked = walk_workspace_files(".")
+        assert walked.contains("keep_me.blood")
+        assert !walked.contains("debug.log")
+        assert !walked.contains("ignored_dir/secret.blood")
+
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "save")
+        if session.snapshot().picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert !p.rows[0].match_positions.is_empty()
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+
+        // 6. External modification guard warns on C-x C-s and M-x revert-buffer reloads disk cleanly
+        std.sys.write_text("ext.txt", "original\n")?
+        session.open_file("ext.txt")?
+        let _ = session.step(typo.proto.ClientEvent.Paste("local "))
+        // External tool modifies ext.txt on disk with different size!
+        std.sys.write_text("ext.txt", "changed externally on disk!\n")?
+        // First C-x C-s refuses to overwrite and warns
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.message.contains("changed on disk")
+        assert std.sys.Fs.read_text("ext.txt")? == "changed externally on disk!\n"
+        // M-x revert-buffer reloads the external version!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "revert buffer")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert active_text(session) == "changed externally on disk!\n"
     }
 }
 
