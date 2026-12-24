@@ -1,7 +1,8 @@
 Package {
     name: "typo.server"
     version: "0.1.0"
-    caps: [.Fs, .Env, .Net, .Process, .Random, .Scheduler, .Stdio]
+    caps: [.Clock, .Fs, .Env, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
         Dep { name: "typo.core" }
         Dep { name: "typo.proto" }
@@ -11,8 +12,11 @@ Package {
         Dep { name: "toml", source: .Blood }
         Dep { name: "syntax", source: .Blood }
         Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
         Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
+        Dep { name: "tree_sitter", source: .Blood, caps: [.Random] }
     ]
 }

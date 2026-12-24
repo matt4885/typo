@@ -1,9 +1,10 @@
 namespace typo.server
 
 priv const MAX_WALK_FILES: u64 = 1500
-priv const MAX_GREP_HITS: u64 = 400
+pub const ASYNC_MAX_WALK_FILES: u64 = 50000
+pub const MAX_GREP_HITS: u64 = 400
 priv const MAX_PREVIEW_BYTES: u64 = 262144
-priv const MAX_GREP_FILE_BYTES: u64 = 1048576
+pub const MAX_GREP_FILE_BYTES: u64 = 1048576
 
 priv enum SafeFileRead {
     Text(str)
@@ -114,10 +115,11 @@ priv fn walk_dir_recursive(
     dir: str,
     prefix: str,
     depth: u64,
+    max_files: u64,
     mut ig: walk.Ignore,
     mut out: Vec<str>,
 ) needs { std.sys.Fs } {
-    if depth > 12 || out.len() >= MAX_WALK_FILES {
+    if depth > 12 || out.len() >= max_files {
         return
     }
     let mark = ig.mark()
@@ -135,7 +137,7 @@ priv fn walk_dir_recursive(
 
     let entries = std.sys.Fs.list(dir) ?? []
     for entry in entries {
-        if out.len() >= MAX_WALK_FILES {
+        if out.len() >= max_files {
             break
         }
         let rel = if prefix.is_empty() {
@@ -147,7 +149,7 @@ priv fn walk_dir_recursive(
             std.sys.FileKind.Dir => {
                 if !should_skip_dir_default(entry.name) && !ig.ignored(rel, .Dir) {
                     let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
-                    walk_dir_recursive(sub_dir, rel, depth + 1, mut ig, mut out)
+                    walk_dir_recursive(sub_dir, rel, depth + 1, max_files, mut ig, mut out)
                 }
             }
             std.sys.FileKind.File => {
@@ -164,9 +166,149 @@ priv fn walk_dir_recursive(
 pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let ig = walk.Ignore.empty()
-    walk_dir_recursive(root, "", 0, mut ig, mut out)
+    walk_dir_recursive(root, "", 0, MAX_WALK_FILES, mut ig, mut out)
     out.sort()
     out
+}
+
+priv fn walk_dir_recursive_cancellable(
+    dir: str,
+    prefix: str,
+    depth: u64,
+    max_files: u64,
+    token: std.tasks.CancelToken,
+    mut ig: walk.Ignore,
+    mut out: Vec<str>,
+    mut cancelled: bool,
+) needs { std.sys.Fs, std.tasks.Tasks } {
+    if cancelled || token.is_cancelled() {
+        cancelled = true
+        return
+    }
+    if depth > 16 || out.len() >= max_files {
+        return
+    }
+    let mark = ig.mark()
+    let gi_path = if dir == "." { ".gitignore" } else { "${dir}/.gitignore" }
+    if (std.sys.Fs.exists(gi_path) ?? false) {
+        let gi_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(gi_path)?)
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None
+        }
+        if gi_opt is .Some(gi_text) {
+            ig.add(prefix, gi_text)
+        }
+    }
+
+    if token.is_cancelled() {
+        ig.rewind(mark)
+        cancelled = true
+        return
+    }
+
+    let entries = std.sys.Fs.list(dir) ?? []
+    let seen: u64 = 0
+    for entry in entries {
+        if (seen & 31u64) == 0 && token.is_cancelled() {
+            cancelled = true
+            break
+        }
+        seen = seen + 1
+        if cancelled || out.len() >= max_files {
+            break
+        }
+        let rel = if prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            "${prefix}/${entry.name}"
+        }
+        match entry.kind {
+            std.sys.FileKind.Dir => {
+                if !should_skip_dir_default(entry.name) && !ig.ignored(rel, .Dir) {
+                    let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
+                    walk_dir_recursive_cancellable(
+                        sub_dir,
+                        rel,
+                        depth + 1,
+                        max_files,
+                        token,
+                        mut ig,
+                        mut out,
+                        mut cancelled,
+                    )
+                    if cancelled {
+                        break
+                    }
+                }
+            }
+            std.sys.FileKind.File => {
+                if !ig.ignored(rel, .File) {
+                    out.push(move rel)
+                }
+            }
+            _ => {}
+        }
+    }
+    ig.rewind(mark)
+}
+
+/// `.gitignore`-aware workspace file walker that periodically checks `token.is_cancelled()`,
+/// returning `.None` promptly on cancellation and deterministically sorted paths on completion.
+pub fn walk_workspace_files_cancellable(
+    root: str,
+    token: std.tasks.CancelToken,
+    max_files: u64,
+) -> Option<Vec<str>> needs { std.sys.Fs, std.tasks.Tasks } {
+    if token.is_cancelled() {
+        return .None
+    }
+    let out: Vec<str> = []
+    let ig = walk.Ignore.empty()
+    let cancelled = false
+    walk_dir_recursive_cancellable(root, "", 0, max_files, token, mut ig, mut out, mut cancelled)
+    if cancelled || token.is_cancelled() {
+        return .None
+    }
+    out.sort()
+    if token.is_cancelled() {
+        return .None
+    }
+    .Some(move out)
+}
+
+priv fn contains_fold(line: str, needle: str) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    try {
+        let _ = std.text.find_fold_from(line, needle, 0)?
+        true
+    } catch {
+        NotFound => false
+    }
+}
+
+priv fn build_file_picker_candidates(root: str, files: Vec<str>) -> Vec<PickerCandidate> {
+    let cands: Vec<PickerCandidate> = []
+    for rel in files {
+        let target = resolve_workspace_path(root, rel)
+        cands.push(PickerCandidate {
+            label: rel.clone()
+            detail: ""
+            badge: ""
+            search_text: rel.clone()
+            target_path: .Some(move target)
+            target_buffer: .None
+            target_line: 0
+            target_col_u16: 0
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+        })
+    }
+    cands
 }
 
 priv fn resolve_workspace_path(root: str, rel: str) -> str {
@@ -298,7 +440,7 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
                 }
                 let matched = match compiled {
                     .Some(m) => regex.find(m, line).is_some()
-                    .None => line.contains(p.query)
+                    .None => contains_fold(line, p.query)
                 }
                 if matched {
                     let trimmed = line.trim()

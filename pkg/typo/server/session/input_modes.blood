@@ -275,7 +275,7 @@ priv fn apply_line_edit_key(
 
 priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
-        s.picker = .None
+        close_picker_and_cancel(mut s)
         restore_picker_preview_if_cancelled(mut s)
         s.message = "Quit"
         return
@@ -304,7 +304,15 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
             let push_kills = p.kind != .KillRing
             let outcome = apply_line_edit_key(mut p.query, mut p.query_cursor, key, mut s.kill_ring, push_kills)
             if outcome == .Changed {
-                if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
+                if p.kind == .ProjectGrep {
+                    if s.async_picker_enabled {
+                        queue_async_project_grep(mut s, mut p)
+                    } else {
+                        p.refresh_project_grep(s.workspace_root)
+                    }
+                } else {
+                    p.refilter()
+                }
             }
         }
         s.picker = .Some(move p)

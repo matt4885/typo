@@ -12,6 +12,11 @@ pub struct LspServerConfig {
     pub enabled: bool = true
 }
 
+pub struct TreeSitterGrammarConfig {
+    pub lang: str
+    pub path: str
+}
+
 pub struct EditorConfig {
     pub theme: str = "tokyo-night"
     pub tab_width: u64 = 4
@@ -21,10 +26,12 @@ pub struct EditorConfig {
     pub invalid_line_numbers: Option<str> = .None
     pub scroll_lines: u64 = 3
     pub git_gutter: bool = true
+    pub soft_wrap: bool = false
     pub auto_complete: bool = true
     pub auto_complete_min_chars: u64 = 2
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
+    pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
 }
 
 pub fn parse_line_numbers(raw: str) -> Option<typo.proto.LineNumbers> {
@@ -81,10 +88,12 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         invalid_line_numbers: .None
         scroll_lines: 3
         git_gutter: true
+        soft_wrap: false
         auto_complete: true
         auto_complete_min_chars: 2
         key_overrides: []
         lsp_servers: move default_lsps
+        tree_sitter_grammars: []
     }
 }
 
@@ -170,6 +179,8 @@ scrolloff = 3
 line_numbers = "absolute"
 scroll_lines = 3
 git_gutter = true
+# Soft-wrap long lines at the pane width instead of scrolling horizontally:
+soft_wrap = false
 # Automatically trigger LSP completion popup on `.` / `::` / `->` and identifier typing:
 auto_complete = true
 # Minimum identifier characters before auto-trigger (set to 0 for trigger chars like `.` only):
@@ -186,6 +197,11 @@ auto_complete_min_chars = 2
 # command = ["rust-analyzer"]
 # [lsp.typescript]
 # command = ["typescript-language-server", "--stdio"]
+
+# Optional precompiled Tree-sitter .bstb v2 grammar tables for AST navigation (JSON is built-in):
+# [tree_sitter]
+# blood = "/path/to/blood.bstb"
+# rust = "/path/to/rust.bstb"
 "#
 }
 
@@ -245,6 +261,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("git_gutter") is .Some(gg) {
             base.git_gutter = gg
+        }
+        if ed.get_bool("soft_wrap") is .Some(sw) {
+            base.soft_wrap = sw
         }
         if ed.get_bool("auto_complete") is .Some(ac) {
             base.auto_complete = ac
@@ -310,6 +329,25 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                             args: []
                             enabled: false
                         })
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if doc.get_table("tree_sitter") is .Some(ts_val) {
+        match ts_val {
+            toml.Value.Table { entries } => {
+                for entry in entries {
+                    match entry.value {
+                        toml.Value.Str { v } => {
+                            base.tree_sitter_grammars.push(TreeSitterGrammarConfig {
+                                lang: entry.key.clone()
+                                path: v.clone()
+                            })
+                        }
+                        _ => {}
                     }
                 }
             }

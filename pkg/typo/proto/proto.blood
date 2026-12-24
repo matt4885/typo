@@ -108,6 +108,7 @@ pub enum DiagSeverity {
 @derive(bind.Pack)
 pub struct VisibleLine {
     pub line_number: u64
+    pub is_continuation: bool = false
     pub gutter: GutterMark
     pub diag: DiagSeverity
     pub spans: Vec<StyledSpan>

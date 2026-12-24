@@ -1,0 +1,687 @@
+namespace typo.server
+
+/// Maximum file size eligible for automatic background reload (16 MB).
+priv const MAX_AUTO_RELOAD_BYTES: u64 = 16777216
+
+/// Coalesced filesystem change batch emitted by the background watcher actor.
+pub enum WatchEvent {
+    ChangedPaths {
+        paths: Vec<str>
+        git_changed: bool
+        workspace_tree_changed: bool
+    }
+    /// Kernel dropped events or watched root moved; rescan open buffers, Git, and workspace index.
+    Overflow
+    /// Emitted once when the OS watcher cannot be initialized or stops due to an OS error.
+    Unavailable {
+        reason: str
+    }
+}
+
+/// Default `watch.Config` for typo: skips noisy build/cache/VCS-object directories and temp files
+/// while keeping `.git/HEAD`, `.git/index`, and `.git/refs/` visible for live Git refresh.
+pub fn default_watch_config() -> watch.Config {
+    let rules: Vec<str> = [
+        ".git/objects",
+        ".git/logs",
+        ".git/hooks",
+        ".git/info",
+        ".git/rr-cache",
+        ".git/modules",
+        ".git/worktrees",
+        ".blood",
+        "target",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".cache",
+        ".next",
+        ".nuxt",
+        "dist",
+        "build",
+        "*.tmp",
+        "*.swp",
+        "*.swo",
+        "*.swx",
+        "*~",
+        ".#*",
+        "#*#",
+        "*.orig",
+    ]
+    watch.Config {
+        ignore: move rules
+        coalesce_ms: 50u64
+        gitignore: false
+    }
+}
+
+/// Resolve an optional separate directory to watch for `user_config_path` (e.g. `~/.config/typo`)
+/// when it sits outside `workspace_abs`.
+pub fn watch_config_dir_for(user_config_path: str, workspace_abs: str) -> Option<str> {
+    if user_config_path.is_empty() {
+        return .None
+    }
+    let parent_opt: Option<str> = try { .Some(std.path.parent(user_config_path)?) } catch { NotFound => .None }
+    let parent = match move parent_opt {
+        .Some(p) => std.path.normalize(p)
+        .None => return .None
+    }
+    if parent.is_empty() || parent == "." {
+        return .None
+    }
+    let norm_ws = std.path.normalize(workspace_abs)
+    if !norm_ws.is_empty() && norm_ws != "." {
+        if parent == norm_ws || parent.starts_with("${norm_ws}/") {
+            return .None
+        }
+    }
+    .Some(move parent)
+}
+
+priv fn path_has_segment(norm_path: str, seg: str) -> bool {
+    norm_path == seg
+        || norm_path.starts_with("${seg}/")
+        || norm_path.ends_with("/${seg}")
+        || norm_path.contains("/${seg}/")
+}
+
+priv fn is_temp_staging_name(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    if name.ends_with(".tmp")
+        || name.ends_with(".swp")
+        || name.ends_with(".swo")
+        || name.ends_with(".swx")
+        || name.ends_with("~")
+        || name.ends_with(".part")
+        || name.ends_with(".crdownload")
+        || name.ends_with(".orig")
+    {
+        return true
+    }
+    if name.starts_with(".#") || (name.starts_with("#") && name.ends_with("#")) {
+        return true
+    }
+    if name.contains(".tmp.")
+        || name.contains(".tmp-")
+        || name.starts_with(".tmp-")
+        || name.contains(".atomic.")
+        || name.starts_with(".write_atomic")
+    {
+        return true
+    }
+    false
+}
+
+/// Whether `path` is a Git repository metadata file whose changes indicate branch switch,
+/// commit, staging, or ref update (`.git/HEAD`, `.git/index`, `.git/refs/...`, `packed-refs`, etc.).
+pub fn is_git_meta_path(path: str) -> bool {
+    let norm = std.path.normalize(path)
+    let git_idx_opt: Option<u64> = try { .Some(std.text.find(norm, "/.git/")?) } catch { NotFound => .None }
+    let rel_git_opt: Option<str> = if norm.starts_with(".git/") {
+        .Some(norm.strip_prefix(".git/") ?? "")
+    } else if git_idx_opt is .Some(idx) {
+        let start = idx + 6u64
+        if start < norm.len() {
+            let tail: view str = norm[start..norm.len()]
+            .Some("${tail}")
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    let rel_git = match move rel_git_opt {
+        .Some(r) => r
+        .None => return false
+    }
+    if rel_git.is_empty() || rel_git.ends_with(".lock") {
+        return false
+    }
+    if rel_git == "HEAD"
+        || rel_git == "index"
+        || rel_git == "packed-refs"
+        || rel_git == "MERGE_HEAD"
+        || rel_git == "REBASE_HEAD"
+        || rel_git == "CHERRY_PICK_HEAD"
+        || rel_git == "ORIG_HEAD"
+        || rel_git == "FETCH_HEAD"
+        || rel_git == "refs"
+        || rel_git.starts_with("refs/")
+    {
+        return true
+    }
+    false
+}
+
+/// Whether `path` should be ignored as noisy build/VCS-internal/atomic-staging churn.
+pub fn is_ignored_watch_path(path: str) -> bool {
+    let norm = std.path.normalize(path)
+    if norm.is_empty() {
+        return true
+    }
+    if is_git_meta_path(norm) {
+        return false
+    }
+    if path_has_segment(norm, ".git")
+        || path_has_segment(norm, ".blood")
+        || path_has_segment(norm, "target")
+        || path_has_segment(norm, "node_modules")
+        || path_has_segment(norm, ".venv")
+        || path_has_segment(norm, "venv")
+        || path_has_segment(norm, "__pycache__")
+        || path_has_segment(norm, ".pytest_cache")
+        || path_has_segment(norm, ".mypy_cache")
+        || path_has_segment(norm, ".cache")
+        || path_has_segment(norm, ".next")
+        || path_has_segment(norm, ".nuxt")
+    {
+        return true
+    }
+    let base: str = try { std.path.file_name(norm)? } catch { NotFound => "" }
+    is_temp_staging_name(base)
+}
+
+priv fn is_under_workspace_root(norm_path: str, workspace_root: str) -> bool {
+    let norm_root = std.path.normalize(workspace_root)
+    if norm_root.is_empty() || norm_root == "." {
+        return !norm_path.starts_with("/")
+    }
+    norm_path == norm_root || norm_path.starts_with("${norm_root}/")
+}
+
+/// Filter, deduplicate, and classify one raw batch of `watch.Event`s into a single `WatchEvent`.
+pub fn classify_watch_events(events: [watch.Event], workspace_root: str) -> Option<WatchEvent> {
+    let paths: Vec<str> = []
+    let seen = Set.new<str>()
+    let git_changed = false
+    let workspace_tree_changed = false
+
+    for ev in events {
+        let norm = std.path.normalize(ev.path)
+        if is_git_meta_path(norm) {
+            git_changed = true
+            continue
+        }
+        if is_ignored_watch_path(norm) {
+            continue
+        }
+        if !seen.contains(norm) {
+            let _ = seen.insert(norm.clone())
+            paths.push(norm.clone())
+        }
+        if (ev.kind == watch.Kind.Create || ev.kind == watch.Kind.Delete)
+            && is_under_workspace_root(norm, workspace_root)
+        {
+            workspace_tree_changed = true
+        }
+    }
+
+    if paths.is_empty() && !git_changed && !workspace_tree_changed {
+        return .None
+    }
+    .Some(WatchEvent.ChangedPaths {
+        paths: move paths
+        git_changed: git_changed
+        workspace_tree_changed: workspace_tree_changed
+    })
+}
+
+/// Drive a background OS filesystem watcher over `workspace_root` (and optional `extra_watch_dir`
+/// for user config) until `stop_token` is cancelled or `ev_tx` closes, emitting coalesced
+/// `WatchEvent`s and calling `on_wake` to wake the TUI/daemon event loop.
+///
+/// Degrades gracefully if the OS watcher cannot be initialized (e.g. inotify limit reached or
+/// unsupported filesystem), emitting a single `WatchEvent.Unavailable` and returning cleanly.
+pub fn run_watch_actor(
+    workspace_root: str,
+    extra_watch_dir: Option<str>,
+    stop_token: std.tasks.CancelToken,
+    ev_tx: std.sync.Sink<WatchEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    if stop_token.is_cancelled() {
+        return
+    }
+    let root_to_watch = if workspace_root.is_empty() { "." } else { workspace_root }
+    let cfg = default_watch_config()
+    let w_opt: Option<watch.Watch> = try {
+        .Some(watch.Watch.open(move cfg)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let w = match move w_opt {
+        .Some(opened) => opened
+        .None => {
+            let _ = ev_tx.try_send(WatchEvent.Unavailable {
+                reason: "OS filesystem watcher unavailable"
+            })
+            on_wake()
+            return
+        }
+    }
+    defer watch.Watch.close(move w)
+
+    if w.attach(root_to_watch).is_none() {
+        let _ = ev_tx.try_send(WatchEvent.Unavailable {
+            reason: "Could not watch ${root_to_watch}"
+        })
+        on_wake()
+        return
+    }
+
+    if extra_watch_dir is .Some(extra_dir) {
+        if !extra_dir.is_empty() {
+            let _ = w.attach(extra_dir)
+        }
+    }
+
+    let raw_batch: Vec<watch.Event> = []
+    let overflows: Vec<watch.Overflow> = []
+
+    while !stop_token.is_cancelled() {
+        raw_batch.clear()
+        overflows.clear()
+        let batch_ok = try {
+            let _ = w.next_batch(mut raw_batch, 35u64)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !batch_ok {
+            let _ = ev_tx.try_send(WatchEvent.Unavailable {
+                reason: "Filesystem watcher stopped after I/O error"
+            })
+            on_wake()
+            break
+        }
+        if stop_token.is_cancelled() {
+            break
+        }
+        let ov_count = w.take_overflow(mut overflows)
+        if ov_count > 0 {
+            let _ = w.rescan()
+            match ev_tx.try_send(WatchEvent.Overflow) {
+                .Ok(()) => on_wake()
+                .Err(std.sync.SendError.Closed { .. }) => break
+                .Err(std.sync.SendError.Full { .. }) => on_wake()
+            }
+            continue
+        }
+        if !raw_batch.is_empty() {
+            if classify_watch_events(raw_batch.view_of(), root_to_watch) is .Some(wev) {
+                match ev_tx.try_send(move wev) {
+                    .Ok(()) => on_wake()
+                    .Err(std.sync.SendError.Closed { .. }) => break
+                    .Err(std.sync.SendError.Full { .. }) => on_wake()
+                }
+            }
+        }
+    }
+}
+
+// --- Session integration ---
+
+priv fn append_messages_log_only(mut s: Session, msg: str) {
+    if msg.is_empty() {
+        return
+    }
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].name == "*messages*" {
+            s.buffers[i].append_readonly_log("${msg}\n")
+            break
+        }
+        i = i + 1
+    }
+}
+
+priv fn is_messages_buffer_visible(s: Session) -> bool {
+    for p in s.layout.panes {
+        if s.find_buffer_index(p.buffer_id) is .Some(bidx) {
+            if s.buffers[bidx].name == "*messages*" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn record_config_disk_meta(mut s: Session, path: str) needs { std.sys.Fs } {
+    if path.is_empty() {
+        return
+    }
+    let norm = normalize_file_path(path)
+    let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
+    if st_opt is .Some(st) {
+        s.config_disk_meta.insert(move norm, (st.len, st.modified.ns))
+    }
+}
+
+priv fn record_active_config_disk_metas(mut s: Session) needs { std.sys.Fs } {
+    let local_cfg = if s.workspace_root == "." || s.workspace_root.is_empty() {
+        ".typo.toml"
+    } else {
+        std.path.join(s.workspace_root, ".typo.toml")
+    }
+    record_config_disk_meta(mut s, local_cfg)
+    if !s.user_config_path.is_empty() {
+        record_config_disk_meta(mut s, s.user_config_path)
+    }
+}
+
+priv fn watch_path_matches_target(s: Session, ev_path: str, target_path: str) -> bool {
+    let norm_ev = normalize_file_path(ev_path)
+    let norm_target = normalize_file_path(target_path)
+    if norm_ev == norm_target {
+        return true
+    }
+    if !s.watch_root.is_empty() && s.watch_root != "." {
+        let rel_ev = normalize_file_path(relativize_to_root(s.watch_root, norm_ev))
+        if rel_ev == norm_target {
+            return true
+        }
+        let abs_target = normalize_file_path(resolve_abs_path(s.watch_root, norm_target))
+        if norm_ev == abs_target {
+            return true
+        }
+    }
+    if !s.workspace_root.is_empty() && s.workspace_root != "." {
+        let rel_ev = normalize_file_path(relativize_to_root(s.workspace_root, norm_ev))
+        if rel_ev == norm_target {
+            return true
+        }
+        let abs_target = normalize_file_path(resolve_abs_path(s.workspace_root, norm_target))
+        if norm_ev == abs_target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn paths_match_target(s: Session, paths: [str], target_path: str) -> bool {
+    for p in paths {
+        if watch_path_matches_target(s, p, target_path) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn matching_active_config_path(s: Session, paths: [str]) -> Option<str> {
+    let local_cfg = if s.workspace_root == "." || s.workspace_root.is_empty() {
+        ".typo.toml"
+    } else {
+        std.path.join(s.workspace_root, ".typo.toml")
+    }
+    if paths_match_target(s, paths, local_cfg) {
+        return .Some(move local_cfg)
+    }
+    if !s.user_config_path.is_empty() && paths_match_target(s, paths, s.user_config_path) {
+        return .Some(s.user_config_path.clone())
+    }
+    .None
+}
+
+priv fn clamp_saved_view_for_buffer(mut s: Session, bidx: u64, bid: typo.core.BufferId) {
+    let sv_opt = s.saved_views.remove(bid.raw)
+    if sv_opt is .Some(sv) {
+        let max_len = s.buffers[bidx].rope.byte_len()
+        let fixed: Vec<typo.core.Selection> = []
+        for sel in sv.selections.items {
+            let h = if sel.head > max_len { max_len } else { sel.head }
+            while h > 0 && !s.buffers[bidx].rope.is_char_boundary(h) {
+                h = h - 1
+            }
+            let a = if sel.active {
+                let raw_a = if sel.anchor > max_len { max_len } else { sel.anchor }
+                while raw_a > 0 && !s.buffers[bidx].rope.is_char_boundary(raw_a) {
+                    raw_a = raw_a - 1
+                }
+                raw_a
+            } else {
+                h
+            }
+            fixed.push(typo.core.Selection { anchor: a, head: h, active: sel.active, sticky_col: sel.sticky_col })
+        }
+        let lc = s.buffers[bidx].rope.line_count()
+        let max_scroll = if lc > 0 { lc - 1 } else { 0 }
+        let clamped_scroll = if sv.scroll_line > max_scroll { max_scroll } else { sv.scroll_line }
+        s.saved_views.insert(bid.raw, SavedView {
+            selections: typo.core.Selections.normalize(move fixed, sv.selections.primary)
+            scroll_line: clamped_scroll
+            scroll_col: sv.scroll_col
+        })
+    }
+}
+
+/// Apply one coalesced `WatchEvent` from the background filesystem watcher to `Session`.
+/// Returns `true` if any visible UI state (buffers, messages, config, or Git status/gutters)
+/// changed so callers know to redraw or broadcast updated `ViewFrame`s.
+pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool needs { std.sys.Fs } {
+    let check_all_buffers = false
+    let paths: Vec<str> = []
+    let git_changed = false
+    let workspace_tree_changed = false
+
+    match move ev {
+        WatchEvent.Unavailable { reason } => {
+            append_messages_log_only(mut s, "Live filesystem watcher disabled (${reason})")
+            return is_messages_buffer_visible(s)
+        }
+        WatchEvent.Overflow => {
+            check_all_buffers = true
+            git_changed = true
+            workspace_tree_changed = true
+        }
+        WatchEvent.ChangedPaths { paths: ev_paths, git_changed: gc, workspace_tree_changed: wtc } => {
+            paths = move ev_paths
+            git_changed = gc
+            workspace_tree_changed = wtc
+        }
+    }
+
+    // 1. Invalidate cached workspace file list when files are created/deleted/renamed
+    if workspace_tree_changed {
+        s.cached_workspace_files = .None
+    }
+
+    let reloaded_paths: Vec<str> = []
+    let warned_any = false
+    let active_reloaded = false
+    let active_bid = s.active_buffer_id()
+
+    // 2. Inspect open file-backed buffers that match changed paths (or all buffers on overflow)
+    let bidx: u64 = 0
+    while bidx < s.buffers.len() {
+        let should_skip = s.buffers[bidx].read_only || s.buffers[bidx].path.is_none()
+        if !should_skip {
+            let buf_path = match s.buffers[bidx].path {
+                .Some(p) => p.clone()
+                .None => ""
+            }
+            let bid = s.buffers[bidx].id
+            let matches = check_all_buffers || paths_match_target(s, paths.view_of(), buf_path)
+            if matches && !buf_path.is_empty() {
+                let st_opt: Option<std.sys.Stat> = try {
+                    .Some(std.sys.Fs.stat(buf_path)?)
+                } catch {
+                    std.sys.IoError { .. } => .None
+                }
+                if st_opt is .Some(st) {
+                    // Ignore self-writes cleanly via tracked disk_meta (size + mtime_ns).
+                    let same_real_stat = match s.disk_meta.get_view(bid.raw) {
+                        .Some(prev) => prev.0 == st.len && prev.1 == st.modified.ns && prev.1 != 0i64
+                        .None => false
+                    }
+                    if !same_real_stat {
+                        if !s.buffers[bidx].is_dirty() {
+                            // Clean buffer: auto-reload if within safe size limits and content actually changed
+                            if st.len <= MAX_AUTO_RELOAD_BYTES {
+                                if read_file_bounded_text(buf_path, MAX_AUTO_RELOAD_BYTES) is SafeFileRead.Text(content) {
+                                    let cur_text = s.buffers[bidx].rope.to_str()
+                                    if content == cur_text {
+                                        // Mtime-only bump (e.g. `touch`) or MemFs self-save: sync meta quietly
+                                        s.disk_meta.insert(bid.raw, (st.len, st.modified.ns))
+                                        let _ = s.external_warned_meta.remove(bid.raw)
+                                    } else {
+                                        let prev_lang: Option<str> = match s.buffers[bidx].language_override {
+                                            .Some(ov) => .Some(ov.clone())
+                                            .None => .None
+                                        }
+                                        let prev_rev = s.buffers[bidx].rev
+                                        s.buffers[bidx] = typo.core.Buffer.from_file(bid, buf_path, content)
+                                        s.buffers[bidx].language_override = move prev_lang
+                                        s.buffers[bidx].rev = typo.core.Revision.next(prev_rev)
+                                        s.disk_meta.insert(bid.raw, (st.len, st.modified.ns))
+                                        record_disk_base(mut s, bid, content)
+                                        let _ = s.external_warned_meta.remove(bid.raw)
+                                        s.confirm_overwrite_pending = false
+
+                                        let lc = s.buffers[bidx].rope.line_count()
+                                        let max_scroll = if lc > 0 { lc - 1 } else { 0 }
+                                        let pi: u64 = 0
+                                        while pi < s.layout.panes.len() {
+                                            if s.layout.panes[pi].buffer_id == bid {
+                                                clamp_pane_selections(mut s, pi)
+                                                if s.layout.panes[pi].scroll_line > max_scroll {
+                                                    s.layout.panes[pi].scroll_line = max_scroll
+                                                }
+                                            }
+                                            pi = pi + 1
+                                        }
+                                        clamp_saved_view_for_buffer(mut s, bidx, bid)
+                                        if bid == active_bid {
+                                            active_reloaded = true
+                                        }
+                                        let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+                                        queue_lsp_sync_for_buffer(mut s, bidx, false)
+                                        reloaded_paths.push(buf_path.clone())
+                                    }
+                                }
+                            }
+                        } else {
+                            // Dirty buffer: preserve unsaved edits and warn once per external disk stat!
+                            let same_base_on_synthetic_fs = match s.disk_meta.get_view(bid.raw) {
+                                .Some(prev) => {
+                                    if prev.0 == st.len && prev.1 == st.modified.ns && prev.1 == 0i64 {
+                                        match s.disk_base.get_view(bid.raw) {
+                                            .Some(base_bytes) => match read_file_bounded_text(buf_path, MAX_GIT_DIFF_BYTES) {
+                                                SafeFileRead.Text(disk_txt) => {
+                                                    let dbytes = std.bytes.of_str(disk_txt)
+                                                    std.bytes.eq(base_bytes.view_of(), dbytes.view_of())
+                                                }
+                                                _ => false
+                                            }
+                                            .None => false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .None => false
+                            }
+                            if !same_base_on_synthetic_fs {
+                                let already_warned = match s.external_warned_meta.get_view(bid.raw) {
+                                    .Some(wm) => wm.0 == st.len && wm.1 == st.modified.ns
+                                    .None => false
+                                }
+                                if !already_warned {
+                                    s.external_warned_meta.insert(bid.raw, (st.len, st.modified.ns))
+                                    log_message(mut s, "${buf_path} changed on disk (unsaved edits preserved) — run C-x v m (merge-external) or M-x revert-buffer")
+                                    warned_any = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bidx = bidx + 1
+    }
+
+    if active_reloaded {
+        ensure_cursor_visible(mut s)
+    }
+
+    // 3. Reload active config file (`.typo.toml` / `config.toml`) if changed externally on disk
+    let config_reloaded = false
+    let cfg_match_opt: Option<str> = if check_all_buffers {
+        let local_cfg = if s.workspace_root == "." || s.workspace_root.is_empty() {
+            ".typo.toml"
+        } else {
+            std.path.join(s.workspace_root, ".typo.toml")
+        }
+        if (std.sys.Fs.exists(local_cfg) ?? false) {
+            .Some(move local_cfg)
+        } else if !s.user_config_path.is_empty() && (std.sys.Fs.exists(s.user_config_path) ?? false) {
+            .Some(s.user_config_path.clone())
+        } else {
+            .None
+        }
+    } else {
+        matching_active_config_path(s, paths.view_of())
+    }
+    if cfg_match_opt is .Some(cfg_path) {
+        let norm_cfg = normalize_file_path(cfg_path)
+        let cfg_st_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.stat(cfg_path)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let same_cfg_stat = match cfg_st_opt {
+            .Some(st) => match s.config_disk_meta.get_view(norm_cfg) {
+                .Some(prev) => prev.0 == st.len && prev.1 == st.modified.ns && prev.1 != 0i64
+                .None => false
+            }
+            .None => true
+        }
+        if !same_cfg_stat {
+            let reload_msg = reload_config_live(mut s)
+            if !warned_any {
+                log_message(mut s, "External config change — ${reload_msg}")
+            }
+            config_reloaded = true
+        }
+    }
+
+    // 4. Refresh Git context & visible gutter diffs on Git metadata changes or reloaded files
+    let git_refreshed = false
+    if git_changed {
+        let prev_branch = s.git_ctx.branch.clone()
+        s.git_ctx.refresh(s.workspace_root)
+        refresh_visible_git_diffs(mut s)
+        git_refreshed = true
+        if !warned_any
+            && reloaded_paths.is_empty()
+            && !config_reloaded
+            && !prev_branch.is_empty()
+            && !s.git_ctx.branch.is_empty()
+            && prev_branch != s.git_ctx.branch
+        {
+            log_message(mut s, "Git branch switched to ${s.git_ctx.branch}")
+        }
+    } else if !reloaded_paths.is_empty() {
+        refresh_visible_git_diffs(mut s)
+    }
+
+    // 5. Log subtle status message for auto-reloaded clean buffers
+    if !warned_any && !config_reloaded {
+        if reloaded_paths.len() == 1 {
+            log_message(mut s, "Auto-reloaded ${reloaded_paths[0]} (changed on disk)")
+        } else if reloaded_paths.len() > 1 {
+            log_message(mut s, "Auto-reloaded ${reloaded_paths.len()} buffers (changed on disk)")
+        }
+    }
+
+    let ui_changed = !reloaded_paths.is_empty() || warned_any || config_reloaded || git_refreshed
+    if ui_changed {
+        sync_pane_dimensions(mut s)
+        s.rev = typo.core.Revision.next(s.rev)
+    }
+    ui_changed
+}

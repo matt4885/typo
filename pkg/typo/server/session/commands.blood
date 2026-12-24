@@ -20,6 +20,11 @@ priv fn kill_current_buffer(mut s: Session) {
     s.confirm_kill_pending = false
     let _ = s.buffers.remove(bidx) ?? typo.core.Buffer.new_scratch(doomed_id)
     let _ = s.saved_views.remove(doomed_id.raw)
+    let _ = s.disk_meta.remove(doomed_id.raw)
+    let _ = s.disk_base.remove(doomed_id.raw)
+    let _ = s.external_warned_meta.remove(doomed_id.raw)
+    s.git_ctx.evict_buffer(doomed_id.raw)
+    s.ast_ctx.evict_buffer(doomed_id.raw)
     let fallback_id = s.buffers[0].id
     let i: u64 = 0
     while i < s.layout.panes.len() {
@@ -28,6 +33,7 @@ priv fn kill_current_buffer(mut s: Session) {
             s.layout.panes[i].selections = typo.core.Selections.single(0)
             s.layout.panes[i].scroll_line = 0
             s.layout.panes[i].scroll_col = 0
+            clear_pane_ast_stack(mut s, s.layout.panes[i].id)
         }
         i = i + 1
     }
@@ -61,6 +67,15 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     }
     if name != "cursor.window-line-cycle" {
         s.layout.panes[pidx].window_line_phase = 0u8
+    }
+    let preserve_ast_stack = name == "ast.expand-selection"
+        || name == "ast.shrink-selection"
+        || name == "ast.select-function"
+        || name == "editor.command-palette"
+        || name == "view.recenter"
+        || name == "view.toggle-soft-wrap"
+    if !preserve_ast_stack {
+        clear_pane_ast_stack(mut s, active_pid)
     }
 
     let sels = s.layout.panes[pidx].selections.clone_sels()
@@ -251,6 +266,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "buffer.revert" {
         revert_active_buffer(mut s)
         return
+    } else if name == "buffer.merge-external" {
+        merge_external_active_buffer(mut s)
+        return
     } else if name == "buffer.kill" {
         kill_current_buffer(mut s)
         return
@@ -292,6 +310,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "window.close" {
         if s.layout.close_active() {
+            clear_pane_ast_stack(mut s, active_pid)
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
             s.message = "Closed pane (${s.layout.pane_count()} remaining)"
@@ -377,6 +396,20 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.message = "${s.layout.panes[pidx].selections.len()} line cursor(s)"
     } else if name == "view.recenter" {
         recenter_viewport(mut s)
+        return
+    } else if name == "view.toggle-soft-wrap" {
+        s.config.soft_wrap = !s.config.soft_wrap
+        if s.config.soft_wrap {
+            let pi: u64 = 0
+            while pi < s.layout.panes.len() {
+                s.layout.panes[pi].scroll_col = 0
+                pi = pi + 1
+            }
+            s.message = "Soft wrap enabled"
+        } else {
+            s.message = "Soft wrap disabled"
+        }
+        ensure_cursor_visible(mut s)
         return
     } else if name == "edit.newline" {
         s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, "\n") ?? sels
@@ -466,6 +499,109 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         items.push(typo.core.Selection { anchor: 0, head: s.buffers[bidx].rope.byte_len(), active: true, sticky_col: 0 })
         s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
         s.message = "Selected whole buffer"
+    } else if name == "ast.expand-selection" {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST navigation skipped (buffer > 2 MB)"
+        } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            let res = ast_expand_selection(cached.tree, sels)
+            if res.changed {
+                push_pane_ast_stack(mut s, active_pid, sels.clone_sels())
+                s.layout.panes[pidx].selections = move res.selections
+                s.message = "AST expand: ${res.label} [${ast_backend_tag(res.backend)}]"
+            } else {
+                s.message = "AST expand: already at root"
+            }
+        }
+    } else if name == "ast.shrink-selection" {
+        if pop_pane_ast_stack(mut s, active_pid) is .Some(prev_sels) {
+            s.layout.panes[pidx].selections = move prev_sels
+            let prim = s.layout.panes[pidx].selections.primary_sel()
+            if prim.active {
+                s.message = "AST shrink"
+            } else {
+                s.message = "AST shrink: caret"
+            }
+        } else {
+            let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+            if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+                s.message = "AST navigation skipped (buffer > 2 MB)"
+            } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+                let res = ast_shrink_selection_fallback(cached.tree, sels)
+                if res.changed {
+                    s.layout.panes[pidx].selections = move res.selections
+                    s.message = "AST shrink: ${res.label} [${ast_backend_tag(res.backend)}]"
+                } else {
+                    s.message = "AST shrink: nothing to shrink"
+                }
+            }
+        }
+    } else if name == "ast.select-function" {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST navigation skipped (buffer > 2 MB)"
+        } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            let res = ast_select_enclosing_definition(cached.tree, sels)
+            if res.changed {
+                push_pane_ast_stack(mut s, active_pid, sels.clone_sels())
+                s.layout.panes[pidx].selections = move res.selections
+                s.message = "AST select: ${res.label} [${ast_backend_tag(res.backend)}]"
+            } else {
+                s.message = "No enclosing function/struct found"
+            }
+        }
+    } else if name == "ast.next-definition" {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST navigation skipped (buffer > 2 MB)"
+        } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            let res = ast_jump_definition(cached.tree, sels, true)
+            if res.changed {
+                s.layout.panes[pidx].selections = move res.selections
+                s.message = "Next ${res.label} [${ast_backend_tag(res.backend)}]"
+            } else {
+                s.message = "No next function/struct"
+            }
+        }
+    } else if name == "ast.prev-definition" {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST navigation skipped (buffer > 2 MB)"
+        } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            let res = ast_jump_definition(cached.tree, sels, false)
+            if res.changed {
+                s.layout.panes[pidx].selections = move res.selections
+                s.message = "Previous ${res.label} [${ast_backend_tag(res.backend)}]"
+            } else {
+                s.message = "No previous function/struct"
+            }
+        }
+    } else if name == "ast.next-sibling" {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST navigation skipped (buffer > 2 MB)"
+        } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            let res = ast_jump_sibling(cached.tree, sels, true)
+            if res.changed {
+                s.layout.panes[pidx].selections = move res.selections
+                s.message = "Next sibling: ${res.label} [${ast_backend_tag(res.backend)}]"
+            } else {
+                s.message = "No next AST sibling"
+            }
+        }
+    } else if name == "ast.prev-sibling" {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST navigation skipped (buffer > 2 MB)"
+        } else if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            let res = ast_jump_sibling(cached.tree, sels, false)
+            if res.changed {
+                s.layout.panes[pidx].selections = move res.selections
+                s.message = "Previous sibling: ${res.label} [${ast_backend_tag(res.backend)}]"
+            } else {
+                s.message = "No previous AST sibling"
+            }
+        }
     } else if name == "search.forward" {
         s.search = .Some(SearchState {
             forward: true
@@ -495,7 +631,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "editor.quit-action" {
         s.pending_keys.clear()
         s.search = .None
-        s.picker = .None
+        close_picker_and_cancel(mut s)
         restore_picker_preview_if_cancelled(mut s)
         s.completion = .None
         s.hover = .None
@@ -594,6 +730,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     let sels = s.layout.panes[pidx].selections.clone_sels()
                     s.layout.panes[pidx].recenter_phase = 0u8
                     s.layout.panes[pidx].window_line_phase = 0u8
+                    clear_pane_ast_stack(mut s, active_pid)
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
                     clamp_sibling_panes(mut s, bid, active_pid)
                     mark_buffer_mutated(mut s, bidx)

@@ -1338,3 +1338,269 @@ test "M-x Set Language (buffer.set-language): live preview, cancel rollback, ove
         assert session.buffers[session.active_buffer_index()].language_override.is_none()
     }
 }
+
+test "buffer.merge-external (C-x v m): clean 3-way merge, C-/ undo, C-M-/ redo, and clean save" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("collab.txt", "header\nmiddle 1\nmiddle 2\nmiddle 3\nfooter\n")?
+
+        let session = Session.new()
+        session.open_file("collab.txt")?
+
+        // Edit line 1 in buffer (without saving)
+        let _ = session.step(typo.proto.ClientEvent.Paste("LOCAL "))
+        let pre_merge_text = active_text(session)
+        assert pre_merge_text == "LOCAL header\nmiddle 1\nmiddle 2\nmiddle 3\nfooter\n"
+
+        // External tool modifies line 5 on disk
+        std.sys.write_text("collab.txt", "header\nmiddle 1\nmiddle 2\nmiddle 3\nEXTERNAL footer\n")?
+
+        // C-x C-s warns and mentions both merge-external (C-x v m) and revert-buffer
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.message.contains("changed on disk")
+        assert session.message.contains("merge-external")
+        assert session.message.contains("C-x v m")
+        assert session.message.contains("revert-buffer")
+
+        // Run C-x v m (buffer.merge-external) -> clean 3-way merge!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(118)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(109)))
+        assert session.message == "Merged external changes cleanly (0 conflicts)"
+        let merged_expected = "LOCAL header\nmiddle 1\nmiddle 2\nmiddle 3\nEXTERNAL footer\n"
+        assert active_text(session) == merged_expected
+
+        // C-/ cleanly undoes the merge back to the pre-merge unsaved buffer!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert active_text(session) == pre_merge_text
+
+        // C-M-/ redoes the merge cleanly
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_meta(47)))
+        assert active_text(session) == merged_expected
+
+        // Subsequent C-x C-s succeeds on first press without tripping stale-disk guard!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        assert session.message.contains("Wrote collab.txt")
+        assert std.sys.Fs.read_text("collab.txt")? == merged_expected
+    }
+}
+
+test "buffer.merge-external via M-x inserts Zdiff3 conflict markers, reports count, and undoes cleanly" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("conflict.txt", "top\nshared line\nbottom\n")?
+
+        let session = Session.new()
+        session.open_file("conflict.txt")?
+
+        // Move to line 2 and edit locally
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110))) // C-n
+        let _ = session.step(typo.proto.ClientEvent.Paste("OURS: "))
+        let pre_merge = active_text(session)
+        assert pre_merge == "top\nOURS: shared line\nbottom\n"
+
+        // External tool modifies the same line differently on disk
+        std.sys.write_text("conflict.txt", "top\nTHEIRS: shared line\nbottom\n")?
+
+        // Discover & invoke via M-x -> badge shows C-x v m
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "merge external")
+        if session.snapshot().picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert p.rows[0].detail == "buffer.merge-external"
+            assert p.rows[0].badge == "C-x v m"
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        assert session.message == "Merged external changes with 1 conflict(s) — review markers before saving"
+        let text = active_text(session)
+        assert text.contains("<<<<<<< buffer (unsaved)")
+        assert text.contains("OURS: shared line")
+        assert text.contains("||||||| base")
+        assert text.contains("shared line\n")
+        assert text.contains("=======")
+        assert text.contains("THEIRS: shared line")
+        assert text.contains(">>>>>>> disk (external)")
+        // Cursor jumps to the conflict marker line (line 2, 1-based)
+        assert session.snapshot().status.cursor.line == 2
+
+        // C-/ cleanly undoes the conflict markers back to pre-merge buffer
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert active_text(session) == pre_merge
+    }
+}
+
+test "soft_wrap config parsing, template docs, and live view.toggle-soft-wrap command (M-x & C-x w)" {
+    provide { std.sys.MemFs } {
+        assert !EditorConfig.default_config().soft_wrap
+        assert default_config_template().contains("soft_wrap = false")
+
+        let cfg = parse_config_toml("[editor]\nsoft_wrap = true\n")?
+        assert cfg.soft_wrap
+
+        let session = Session.new()
+        assert !session.config.soft_wrap
+
+        // Discover & invoke via M-x -> shows C-x w badge and enables soft wrap
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "soft line wrap")
+        if session.snapshot().picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert p.rows[0].detail == "view.toggle-soft-wrap"
+            assert p.rows[0].badge == "C-x w"
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.config.soft_wrap
+        assert session.message == "Soft wrap enabled"
+
+        // Press C-x w -> toggles soft wrap back off
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(119)))
+        assert !session.config.soft_wrap
+        assert session.message == "Soft wrap disabled"
+    }
+}
+
+priv fn line_has_kind(line: typo.proto.VisibleLine, want: typo.proto.SpanKind) -> bool {
+    for sp in line.spans {
+        if sp.kind == want {
+            return true
+        }
+    }
+    false
+}
+
+test "soft line wrap: continuation rows, syntax/selection/cursor preservation, mouse click mapping, scroll visibility, and >16KB guard" {
+    provide { std.sys.MemFs } {
+        let long_line = "pub fn alpha_beta(first_word: str, second_word: str) -> str"
+        std.sys.write_text("wrap_demo.blood", "${long_line}\nsecond line\n")?
+
+        let session = Session.new()
+        // cols=26 -> gutter = 4 digits + 1 space + 1 git = 6 -> wrap_cols = 20
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 26, rows: 12 })
+        session.open_file("wrap_demo.blood")?
+
+        // Default (soft_wrap = false): 3 logical lines (including trailing empty line), no continuations
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines.len() == 3
+                assert !pv.lines[0].is_continuation
+                assert !pv.lines[1].is_continuation
+                assert pv.lines[1].line_number == 2
+            }
+            _ => assert false
+        }
+
+        // Enable soft_wrap via C-x w
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(119)))
+        assert session.config.soft_wrap
+
+        // Select from byte 0 across wrapped rows into the continuation row via C-Space + C-e
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32))) // C-Space (mark at 0)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101))) // C-e (head at EOL)
+
+        let row1_text = ""
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.scroll_col == 0
+                assert pv.lines.len() >= 5
+                assert pv.lines[0].line_number == 1
+                assert !pv.lines[0].is_continuation
+                assert line_has_tone(pv.lines[0], .Keyword)
+                assert line_has_kind(pv.lines[0], .Selection)
+
+                // Continuation row 1 belongs to line 1, preserves selection & syntax, clears gutter/diag
+                assert pv.lines[1].line_number == 1
+                assert pv.lines[1].is_continuation
+                assert pv.lines[1].gutter == .None
+                assert pv.lines[1].diag == .None
+                assert line_has_kind(pv.lines[1], .Selection)
+                row1_text = line_plain_text(pv.lines[1])
+                assert !row1_text.is_empty()
+
+                // Last wrapped row of line 1 carries the primary cursor at EOL
+                let found_cursor_on_cont = false
+                let found_line2 = false
+                for vl in pv.lines {
+                    if vl.line_number == 1 && vl.is_continuation && line_has_kind(vl, .PrimaryCursor) {
+                        found_cursor_on_cont = true
+                    }
+                    if vl.line_number == 2 {
+                        assert !vl.is_continuation
+                        assert line_plain_text(vl) == "second line"
+                        found_line2 = true
+                    }
+                }
+                assert found_cursor_on_cont
+                assert found_line2
+            }
+            _ => assert false
+        }
+
+        // Mouse click on continuation row 1 at col 3 maps back to logical line 1 at exact byte offset!
+        let pid = session.layout.active
+        let _ = session.step(typo.proto.ClientEvent.PaneMouse {
+            pane: pid
+            action: .Press
+            line_in_view: 1
+            col_in_text: 3
+            mods: typo.core.KeyMods {}
+            clicks: 1u8
+            auto_scroll: 0
+        })
+        let head = session.layout.panes[0].selections.primary_sel().head
+        let head_line = session.buffers[session.active_buffer_index()].rope.byte_to_line(head) ?? 99
+        assert head_line == 0
+        // Byte at head must match the 4th character (index 3) of wrapped row 1!
+        let clicked_ch = session.buffers[session.active_buffer_index()].rope.slice(head, head + 1) ?? ""
+        let expected_ch: view str = row1_text[3..4]
+        assert clicked_ch == expected_ch
+
+        // Bottom-of-pane visibility under soft wrap: cursor on a continuation row near bottom scrolls viewport!
+        std.sys.write_text(
+            "bottom_wrap.txt",
+            "L1\nL2\nL3\nL4\nL5\nalpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n",
+        )?
+        session.open_file("bottom_wrap.txt")?
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 24, rows: 8 })
+        // Jump to line 6 end (C-n x5, then C-e) -> wrapped continuation row exceeds 6-row pane height
+        let k: u64 = 0
+        while k < 5 {
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+            k = k + 1
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        assert session.layout.panes[0].scroll_line > 0
+        assert session.layout.panes[0].scroll_col == 0
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                let cursor_visible = false
+                for vl in pv.lines {
+                    if vl.line_number == 6 && line_has_kind(vl, .PrimaryCursor) {
+                        cursor_visible = true
+                    }
+                }
+                assert cursor_visible
+            }
+            _ => assert false
+        }
+
+        // Ultra-long line (> 16 KB) guard under soft_wrap stays bounded to 1 local-window row
+        let huge = std.text.repeat("abcdefghij ", 1800) // ~19.8 KB > MAX_HIGHLIGHT_LINE_BYTES
+        std.sys.write_text("huge_wrap.txt", huge)?
+        session.open_file("huge_wrap.txt")?
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines.len() == 1
+                assert !pv.lines[0].is_continuation
+                assert line_plain_text(pv.lines[0]).len() <= 24
+            }
+            _ => assert false
+        }
+    }
+}

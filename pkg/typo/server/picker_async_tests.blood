@@ -1,0 +1,377 @@
+namespace typo.server
+
+priv fn type_chars_async_test(mut s: Session, text: str) needs { std.sys.Fs } {
+    for c in text.chars() {
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(c)))
+    }
+}
+
+priv fn picker_req_id_test(req: PickerSearchReq) -> u64 {
+    match req {
+        PickerSearchReq.IndexWorkspace { req_id, .. } => req_id
+        PickerSearchReq.GrepWorkspace { req_id, .. } => req_id
+        PickerSearchReq.Cancel { req_id } => req_id
+        PickerSearchReq.Shutdown => 0
+    }
+}
+
+test "grep_files_parallel: deterministic regex, case-insensitive literal fallback, binary skip, and max_hits cap" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-par-grep")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+
+        std.sys.Fs.make_dir_all(tmp.join("src")?)?
+        std.sys.Fs.make_dir_all(tmp.join("pkg")?)?
+        std.sys.Fs.make_dir_all(tmp.join("ignored_dir")?)?
+
+        std.sys.write_text(tmp.join(".gitignore")?, "ignored_dir/\n*.log\n")?
+        std.sys.write_text(tmp.join("ignored_dir/skip.blood")?, "pub fn alpha_99() {}\n")?
+        std.sys.write_text(tmp.join("debug.log")?, "pub fn alpha_88() {}\n")?
+
+        // Create 10 text files spanning multiple parallel chunks
+        let i: u64 = 0
+        while i < 10 {
+            let fname = if i < 5 { "src/file_0${i}.blood" } else { "pkg/file_0${i}.blood" }
+            let body = "line 1 header\npub fn alpha_${i}() -> u64 { ${i} }\n// todo[urgent item ${i}\nfn alpha_${i}_tail() {}\n"
+            std.sys.write_text(tmp.join(fname)?, body)?
+            i = i + 1
+        }
+
+        // Write a binary file containing NUL bytes AND the search needle; must be skipped!
+        let bin_bytes = std.bytes.Bytes.new()
+        bin_bytes.push_str("pub fn alpha_0() ")
+        bin_bytes.push_byte(0u8)
+        bin_bytes.push_byte(0u8)
+        bin_bytes.push_str("TODO[urgent binary\n")
+        std.sys.Fs.write_atomic(tmp.join("src/blob.bin")?, bin_bytes.view_of())?
+
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let tok = src.token()
+
+        // 1. Cancellable walker respects .gitignore and returns deterministically sorted paths
+        let walked_opt = walk_workspace_files_cancellable(root, tok, ASYNC_MAX_WALK_FILES)
+        assert walked_opt.is_some()
+        let files = match move walked_opt {
+            .Some(f) => f
+            .None => []
+        }
+        assert files.len() == 12 // .gitignore + 10 .blood + src/blob.bin
+        let has_ignored = for f in files {
+            if f.contains("ignored_dir") || f.ends_with(".log") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert !has_ignored
+        // Verify sorted order
+        let si: u64 = 1
+        while si < files.len() {
+            assert files[si - 1] <= files[si]
+            si = si + 1
+        }
+
+        // 2. Parallel regex grep produces exact deterministic file + line order and skips binary file
+        let regex_hits_opt = grep_files_parallel(root, files.view_of(), "fn alpha_[0-9]+\\(", tok, MAX_GREP_HITS)
+        assert regex_hits_opt.is_some()
+        let regex_hits = match move regex_hits_opt {
+            .Some(h) => h
+            .None => []
+        }
+        assert regex_hits.len() == 10
+        assert regex_hits[0].label == "pkg/file_05.blood:2"
+        assert regex_hits[4].label == "pkg/file_09.blood:2"
+        assert regex_hits[5].label == "src/file_00.blood:2"
+        assert regex_hits[9].label == "src/file_04.blood:2"
+        for h in regex_hits {
+            assert !h.label.contains("blob.bin")
+        }
+
+        // 3. Invalid regex falls back to ASCII case-insensitive literal search
+        let lit_hits_opt = grep_files_parallel(root, files.view_of(), "TODO[URGENT", tok, MAX_GREP_HITS)
+        assert lit_hits_opt.is_some()
+        let lit_hits = match move lit_hits_opt {
+            .Some(h) => h
+            .None => []
+        }
+        assert lit_hits.len() == 10
+        assert lit_hits[0].label == "pkg/file_05.blood:3"
+        assert lit_hits[9].label == "src/file_04.blood:3"
+
+        // 4. max_hits cap preserves earliest deterministic hits
+        let capped_opt = grep_files_parallel(root, files.view_of(), "alpha_", tok, 3)
+        assert capped_opt.is_some()
+        let capped = match move capped_opt {
+            .Some(h) => h
+            .None => []
+        }
+        assert capped.len() == 3
+        assert capped[0].label == "pkg/file_05.blood:2"
+        assert capped[1].label == "pkg/file_05.blood:4"
+        assert capped[2].label == "pkg/file_06.blood:2"
+    }
+}
+
+test "CancelSource aborts walk_workspace_files_cancellable and grep_files_parallel cleanly" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-cancel-grep")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+
+        let i: u64 = 0
+        while i < 20 {
+            std.sys.write_text(tmp.join("f_${i}.txt")?, "needle line ${i}\n")?
+            i = i + 1
+        }
+
+        let live_src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move live_src)
+        let files = match walk_workspace_files_cancellable(root, live_src.token(), ASYNC_MAX_WALK_FILES) {
+            .Some(f) => f
+            .None => []
+        }
+        assert files.len() == 20
+
+        let cancelled_src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move cancelled_src)
+        cancelled_src.cancel()
+
+        assert walk_workspace_files_cancellable(root, cancelled_src.token(), ASYNC_MAX_WALK_FILES).is_none()
+        assert grep_files_parallel(root, files.view_of(), "needle", cancelled_src.token(), MAX_GREP_HITS).is_none()
+    }
+}
+
+test "end-to-end run_picker_search_actor + Session: async index, cache, burst grep, stale req_id rejection, and cancel" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-picker-actor")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+
+        std.sys.Fs.make_dir_all(tmp.join("src")?)?
+        std.sys.write_text(tmp.join("src/alpha.blood")?, "pub fn alpha_only() -> u64 { 1 }\n")?
+        std.sys.write_text(tmp.join("src/beta.blood")?, "pub fn beta_target() -> u64 { 2 }\n// beta second line\n")?
+        std.sys.write_text(tmp.join("src/gamma.blood")?, "pub fn gamma_fn() -> u64 { 3 }\n")?
+
+        let req_ch = std.sync.Channel.new<PickerSearchReq>(32)
+        defer std.sync.Channel.release(move req_ch)
+        let req_tx = req_ch.sink()
+        defer std.sync.Sink.release(move req_tx)
+
+        let ev_ch = std.sync.Channel.new<PickerSearchEvent>(32)
+        defer std.sync.Channel.release(move ev_ch)
+        let ev_tx = ev_ch.sink()
+        defer std.sync.Sink.release(move ev_tx)
+
+        let wake_count = std.sync.Atomic.new<u64>(0)
+
+        scope {
+            let actor_task = fork {
+                let tx = ev_tx.share()
+                defer std.sync.Sink.release(move tx)
+                run_picker_search_actor(req_ch, tx) {
+                    let _ = wake_count.fetch_add(1, .SeqCst)
+                }
+            }
+            defer std.tasks.Task.join_ok(move actor_task)
+
+            let session = Session.new()
+            session.workspace_root = root.clone()
+            session.async_picker_enabled = true
+
+            // --- Step 1: Open C-x p f (non-blocking, shows indexing state immediately) ---
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+
+            assert session.picker_loading
+            let idx_req_id = session.picker_req_id
+            assert idx_req_id == 1
+            let snap_loading = session.snapshot()
+            match snap_loading.picker {
+                .Some(po) => {
+                    assert po.title == "Project files (indexing…)"
+                    assert po.matched_count == 0
+                }
+                .None => assert false
+            }
+
+            // Forward IndexWorkspace request to actor and await WorkspaceIndexed
+            let outbox1 = session.drain_picker_outbox()
+            assert outbox1.len() == 1
+            for r in move outbox1 {
+                let _ = req_tx.try_send(move r)
+            }
+            let idx_ev = ev_ch.recv()?
+            assert wake_count.load(.Acquire) >= 1
+            assert session.apply_picker_event(move idx_ev)
+            assert !session.picker_loading
+            assert session.cached_workspace_files.is_some()
+
+            let snap_indexed = session.snapshot()
+            match snap_indexed.picker {
+                .Some(po) => {
+                    assert po.title == "Project Files (C-x p f)"
+                    assert po.matched_count == 3
+                }
+                .None => assert false
+            }
+
+            // Dismissing with C-g queues Cancel
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+            let cancel_box = session.drain_picker_outbox()
+            assert cancel_box.len() == 1
+            match cancel_box[0] {
+                PickerSearchReq.Cancel { req_id } => assert req_id == idx_req_id
+                _ => assert false
+            }
+
+            // Re-opening C-x p f shows cached files immediately without "indexing…" title
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+            let snap_cached = session.snapshot()
+            match snap_cached.picker {
+                .Some(po) => {
+                    assert po.title == "Project Files (C-x p f)"
+                    assert po.matched_count == 3
+                }
+                .None => assert false
+            }
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+            let _ = session.drain_picker_outbox()
+
+            // --- Step 2: Open M-s g and type a burst "beta" ---
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(115)))
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(103)))
+            type_chars_async_test(mut session, "beta")
+
+            assert session.picker_loading
+            let latest_grep_id = session.picker_req_id
+            let snap_grep_loading = session.snapshot()
+            match snap_grep_loading.picker {
+                .Some(po) => {
+                    assert po.title == "Project grep (searching…)"
+                    assert po.query == "beta"
+                }
+                .None => assert false
+            }
+
+            let grep_reqs = session.drain_picker_outbox()
+            assert grep_reqs.len() == 4
+            let stale_id = picker_req_id_test(grep_reqs[0])
+            assert stale_id < latest_grep_id
+            assert picker_req_id_test(grep_reqs[3]) == latest_grep_id
+
+            // Verify Session.apply_picker_event rejects stale req_id!
+            let stale_applied = session.apply_picker_event(PickerSearchEvent.GrepResults {
+                req_id: stale_id
+                query: "b"
+                candidates: []
+            })
+            assert !stale_applied
+            assert session.picker_loading
+
+            // Send the entire burst of 4 grep requests to the actor — actor coalesces to latest!
+            for r in move grep_reqs {
+                let _ = req_tx.try_send(move r)
+            }
+
+            // Receive events until the latest_grep_id arrives (any superseded ones discarded by Session)
+            let got_fresh = false
+            while !got_fresh {
+                let gev = ev_ch.recv()?
+                if session.apply_picker_event(move gev) {
+                    got_fresh = true
+                }
+            }
+            assert !session.picker_loading
+            let snap_grep_done = session.snapshot()
+            match snap_grep_done.picker {
+                .Some(po) => {
+                    assert po.title == "Project Grep (M-s g)"
+                    assert po.matched_count == 2
+                    assert po.rows[0].label == "src/beta.blood:1"
+                    assert po.rows[1].label == "src/beta.blood:2"
+                }
+                .None => assert false
+            }
+
+            // --- Step 3: Cancel in-flight grep on Esc and verify late event is discarded ---
+            type_chars_async_test(mut session, "_target")
+            let cancelled_id = session.picker_req_id
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+            let after_esc = session.drain_picker_outbox()
+            let saw_cancel = for r in after_esc {
+                if r is PickerSearchReq.Cancel { req_id } {
+                    if req_id == cancelled_id {
+                        break true
+                    }
+                }
+            } else {
+                false
+            }
+            assert saw_cancel
+            assert !session.apply_picker_event(PickerSearchEvent.GrepResults {
+                req_id: cancelled_id
+                query: "beta_target"
+                candidates: []
+            })
+
+            let _ = req_tx.try_send(PickerSearchReq.Shutdown)
+        }
+    }
+}
+
+test "DaemonHub.apply_picker_event routes async results only to the owning client" {
+    provide { std.sys.MemFs } {
+        let hub = DaemonHub.new(EditorConfig.default_config(), "")
+        hub.session.async_picker_enabled = true
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+
+        // Client 1 opens C-x p f
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+
+        let reqs = hub.session.drain_picker_outbox()
+        assert reqs.len() == 1
+        let rid = picker_req_id_test(reqs[0])
+        assert rid > 0
+
+        let indexed_files: Vec<str> = []
+        indexed_files.push("README.md")
+        indexed_files.push("src/main.blood")
+
+        // Stale req_id produces zero deliveries
+        let stale_dels = hub.apply_picker_event(PickerSearchEvent.WorkspaceIndexed {
+            req_id: rid + 999
+            files: []
+        })
+        assert stale_dels.is_empty()
+
+        // Matching req_id delivers fresh frame ONLY to Client 1
+        let dels = hub.apply_picker_event(PickerSearchEvent.WorkspaceIndexed {
+            req_id: rid
+            files: move indexed_files
+        })
+        assert dels.len() == 1
+        assert dels[0].client_id == 1
+        match dels[0].msg {
+            typo.proto.ServerMsg.Frame(f) => {
+                match f.picker {
+                    .Some(po) => {
+                        assert po.title == "Project Files (C-x p f)"
+                        assert po.matched_count == 2
+                    }
+                    .None => assert false
+                }
+            }
+            _ => assert false
+        }
+    }
+}

@@ -13,6 +13,45 @@ pub fn status_line_text(status: typo.proto.StatusModel) -> str {
     " ${status.buffer_name}${dirty_mark}${branch_part}${lsp_part}  [${status.mode_name}]${sel_part}  ${status.cursor.line}:${status.cursor.col}${msg_part}"
 }
 
+priv fn fit_middle(text: str, max_cols: u64) -> str {
+    if max_cols == 0 {
+        return ""
+    }
+    ui.tokens.fit(text, max_cols, ui.tokens.Cut.Middle)
+}
+
+pub fn status_line_text_fitted(status: typo.proto.StatusModel, max_cols: u64) -> str {
+    let full = status_line_text(status)
+    if max_cols == 0 || ui.tokens.str_width_with(full, .Unicode) <= max_cols {
+        return full
+    }
+    let dirty_mark = if status.dirty { " *" } else { "" }
+    let branch_part = if status.git_branch.is_empty() { "" } else { "  [git:${status.git_branch}]" }
+    let lsp_part = if status.lsp_status.is_empty() { "" } else { "  [${status.lsp_status}]" }
+    let sel_part = if status.selection_count > 1 {
+        "  ${status.selection_count} sels"
+    } else {
+        ""
+    }
+    let mode_part = "  [${status.mode_name}]"
+    let pos_part = "  ${status.cursor.line}:${status.cursor.col}"
+    let msg_part = if status.message.is_empty() { "" } else { "  |  ${status.message}" }
+
+    let core_fixed: u64 = 1
+        + ui.tokens.str_width_with(dirty_mark, .Unicode)
+        + ui.tokens.str_width_with(branch_part, .Unicode)
+        + ui.tokens.str_width_with(lsp_part, .Unicode)
+        + ui.tokens.str_width_with(mode_part, .Unicode)
+        + ui.tokens.str_width_with(sel_part, .Unicode)
+        + ui.tokens.str_width_with(pos_part, .Unicode)
+    let avail = if max_cols > core_fixed { max_cols - core_fixed } else { 0 }
+    let min_readable = if max_cols > 12 { max_cols / 3 } else if max_cols > 4 { max_cols - 4 } else { max_cols }
+    let name_budget = if avail > min_readable { avail } else { min_readable }
+    let clean_name = safe_span_text(status.buffer_name)
+    let fitted_name = fit_middle(clean_name, name_budget)
+    " ${fitted_name}${dirty_mark}${branch_part}${lsp_part}${mode_part}${sel_part}${pos_part}${msg_part}"
+}
+
 priv fn safe_span_text(s: str) -> str {
     if terminal.has_term_hazard(s) {
         terminal.sanitize(s)
@@ -83,6 +122,7 @@ priv fn display_line_number(line_number: u64, cursor_line: u64, mode: typo.proto
 priv fn draw_pane(
     pane: typo.proto.PaneView,
     show_header: bool,
+    avail_cols: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
     palette: ThemePalette,
@@ -98,7 +138,17 @@ priv fn draw_pane(
         if show_header {
             let dirty_mark = if pane.dirty { " *" } else { "" }
             let marker = if pane.active { ">" } else { " " }
-            let hdr = "${marker} ${pane.buffer_name}${dirty_mark}  ${pane.cursor.line}:${pane.cursor.col}"
+            let suffix = "${dirty_mark}  ${pane.cursor.line}:${pane.cursor.col}"
+            let fixed_w = 2 + ui.tokens.str_width_with(suffix, .Unicode)
+            let clean_name = safe_span_text(pane.buffer_name)
+            let fitted_name = if avail_cols > fixed_w + 4 {
+                fit_middle(clean_name, avail_cols - fixed_w)
+            } else if avail_cols > 4 {
+                fit_middle(clean_name, 4)
+            } else {
+                clean_name
+            }
+            let hdr = "${marker} ${fitted_name}${suffix}"
             v.row_keyed(
                 "pane-hdr-${pane.id.raw}",
                 tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface },
@@ -120,7 +170,9 @@ priv fn draw_pane(
             for line in pane.lines {
                 v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8 }) { mut v =>
                     if show_git_gutter {
-                        let (g_glyph, g_color) = if line.diag != .None {
+                        let (g_glyph, g_color) = if line.is_continuation {
+                            (" ", palette.gutter_fg)
+                        } else if line.diag != .None {
                             match line.diag {
                                 typo.proto.DiagSeverity.Error => ("●", palette.deletion)
                                 typo.proto.DiagSeverity.Warning => ("▲", palette.parameter)
@@ -138,18 +190,29 @@ priv fn draw_pane(
                         v.text(g_glyph, tui.TextOptions { width: .Fixed { cells: 1 }, foreground: g_color })
                     }
                     if gw_digits > 0 {
-                        let is_cursor_line = line.line_number == pane.cursor.line
-                        let display_num = display_line_number(line.line_number, pane.cursor.line, line_numbers)
-                        let highlight_cur = is_relative && is_cursor_line && pane.active
-                        v.text(
-                            "${display_num} ",
-                            tui.TextOptions {
-                                width: .Fixed { cells: (gw_digits + 1).to_u16() }
-                                align: .End
-                                foreground: if highlight_cur { palette.fg } else { palette.gutter_fg }
-                                bold: highlight_cur
-                            },
-                        )
+                        if line.is_continuation {
+                            v.text(
+                                "↪ ",
+                                tui.TextOptions {
+                                    width: .Fixed { cells: (gw_digits + 1).to_u16() }
+                                    align: .End
+                                    foreground: palette.gutter_fg
+                                },
+                            )
+                        } else {
+                            let is_cursor_line = line.line_number == pane.cursor.line
+                            let display_num = display_line_number(line.line_number, pane.cursor.line, line_numbers)
+                            let highlight_cur = is_relative && is_cursor_line && pane.active
+                            v.text(
+                                "${display_num} ",
+                                tui.TextOptions {
+                                    width: .Fixed { cells: (gw_digits + 1).to_u16() }
+                                    align: .End
+                                    foreground: if highlight_cur { palette.fg } else { palette.gutter_fg }
+                                    bold: highlight_cur
+                                },
+                            )
+                        }
                     }
                     v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
                         for sp in line.spans {
@@ -166,6 +229,7 @@ priv fn draw_pane(
 priv fn draw_layout(
     layout: typo.proto.LayoutView,
     is_split: bool,
+    avail_cols: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
     palette: ThemePalette,
@@ -174,7 +238,7 @@ priv fn draw_layout(
 ) {
     match layout {
         typo.proto.LayoutView.Leaf(pane) => {
-            draw_pane(pane, is_split, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+            draw_pane(pane, is_split, avail_cols, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
         }
         typo.proto.LayoutView.Split { axis, children } => {
             match axis {
@@ -185,19 +249,23 @@ priv fn draw_layout(
                             if idx > 0 {
                                 v.divider(tui.DividerOptions { foreground: palette.border })
                             }
-                            draw_layout(child, true, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+                            draw_layout(child, true, avail_cols, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
                 }
                 typo.core.SplitAxis.Vertical => {
+                    let n = if children.is_empty() { 1 } else { children.len() }
+                    let div_count = if n > 1 { n - 1 } else { 0 }
+                    let usable = if avail_cols > div_count { avail_cols - div_count } else { n }
+                    let child_cols = if usable >= n { usable / n } else { 1 }
                     v.row(tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
                         let idx: u64 = 0
                         for child in children {
                             if idx > 0 {
                                 v.divider(tui.DividerOptions { axis: .Vertical, foreground: palette.border })
                             }
-                            draw_layout(child, true, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+                            draw_layout(child, true, child_cols, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -274,11 +342,38 @@ priv fn has_match_pos(positions: Vec<u64>, byte_idx: u64) -> bool {
     false
 }
 
+priv fn emit_matched_slice(
+    clean: str,
+    from: u64,
+    to: u64,
+    match_positions: Vec<u64>,
+    base_style: tui.Style,
+    match_style: tui.Style,
+    mut v: tui.View<UiMsg>,
+) {
+    let pos = from
+    while pos < to {
+        let next = std.text.next_grapheme(clean, pos)
+        if next <= pos || next > to { break }
+        let g: view str = clean[pos..next]
+        let g_buf = std.bytes.Bytes.with_capacity(next - pos)
+        g_buf.push_str(g)
+        let g_owned = std.text.from_utf8_lossy(g_buf.view_of())
+        if has_match_pos(match_positions, pos) {
+            v.span(g_owned, match_style)
+        } else {
+            v.span(g_owned, base_style)
+        }
+        pos = next
+    }
+}
+
 priv fn draw_picker_row_label(
     prefix: str,
     label: str,
     detail: str,
     match_positions: Vec<u64>,
+    max_cols: u64,
     is_sel: bool,
     palette: ThemePalette,
     mut v: tui.View<UiMsg>,
@@ -288,32 +383,43 @@ priv fn draw_picker_row_label(
     let match_style = tui.Style { foreground: palette.search_bg, bold: true, underline: true }
     let detail_style = tui.Style { foreground: palette.gutter_fg }
 
+    let prefix_w = ui.tokens.str_width_with(prefix, .Unicode)
+    let label_budget = if max_cols > prefix_w { max_cols - prefix_w } else { 0 }
+    let clean = safe_span_text(label)
+    let clean_w = ui.tokens.str_width_with(clean, .Unicode)
+
     v.rich(tui.TextOptions { width: .Fill, foreground: base_fg }) { mut v =>
         v.span(prefix, base_style)
-        if match_positions.is_empty() {
-            v.span(safe_span_text(label), base_style)
-        } else {
-            let clean = safe_span_text(label)
-            let n = clean.len()
-            let pos: u64 = 0
-            while pos < n {
-                let next = std.text.next_grapheme(clean, pos)
-                if next <= pos { break }
-                let g: view str = clean[pos..next]
-                let g_buf = std.bytes.Bytes.with_capacity(next - pos)
-                g_buf.push_str(g)
-                let g_owned = std.text.from_utf8_lossy(g_buf.view_of())
-                if has_match_pos(match_positions, pos) {
-                    v.span(g_owned, match_style)
+        if label_budget > 0 && clean_w > label_budget {
+            if match_positions.is_empty() {
+                v.span(fit_middle(clean, label_budget), base_style)
+            } else {
+                let t = ui.tokens.trim(clean, 0, clean.len(), label_budget, ui.tokens.Cut.Middle)
+                if t.dots {
+                    if t.head > 0 {
+                        emit_matched_slice(clean, 0, t.head, match_positions, base_style, match_style, mut v)
+                    }
+                    v.span("…", base_style)
+                    if t.tail < clean.len() {
+                        emit_matched_slice(clean, t.tail, clean.len(), match_positions, base_style, match_style, mut v)
+                    }
                 } else {
-                    v.span(g_owned, base_style)
+                    emit_matched_slice(clean, 0, clean.len(), match_positions, base_style, match_style, mut v)
                 }
-                pos = next
             }
-        }
-        if !detail.is_empty() {
-            v.span("  ", detail_style)
-            v.span(safe_span_text(detail), detail_style)
+        } else {
+            if match_positions.is_empty() {
+                v.span(clean.clone(), base_style)
+            } else {
+                emit_matched_slice(clean, 0, clean.len(), match_positions, base_style, match_style, mut v)
+            }
+            if !detail.is_empty() {
+                let clean_detail = safe_span_text(detail)
+                let rem = if label_budget > clean_w + 2 { label_budget - clean_w - 2 } else { 0 }
+                let shown_detail = if rem >= 4 { fit_middle(clean_detail, rem) } else { clean_detail }
+                v.span("  ", detail_style)
+                v.span(shown_detail, detail_style)
+            }
         }
     }
 }
@@ -381,6 +487,12 @@ priv fn draw_picker(
         fr
     }
     let show_preview = picker.preview.is_some() && modal_w >= 54u16
+    let inner_w: u64 = if modal_w > 4u16 { (modal_w - 4u16).to_u64() } else { modal_w.to_u64() }
+    let list_col_w: u64 = if show_preview {
+        if inner_w > 2 { (inner_w - 2) / 2 } else { inner_w }
+    } else {
+        inner_w
+    }
 
     v.overlay(
         "floating-picker",
@@ -430,11 +542,18 @@ priv fn draw_picker(
                             },
                         ) { mut v =>
                             v.on_click(UiMsg.PickerRowClick { visible_row: row_idx })
+                            let badge_w: u64 = if row.badge.is_empty() {
+                                0
+                            } else {
+                                ui.tokens.str_width_with(row.badge, .Unicode) + 1
+                            }
+                            let row_budget = if list_col_w > badge_w { list_col_w - badge_w } else { 0 }
                             draw_picker_row_label(
                                 prefix,
                                 row.label,
                                 row.detail,
                                 row.match_positions,
+                                row_budget,
                                 is_sel,
                                 palette,
                                 mut v,
@@ -457,9 +576,10 @@ priv fn draw_picker(
 
             if show_preview {
                 if picker.preview is .Some(prev) {
+                    let fitted_prev_title = fit_middle(safe_span_text(prev.title), list_col_w)
                     v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
                         v.text_untrusted(
-                            prev.title,
+                            fitted_prev_title,
                             tui.TextOptions { width: .Fill, foreground: palette.type_name, bold: true, underline: true },
                         )
                         for pl in prev.lines {
@@ -581,6 +701,8 @@ priv fn draw_completion(
         v.divider(tui.DividerOptions { foreground: palette.border })
         v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
             // Left list of completion candidates
+            let comp_inner_w: u64 = if popup_w > 4u16 { (popup_w - 4u16).to_u64() } else { popup_w.to_u64() }
+            let comp_list_w: u64 = if has_doc { (comp_inner_w * 42) / 100 } else { comp_inner_w }
             v.col(tui.Box { width: if has_doc { .Percent { percent: 42u8 } } else { .Fill }, height: .Fill, clip: true }) { mut v =>
                 let idx: u64 = 0
                 for row in comp.rows {
@@ -589,12 +711,14 @@ priv fn draw_completion(
                     let row_bg = if is_sel { palette.selection_bg } else { palette.surface }
                     let prefix_str = if is_sel { "▸ " } else { "  " }
                     let badge_fg = completion_badge_color(row.badge, palette)
+                    let badge_w: u64 = if row.badge.is_empty() { 0 } else { ui.tokens.str_width_with(row.badge, .Unicode) + 1 }
+                    let comp_budget = if comp_list_w > badge_w { comp_list_w - badge_w } else { 0 }
                     v.row_keyed(
                         "comp-row-${idx}",
                         tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: row_bg },
                     ) { mut v =>
                         v.on_click(UiMsg.CompletionRowClick { visible_row: idx })
-                        draw_picker_row_label(prefix_str, row.label, "", row.match_positions, is_sel, palette, mut v)
+                        draw_picker_row_label(prefix_str, row.label, "", row.match_positions, comp_budget, is_sel, palette, mut v)
                         if !row.badge.is_empty() {
                             v.text(
                                 row.badge,
@@ -702,11 +826,49 @@ pub fn draw_frame_with_hits(
         typo.proto.LayoutView.Split { axis: _, children: _ } => true
     }
 
+    let fc_cols = frame.cols.to_u64()
     v.col(tui.Box { width: .Fill, height: .Fill, background: palette.bg }) { mut v =>
         if !frame.tabs.is_empty() {
+            let n_tabs = frame.tabs.len()
+            let gaps = if n_tabs > 1 { n_tabs - 1 } else { 0 }
+            let total_nat: u64 = gaps
+            for tab in frame.tabs {
+                let dw: u64 = if tab.dirty { 1 } else { 0 }
+                total_nat = total_nat + 2 + dw + ui.tokens.str_width_with(safe_span_text(tab.name), .Unicode)
+            }
+            let long_tab_cap: u64 = if fc_cols == 0 || total_nat <= fc_cols {
+                0
+            } else {
+                let avail = if fc_cols > gaps { fc_cols - gaps } else { n_tabs }
+                let fair = if avail >= n_tabs { avail / n_tabs } else { 1 }
+                let short_used: u64 = 0
+                let long_count: u64 = 0
+                for tab in frame.tabs {
+                    let dw: u64 = if tab.dirty { 1 } else { 0 }
+                    let nat = 2 + dw + ui.tokens.str_width_with(safe_span_text(tab.name), .Unicode)
+                    if nat <= fair {
+                        short_used = short_used + nat
+                    } else {
+                        long_count = long_count + 1
+                    }
+                }
+                if long_count > 0 && avail > short_used {
+                    (avail - short_used) / long_count
+                } else {
+                    fair
+                }
+            }
             v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1u8, background: palette.surface }) { mut v =>
                 for tab in frame.tabs {
                     let dirty = if tab.dirty { "*" } else { "" }
+                    let dw: u64 = if tab.dirty { 1 } else { 0 }
+                    let clean_tab = safe_span_text(tab.name)
+                    let shown_tab = if long_tab_cap > 0 {
+                        let name_cap = if long_tab_cap > 2 + dw { long_tab_cap - 2 - dw } else { 4 }
+                        fit_middle(clean_tab, name_cap)
+                    } else {
+                        clean_tab
+                    }
                     v.box_keyed(
                         "tab-${tab.id.raw}",
                         tui.Box {
@@ -716,7 +878,7 @@ pub fn draw_frame_with_hits(
                     ) { mut v =>
                         v.on_click(UiMsg.SelectTab { buffer_id: tab.id })
                         v.text_untrusted(
-                            " ${tab.name}${dirty} ",
+                            " ${shown_tab}${dirty} ",
                             tui.TextOptions {
                                 foreground: if tab.active { palette.tab_active_fg } else { palette.gutter_fg }
                                 bold: tab.active
@@ -730,6 +892,7 @@ pub fn draw_frame_with_hits(
         draw_layout(
             frame.layout,
             is_split,
+            fc_cols,
             frame.line_numbers,
             frame.show_git_gutter,
             palette,
@@ -756,7 +919,7 @@ pub fn draw_frame_with_hits(
 
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.status_bg }) { mut v =>
             v.text_untrusted(
-                status_line_text(frame.status),
+                status_line_text_fitted(frame.status, fc_cols),
                 tui.TextOptions { width: .Fill, foreground: palette.status_fg, bold: false },
             )
         }

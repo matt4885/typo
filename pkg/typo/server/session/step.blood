@@ -56,7 +56,15 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             // Route paste into active picker / prompt / search instead of corrupting background buffer!
             if std.mem.take(mut s.picker) is .Some(p) {
                 insert_at_cursor(mut p.query, mut p.query_cursor, first_line_only(text))
-                if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
+                if p.kind == .ProjectGrep {
+                    if s.async_picker_enabled {
+                        queue_async_project_grep(mut s, mut p)
+                    } else {
+                        p.refresh_project_grep(s.workspace_root)
+                    }
+                } else {
+                    p.refilter()
+                }
                 s.picker = .Some(move p)
                 apply_live_picker_preview(mut s)
             } else if std.mem.take(mut s.prompt) is .Some(pr) {
@@ -73,6 +81,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 let bid = s.buffers[bidx].id
                 let active_pid = s.layout.active
                 let sels = s.layout.panes[pidx].selections.clone_sels()
+                clear_pane_ast_stack(mut s, active_pid)
                 s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
                 clamp_sibling_panes(mut s, bid, active_pid)
                 mark_buffer_mutated(mut s, bidx)
@@ -85,7 +94,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             if s.find_buffer_index(buffer_id).is_some() {
                 switch_active_pane_to_buffer(mut s, buffer_id)
                 s.pending_keys.clear()
-                s.picker = .None
+                close_picker_and_cancel(mut s)
                 restore_picker_preview_if_cancelled(mut s)
                 s.completion = .None
                 s.prompt = .None
@@ -122,10 +131,9 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                     s.pending_keys.clear()
                     let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
                     let lc = s.buffers[bidx].rope.line_count()
-                    let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
 
                     if action == .Drag && auto_scroll != 0 {
-                        let max_scroll = if lc > vh { lc - vh } else { 0 }
+                        let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
                         let raw = s.layout.panes[pidx].scroll_line.to_i64() + auto_scroll.to_i64()
                         s.layout.panes[pidx].scroll_line = if raw < 0 {
                             0u64
@@ -136,17 +144,23 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                         }
                     }
 
-                    let raw_line = s.layout.panes[pidx].scroll_line + line_in_view
-                    let target_line = if raw_line >= lc { lc - 1 } else { raw_line }
-                    let target_disp_col = s.layout.panes[pidx].scroll_col + col_in_text
-                    let clicked_off = s.buffers[bidx].rope.display_col_to_byte(
-                        target_line,
-                        target_disp_col,
-                        s.config.tab_width,
-                    ) ?? 0
+                    let (target_line, clicked_off) = if s.config.soft_wrap {
+                        resolve_wrapped_mouse_target(s, pidx, bidx, line_in_view, col_in_text)
+                    } else {
+                        let raw_line = s.layout.panes[pidx].scroll_line + line_in_view
+                        let tl = if raw_line >= lc { lc - 1 } else { raw_line }
+                        let target_disp_col = s.layout.panes[pidx].scroll_col + col_in_text
+                        let off = s.buffers[bidx].rope.display_col_to_byte(
+                            tl,
+                            target_disp_col,
+                            s.config.tab_width,
+                        ) ?? 0
+                        (tl, off)
+                    }
 
                     match action {
                         typo.proto.MouseAction.Press => {
+                            clear_pane_ast_stack(mut s, pane)
                             s.kill_ring.break_chain()
                             if clicks >= 3u8 {
                                 let ls = s.buffers[bidx].rope.line_to_byte(target_line) ?? 0
@@ -182,6 +196,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                             }
                         }
                         typo.proto.MouseAction.Drag => {
+                            clear_pane_ast_stack(mut s, pane)
                             let primary = s.layout.panes[pidx].selections.primary_sel()
                             let items: Vec<typo.core.Selection> = []
                             items.push(typo.core.Selection {
@@ -217,9 +232,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                     .None => s.layout.active_index()
                 }
                 let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
-                let lc = s.buffers[bidx].rope.line_count()
-                let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
-                let max_scroll = if lc > vh { lc - vh } else { 0 }
+                let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
                 let cur_scroll = s.layout.panes[pidx].scroll_line.to_i64()
                 let step = s.config.scroll_lines.to_i64()
                 let scaled_delta: i64 = if delta_lines < 0 { -step } else if delta_lines > 0 { step } else { 0 }
@@ -293,7 +306,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             }
         }
         typo.proto.ClientEvent.DismissOverlay => {
-            s.picker = .None
+            close_picker_and_cancel(mut s)
             s.completion = .None
             s.hover = .None
             s.prompt = .None

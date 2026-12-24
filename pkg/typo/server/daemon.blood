@@ -160,6 +160,94 @@ pub fn DaemonHub.handle_event(
     deliveries
 }
 
+/// Apply an asynchronous `PickerSearchEvent` to whichever attached client owns the matching
+/// active `picker_req_id`, returning a fresh `ViewFrame` delivery for that client if updated.
+pub fn DaemonHub.apply_picker_event(
+    mut hub: DaemonHub,
+    move ev: PickerSearchEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    let deliveries: Vec<ClientDelivery> = []
+    if hub.stopped {
+        return deliveries
+    }
+    let target_req_id: u64 = match ev {
+        PickerSearchEvent.WorkspaceIndexed { req_id, .. } => req_id
+        PickerSearchEvent.GrepResults { req_id, .. } => req_id
+    }
+    let owner_cid: Option<u64> = .None
+    hub.clients.for_each { cid, view =>
+        if view.picker_req_id == target_req_id && hub.authed.contains(cid) {
+            owner_cid = .Some(cid)
+        }
+    }
+    if owner_cid is .Some(cid) {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            let changed = hub.session.apply_picker_event(move ev)
+            let frame_opt: Option<typo.proto.ViewFrame> = if changed {
+                .Some(hub.session.snapshot())
+            } else {
+                .None
+            }
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            if frame_opt is .Some(fresh) {
+                deliveries.push(ClientDelivery {
+                    client_id: cid
+                    msg: typo.proto.ServerMsg.Frame(move fresh)
+                })
+            }
+        }
+    }
+    deliveries
+}
+
+/// Apply an asynchronous `WatchEvent` to shared session state and broadcast fresh `ViewFrame`s
+/// to every authenticated attached client when shared buffers, Git status, or config changed.
+pub fn DaemonHub.apply_watch_event(
+    mut hub: DaemonHub,
+    move ev: WatchEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    let deliveries: Vec<ClientDelivery> = []
+    if hub.stopped {
+        return deliveries
+    }
+    let prev_msg = hub.session.message.clone()
+    let changed = hub.session.apply_watch_event(move ev)
+    if !changed {
+        return deliveries
+    }
+    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
+        .Some(hub.session.message.clone())
+    } else {
+        .None
+    }
+    let cids: Vec<u64> = []
+    hub.clients.for_each { cid, _ =>
+        if hub.authed.contains(cid) {
+            cids.push(cid)
+        }
+    }
+    for cid in cids {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            if new_msg_opt is .Some(wmsg) {
+                hub.session.message = wmsg.clone()
+            }
+            let fresh = hub.session.snapshot()
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            deliveries.push(ClientDelivery {
+                client_id: cid
+                msg: typo.proto.ServerMsg.Frame(move fresh)
+            })
+        }
+    }
+    deliveries
+}
+
 // --- Session endpoint file & auth token helpers ---
 
 pub fn session_dir() -> str needs { std.sys.Env } {
@@ -328,6 +416,8 @@ priv enum HubCommand {
     Connected { client_id: u64, out_tx: std.sync.Sink<typo.proto.ServerMsg> }
     Event { client_id: u64, ev: typo.proto.ClientEvent }
     Disconnected { client_id: u64 }
+    PickerResult { ev: PickerSearchEvent }
+    WatchChanged { ev: WatchEvent }
 }
 
 priv struct ClientSinkSlot {
@@ -364,7 +454,10 @@ priv fn release_all_client_sinks(move slots: Vec<ClientSinkSlot>) {
 priv fn drop_hub_cmd(move cmd: HubCommand) {
     match move cmd {
         HubCommand.Connected { client_id: _, out_tx } => std.sync.Sink.release(move out_tx)
-        HubCommand.Event { .. } | HubCommand.Disconnected { .. } => {}
+        HubCommand.Event { .. }
+        | HubCommand.Disconnected { .. }
+        | HubCommand.PickerResult { .. }
+        | HubCommand.WatchChanged { .. } => {}
     }
 }
 
@@ -474,7 +567,18 @@ pub fn run_tcp_daemon(
     auth_token: str,
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in(".", user_cfg_path, auth_token, session_path, move ready_port_tx)?
+}
+
+/// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live filesystem watching.
+pub fn run_tcp_daemon_in(
+    workspace_root: str,
+    user_cfg_path: str,
+    auth_token: str,
+    session_path: str,
+    move ready_port_tx: Option<std.sync.Sink<u16>>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
         .Some(ptx) => std.sync.Sink.release(move ptx)
         .None => {}
@@ -497,7 +601,8 @@ pub fn run_tcp_daemon(
         .None => {}
     }
 
-    let cfg_res = load_layered_config(user_cfg_path, ".")
+    let ws_root = if workspace_root.is_empty() { "." } else { workspace_root }
+    let cfg_res = load_layered_config(user_cfg_path, ws_root)
     let cfg_ch = std.sync.Channel.new<EditorConfig>(1)
     defer std.sync.Channel.release(move cfg_ch)
     let _ = cfg_ch.try_send(move cfg_res.config)
@@ -506,9 +611,21 @@ pub fn run_tcp_daemon(
     defer std.sync.Channel.release(move ucp_ch)
     let _ = ucp_ch.try_send(user_cfg_path.clone())
 
+    let ws_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move ws_ch)
+    let _ = ws_ch.try_send(ws_root.clone())
+
     let tok_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move tok_ch)
     let _ = tok_ch.try_send(auth_token.clone())
+
+    let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
+    defer std.sync.Channel.release(move watch_init_ch)
+    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(user_cfg_path, ws_root)))
+
+    let watch_cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move watch_cancel)
+    let watch_stop_tok = watch_cancel.token()
 
     let hub_ch = std.sync.Channel.new<HubCommand>(256)
     defer std.sync.Channel.close_drain(move hub_ch) { move item =>
@@ -522,15 +639,80 @@ pub fn run_tcp_daemon(
     }
     let accept_hub_tx = hub_ch.sink()
     defer std.sync.Sink.release(move accept_hub_tx)
+    let to_picker_ch = std.sync.Channel.new<PickerSearchReq>(64)
+    defer std.sync.Channel.release(move to_picker_ch)
+    let to_picker_tx = to_picker_ch.sink()
+    defer std.sync.Sink.release(move to_picker_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
 
     scope {
+        let picker_task = fork {
+            let picker_ev_ch = std.sync.Channel.unbounded<PickerSearchEvent>()
+            defer std.sync.Channel.release(move picker_ev_ch)
+            let picker_ev_tx = picker_ev_ch.sink()
+            defer std.sync.Sink.release(move picker_ev_tx)
+            let picker_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move picker_hub_tx)
+            run_picker_search_actor(to_picker_ch, picker_ev_tx) {
+                let drained: Vec<PickerSearchEvent> = []
+                let _ = picker_ev_ch.drain(mut drained)
+                for pev in move drained {
+                    match picker_hub_tx.try_send(HubCommand.PickerResult { ev: move pev }) {
+                        .Ok(()) => {}
+                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
+                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move picker_task)
+
+        let watch_task = fork {
+            let watch_ev_ch = std.sync.Channel.unbounded<WatchEvent>()
+            defer std.sync.Channel.release(move watch_ev_ch)
+            let watch_ev_tx = watch_ev_ch.sink()
+            defer std.sync.Sink.release(move watch_ev_tx)
+            let watch_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move watch_hub_tx)
+            let init_opt: Option<(str, Option<str>)> = try {
+                .Some(watch_init_ch.recv()?)
+            } catch {
+                std.sync.ChannelClosed => .None
+            }
+            if init_opt is .Some(pair) {
+                run_watch_actor(pair.0, pair.1, watch_stop_tok, watch_ev_tx) {
+                    let drained: Vec<WatchEvent> = []
+                    let _ = watch_ev_ch.drain(mut drained)
+                    for wev in move drained {
+                        match watch_hub_tx.try_send(HubCommand.WatchChanged { ev: move wev }) {
+                            .Ok(()) => {}
+                            .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
+                            .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                        }
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move watch_task)
+        defer watch_cancel.cancel()
+
         let hub_task = fork {
+            let hub_picker_tx = to_picker_tx.share()
+            defer std.sync.Sink.release(move hub_picker_tx)
+            defer {
+                let _ = hub_picker_tx.try_send(PickerSearchReq.Shutdown)
+            }
             let cfg = try { cfg_ch.recv()? } catch { std.sync.ChannelClosed => EditorConfig.default_config() }
             let ucp = ucp_ch.recv() ?? ""
+            let ws = ws_ch.recv() ?? "."
             let tok = tok_ch.recv() ?? "typo-local-session"
             let hub = DaemonHub.new(move cfg, move tok)
             hub.session.user_config_path = move ucp
+            hub.session.watch_root = ws.clone()
+            if ws != "." && !ws.is_empty() {
+                hub.session.workspace_root = move ws
+            }
+            hub.session.async_picker_enabled = true
             let client_sinks: Vec<ClientSinkSlot> = []
             defer release_all_client_sinks(move client_sinks)
 
@@ -545,8 +727,38 @@ pub fn run_tcp_daemon(
                         hub.disconnect_client(client_id)
                         remove_client_sink(mut client_sinks, client_id)
                     }
+                    HubCommand.PickerResult { ev } => {
+                        let deliveries = hub.apply_picker_event(move ev)
+                        for del in move deliveries {
+                            let i: u64 = 0
+                            while i < client_sinks.len() {
+                                if client_sinks[i].client_id == del.client_id {
+                                    let _ = client_sinks[i].sink.try_send(move del.msg)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                        }
+                    }
+                    HubCommand.WatchChanged { ev } => {
+                        let deliveries = hub.apply_watch_event(move ev)
+                        for del in move deliveries {
+                            let i: u64 = 0
+                            while i < client_sinks.len() {
+                                if client_sinks[i].client_id == del.client_id {
+                                    let _ = client_sinks[i].sink.try_send(move del.msg)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                        }
+                    }
                     HubCommand.Event { client_id, ev } => {
                         let deliveries = hub.handle_event(client_id, move ev)
+                        let picker_reqs = hub.session.drain_picker_outbox()
+                        for preq in move picker_reqs {
+                            let _ = hub_picker_tx.try_send(move preq)
+                        }
                         for del in move deliveries {
                             let is_end = match del.msg {
                                 typo.proto.ServerMsg.Shutdown => true

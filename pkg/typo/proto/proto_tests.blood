@@ -70,7 +70,10 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
     spans.push(StyledSpan { text: "main", kind: .PrimaryCursor, tone: .Function })
 
     let lines: Vec<VisibleLine> = []
-    lines.push(VisibleLine { line_number: 1, gutter: .Added, diag: .None, spans: move spans })
+    lines.push(VisibleLine { line_number: 1, is_continuation: false, gutter: .Added, diag: .None, spans: move spans })
+    let cont_spans: Vec<StyledSpan> = []
+    cont_spans.push(StyledSpan { text: "wrapped()", kind: .Normal, tone: .Plain })
+    lines.push(VisibleLine { line_number: 1, is_continuation: true, gutter: .None, diag: .None, spans: move cont_spans })
 
     let kids: Vec<LayoutView> = []
     kids.push(LayoutView.Leaf(PaneView {
@@ -126,6 +129,15 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
                 LayoutView.Split { axis, children } => {
                     assert axis == .Vertical
                     assert children.len() == 1
+                    match children[0] {
+                        LayoutView.Leaf(pv) => {
+                            assert pv.lines.len() == 2
+                            assert !pv.lines[0].is_continuation
+                            assert pv.lines[1].is_continuation
+                            assert pv.lines[1].line_number == 1
+                        }
+                        _ => assert false
+                    }
                 }
                 _ => assert false
             }

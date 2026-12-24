@@ -1,0 +1,527 @@
+namespace typo.server
+
+priv fn ast_sel_text(src: str, sel: typo.core.Selection) -> str {
+    let bytes = std.bytes.of_str(src)
+    let lo = sel.start()
+    let hi = sel.end()
+    if hi <= bytes.len() && lo <= hi {
+        std.text.from_utf8_lossy(bytes.view_of()[lo..hi])
+    } else {
+        ""
+    }
+}
+
+priv fn find_sub_byte(haystack: str, needle: str) -> u64 {
+    haystack.find(needle) ?? 0
+}
+
+priv fn key_ev(k: typo.core.KeyEvent) -> typo.proto.ClientEvent {
+    typo.proto.ClientEvent.Key(k)
+}
+
+/// Build a minimal valid `.bstb` v2 grammar (`program -> function_item`, `function_item -> 'fn' identifier`)
+/// to verify loading external custom `.bstb` files from disk and via `register_grammar_bytes`.
+priv fn build_mini_fn_bstb() -> std.bytes.Bytes {
+    // Symbols (5 total, token_count = 3):
+    //   0: end           (0)
+    //   1: fn            (META_VISIBLE)
+    //   2: identifier    (META_VISIBLE | META_NAMED)
+    //   3: function_item (META_VISIBLE | META_NAMED)
+    //   4: program       (META_VISIBLE | META_NAMED)
+    // States (6 total):
+    //   0: error
+    //   1: start: 'fn' -> S2, goto function_item -> 4, goto program -> 5
+    //   2: after 'fn': identifier -> S3
+    //   3: after 'fn' identifier: end -> R(function_item=3, 2)
+    //   4: after function_item: end -> R(program=4, 1)
+    //   5: after program: end -> Accept
+    let syms: u64 = 5
+    let states: u64 = 6
+    let cells = Vec.filled<u16>(states * syms, 0u16)
+    cells[1 * syms + 1] = 1u16 // S2
+    cells[1 * syms + 3] = 4u16 // goto 4
+    cells[1 * syms + 4] = 5u16 // goto 5
+    cells[2 * syms + 2] = 2u16 // S3
+    cells[3 * syms + 0] = 3u16 // R(3, 2)
+    cells[4 * syms + 0] = 4u16 // R(4, 1)
+    cells[5 * syms + 0] = 5u16 // Accept
+
+    // Lexer DFA (6 states):
+    //  0: skip whitespace, 'f'->2, 'a'..'e'/'g'..'z'->5, eof->1
+    //  1: accept EOF
+    //  2: 'n'->3, 'a'..'m'/'o'..'z'->5 (accept identifier=2)
+    //  3: 'a'..'z'->5 (accept fn=1)
+    //  4: unused? keep 5 states: 0..4 (state 4 = identifier loop)
+    let lex_states = std.bytes.Bytes.with_capacity(5 * 24)
+    let runs = std.bytes.Bytes.with_capacity(64)
+    let rc: u32 = 0
+    let no_acc = tree_sitter.LEX_NO_ACCEPT
+    let no_tr = tree_sitter.LEX_NO_TRANS
+    let skip0 = tree_sitter.LEX_SKIP_FLAG
+
+    // State 0
+    let s0 = rc
+    bstb_push_run(mut runs, 9u8, 10u8, skip0)
+    bstb_push_run(mut runs, 13u8, 13u8, skip0)
+    bstb_push_run(mut runs, 32u8, 32u8, skip0)
+    bstb_push_run(mut runs, 97u8, 101u8, 4u16)  // a..e -> ident
+    bstb_push_run(mut runs, 102u8, 102u8, 2u16) // f -> 2
+    bstb_push_run(mut runs, 103u8, 122u8, 4u16) // g..z -> ident
+    rc = rc + 6u32
+    bstb_push_lex_state(mut lex_states, no_acc, 1u16, no_tr, s0, 6u32)
+
+    // State 1: EOF
+    bstb_push_lex_state(mut lex_states, tree_sitter.SYM_EOF, no_tr, no_tr, 0u32, 0u32)
+
+    // State 2: after 'f' (accept identifier=2; 'n'->3, other letters->4)
+    let s2 = rc
+    bstb_push_run(mut runs, 97u8, 109u8, 4u16)
+    bstb_push_run(mut runs, 110u8, 110u8, 3u16)
+    bstb_push_run(mut runs, 111u8, 122u8, 4u16)
+    rc = rc + 3u32
+    bstb_push_lex_state(mut lex_states, 2u16, no_tr, no_tr, s2, 3u32)
+
+    // State 3: after "fn" (accept fn=1; letters->4)
+    let s3 = rc
+    bstb_push_run(mut runs, 97u8, 122u8, 4u16)
+    rc = rc + 1u32
+    bstb_push_lex_state(mut lex_states, 1u16, no_tr, no_tr, s3, 1u32)
+
+    // State 4: identifier (accept 2; letters->4)
+    let s4 = rc
+    bstb_push_run(mut runs, 97u8, 122u8, 4u16)
+    rc = rc + 1u32
+    bstb_push_lex_state(mut lex_states, 2u16, no_tr, no_tr, s4, 1u32)
+
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("BSTB")
+    out.push_u32_le(2u32)
+    out.push_u32_le(15u32)
+    out.resize(112, 0u8)
+    out.put_u32_le(BSTB_HDR_SYMBOLS, syms.to_u32())
+    out.put_u32_le(BSTB_HDR_TOKENS, 3u32)
+    out.put_u32_le(BSTB_HDR_STATES, states.to_u32())
+    out.put_u32_le(BSTB_HDR_LARGE_STATES, states.to_u32())
+    out.put_u32_le(BSTB_HDR_LEX_STATES, 5u32)
+    out.put_u32_le(BSTB_HDR_LEX_ASCII, rc)
+    out.put_u32_le(BSTB_HDR_ACTION_ENTRIES, 6u32)
+    out.put_u32_le(BSTB_HDR_ACTION_ITEMS, 5u32)
+
+    bstb_push_str(mut out, "minifn")
+    let rle_len = bstb_push_rle(mut out, cells.view_of())
+    out.put_u32_le(BSTB_HDR_RLE_LEN, rle_len)
+
+    let vis: u8 = tree_sitter.META_VISIBLE
+    let vn: u8 = tree_sitter.META_VISIBLE | tree_sitter.META_NAMED
+    out.push_bytes([0u8, vis, vn, vn, vn])
+    for sn in ["end", "fn", "identifier", "function_item", "program"] {
+        bstb_push_str(mut out, sn)
+    }
+    bstb_push_str(mut out, "")
+    for _ in 0..states {
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+    }
+    bstb_push_action_entry(mut out, 0u32, 0u8, 0u8)
+    for ai in 0..5u32 {
+        bstb_push_action_entry(mut out, ai, 1u8, 1u8)
+    }
+    bstb_push_shift(mut out, 2u16)
+    bstb_push_shift(mut out, 3u16)
+    bstb_push_reduce(mut out, 3u16, 2u8)
+    bstb_push_reduce(mut out, 4u16, 1u8)
+    bstb_push_accept(mut out)
+    out.push_bytes(lex_states.view_of())
+    out.push_bytes(runs.view_of())
+    out
+}
+
+test "tree_sitter built-in JSON grammar: parse, progressive expand, sibling & definition jumps" {
+    let ctx = AstContext.new()
+    assert ctx.has_tree_sitter_grammar("json")
+
+    let src = "{\n  \"name\": \"typo\",\n  \"items\": [1, -2.5e3, true, null, {\"nested\": \"hello\\nworld\"}]\n}"
+    let tree = ctx.parse_text("json", src) ?? AstTree { nodes: [], backend: .Structural, lang: "" }
+    assert tree.backend == .TreeSitter
+    assert tree.nodes.len() > 8
+
+    // Start inside "hello\nworld"
+    let pos = find_sub_byte(src, "hello")
+    let sels = typo.core.Selections.single(pos)
+
+    // 1. Expand to string literal
+    let r1 = ast_expand_selection(tree, sels)
+    assert r1.changed
+    assert r1.label == "string"
+    assert ast_sel_text(src, r1.selections.primary_sel()) == "\"hello\\nworld\""
+
+    // 2. Expand to inner pair
+    let r2 = ast_expand_selection(tree, r1.selections)
+    assert r2.changed
+    assert r2.label == "pair"
+    assert ast_sel_text(src, r2.selections.primary_sel()) == "\"nested\": \"hello\\nworld\""
+
+    // 3. Expand to inner object
+    let r3 = ast_expand_selection(tree, r2.selections)
+    assert r3.changed
+    assert r3.label == "object"
+    assert ast_sel_text(src, r3.selections.primary_sel()) == "{\"nested\": \"hello\\nworld\"}"
+
+    // 4. Expand to array
+    let r4 = ast_expand_selection(tree, r3.selections)
+    assert r4.changed
+    assert r4.label == "array"
+    assert ast_sel_text(src, r4.selections.primary_sel()).starts_with("[1, -2.5e3")
+
+    // 5. Expand to outer pair ("items": [...])
+    let r5 = ast_expand_selection(tree, r4.selections)
+    assert r5.changed
+    assert r5.label == "pair"
+    assert ast_sel_text(src, r5.selections.primary_sel()).starts_with("\"items\": [")
+
+    // 6. Expand to outer object / document (root)
+    let r6 = ast_expand_selection(tree, r5.selections)
+    assert r6.changed
+    assert ast_sel_text(src, r6.selections.primary_sel()) == src
+
+    // 7. At root -> no further expansion
+    let r7 = ast_expand_selection(tree, r6.selections)
+    assert !r7.changed
+
+    // Sibling motion inside array: from `1` -> `-2.5e3` -> `true` -> `null` -> back to `true`
+    let num_pos = find_sub_byte(src, "1,")
+    let s_num = ast_expand_selection(tree, typo.core.Selections.single(num_pos)).selections
+    assert ast_sel_text(src, s_num.primary_sel()) == "1"
+    let sib1 = ast_jump_sibling(tree, s_num, true)
+    assert sib1.changed
+    assert ast_sel_text(src, sib1.selections.primary_sel()) == "-2.5e3"
+    let sib2 = ast_jump_sibling(tree, sib1.selections, true)
+    assert sib2.changed
+    assert ast_sel_text(src, sib2.selections.primary_sel()) == "true"
+    let sib_back = ast_jump_sibling(tree, sib2.selections, false)
+    assert sib_back.changed
+    assert ast_sel_text(src, sib_back.selections.primary_sel()) == "-2.5e3"
+
+    // Select enclosing definition (pair) and jump between pairs
+    let sel_def = ast_select_enclosing_definition(tree, typo.core.Selections.single(pos))
+    assert sel_def.changed
+    assert sel_def.label == "pair"
+    assert ast_sel_text(src, sel_def.selections.primary_sel()) == "\"nested\": \"hello\\nworld\""
+}
+
+test "tree_sitter external .bstb grammar registration via bytes and config.toml" {
+    let mini_bstb = build_mini_fn_bstb()
+
+    // 1. Direct programmatic registration
+    let ctx = AstContext.new()
+    assert ctx.register_grammar_bytes("minifn", mini_bstb.view_of())
+    assert ctx.has_tree_sitter_grammar("minifn")
+
+    let code = "fn alpha"
+    let tree = ctx.parse_text("minifn", code) ?? AstTree { nodes: [], backend: .Structural, lang: "" }
+    assert tree.backend == .TreeSitter
+
+    let pos = find_sub_byte(code, "alpha")
+    let r1 = ast_expand_selection(tree, typo.core.Selections.single(pos))
+    assert r1.changed
+    assert r1.label == "identifier"
+    assert ast_sel_text(code, r1.selections.primary_sel()) == "alpha"
+
+    let r2 = ast_select_enclosing_definition(tree, typo.core.Selections.single(pos))
+    assert r2.changed
+    assert r2.label == "function_item"
+    assert ast_sel_text(code, r2.selections.primary_sel()) == "fn alpha"
+
+    // 2. Loading .bstb from [tree_sitter] in config.toml via MemFs
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("custom.bstb", mini_bstb.view_of())?
+        let cfg = parse_config_toml("[tree_sitter]\nrust = \"custom.bstb\"\n")?
+        let sess = Session.new_with_config(move cfg)
+        std.sys.write_text("demo.rs", "fn beta")?
+        sess.open_file("demo.rs")?
+        let bidx = sess.active_buffer_index()
+        assert sess.ast_ctx.ensure_buffer_tree(sess.buffers[bidx], "rust", sess.config, ".", "")
+        assert sess.ast_ctx.has_tree_sitter_grammar("rust")
+        if sess.ast_ctx.cache.get_view(sess.buffers[bidx].id.raw) is .Some(cached) {
+            assert cached.tree.backend == .TreeSitter
+        } else {
+            assert false
+        }
+    }
+}
+
+test "Blood structural AST: progressive expand, Blood needs/fails function select, def & sibling jumps" {
+    let ctx = AstContext.new()
+    let src = "struct Point {\n    x: i64\n    y: i64\n}\n\npub fn compute(a: i64, b: i64) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {\n    let total = helper(a, b)\n    total\n}\n\nenum Mode {\n    Fast\n    Safe\n}\n\ntest \"math\" {\n    assert true\n}\n"
+    let tree = ctx.parse_text("blood", src) ?? AstTree { nodes: [], backend: .TreeSitter, lang: "" }
+    assert tree.backend == .Structural
+
+    // Place cursor on `a` inside `helper(a, b)`
+    let call_pos = find_sub_byte(src, "helper(a, b)")
+    let a_pos = call_pos + 7
+
+    // Step 1: identifier `a`
+    let e1 = ast_expand_selection(tree, typo.core.Selections.single(a_pos))
+    assert e1.changed
+    assert e1.label == "identifier"
+    assert ast_sel_text(src, e1.selections.primary_sel()) == "a"
+
+    // Step 2: arguments `(a, b)`
+    let e2 = ast_expand_selection(tree, e1.selections)
+    assert e2.changed
+    assert e2.label == "arguments"
+    assert ast_sel_text(src, e2.selections.primary_sel()) == "(a, b)"
+
+    // Step 3: call_expression `helper(a, b)`
+    let e3 = ast_expand_selection(tree, e2.selections)
+    assert e3.changed
+    assert e3.label == "call_expression"
+    assert ast_sel_text(src, e3.selections.primary_sel()) == "helper(a, b)"
+
+    // Step 4: statement `let total = helper(a, b)`
+    let e4 = ast_expand_selection(tree, e3.selections)
+    assert e4.changed
+    assert e4.label == "statement"
+    assert ast_sel_text(src, e4.selections.primary_sel()) == "let total = helper(a, b)"
+
+    // Step 5: block `{ ... }`
+    let e5 = ast_expand_selection(tree, e4.selections)
+    assert e5.changed
+    assert e5.label == "block"
+    assert ast_sel_text(src, e5.selections.primary_sel()).starts_with("{\n    let total = helper(a, b)")
+
+    // Step 6: full function_item including `pub fn ... needs { ... } fails { ... } { ... }`
+    let e6 = ast_expand_selection(tree, e5.selections)
+    assert e6.changed
+    assert e6.label == "function_item"
+    let fn_text = ast_sel_text(src, e6.selections.primary_sel())
+    assert fn_text.starts_with("pub fn compute(a: i64, b: i64)")
+    assert fn_text.ends_with("total\n}")
+
+    // Direct `ast_select_enclosing_definition` from inside `helper(a, b)` selects the entire function
+    let sf = ast_select_enclosing_definition(tree, typo.core.Selections.single(a_pos))
+    assert sf.changed
+    assert sf.label == "function_item"
+    assert ast_sel_text(src, sf.selections.primary_sel()) == fn_text
+
+    // Next / prev definition navigation across struct -> fn -> enum -> test
+    let j1 = ast_jump_definition(tree, typo.core.Selections.single(0), true)
+    assert j1.changed
+    assert j1.selections.primary_sel().head == find_sub_byte(src, "pub fn compute")
+
+    let j2 = ast_jump_definition(tree, j1.selections, true)
+    assert j2.changed
+    assert j2.selections.primary_sel().head == find_sub_byte(src, "enum Mode")
+
+    let j3 = ast_jump_definition(tree, j2.selections, true)
+    assert j3.changed
+    assert j3.selections.primary_sel().head == find_sub_byte(src, "test \"math\"")
+
+    // Boundary: no next definition after `test "math"`
+    let j4 = ast_jump_definition(tree, j3.selections, true)
+    assert !j4.changed
+
+    // Jump backward cleanly: test -> enum -> fn -> struct -> boundary
+    let p1 = ast_jump_definition(tree, j3.selections, false)
+    assert p1.changed
+    assert p1.selections.primary_sel().head == find_sub_byte(src, "enum Mode")
+
+    let p2 = ast_jump_definition(tree, p1.selections, false)
+    assert p2.changed
+    assert p2.selections.primary_sel().head == find_sub_byte(src, "pub fn compute")
+
+    let p3 = ast_jump_definition(tree, p2.selections, false)
+    assert p3.changed
+    assert p3.selections.primary_sel().head == 0
+
+    let p4 = ast_jump_definition(tree, p3.selections, false)
+    assert !p4.changed
+}
+
+test "Python indented AST: class, decorated def, select-function & definition jumps" {
+    let ctx = AstContext.new()
+    let src = "class Greeter:\n    @staticmethod\n    def hello(name):\n        msg = f\"hi {name}\"\n        return msg\n\ndef standalone():\n    return 42\n"
+    let tree = ctx.parse_text("python", src) ?? AstTree { nodes: [], backend: .TreeSitter, lang: "" }
+
+    let inside_hello = find_sub_byte(src, "return msg")
+    let sf1 = ast_select_enclosing_definition(tree, typo.core.Selections.single(inside_hello))
+    assert sf1.changed
+    assert sf1.label == "function_definition"
+    let sel1 = ast_sel_text(src, sf1.selections.primary_sel())
+    assert sel1.starts_with("@staticmethod")
+    assert sel1.ends_with("return msg")
+
+    // Calling select-function again walks up to enclosing `class Greeter`
+    let sf2 = ast_select_enclosing_definition(tree, sf1.selections)
+    assert sf2.changed
+    assert sf2.label == "class_definition"
+    assert ast_sel_text(src, sf2.selections.primary_sel()).starts_with("class Greeter:")
+
+    // Next definition from start of class -> `@staticmethod / def hello` -> `def standalone`
+    let n1 = ast_jump_definition(tree, typo.core.Selections.single(0), true)
+    assert n1.changed
+    assert n1.selections.primary_sel().head == find_sub_byte(src, "@staticmethod")
+    let n2 = ast_jump_definition(tree, n1.selections, true)
+    assert n2.changed
+    assert n2.selections.primary_sel().head == find_sub_byte(src, "def standalone")
+}
+
+test "Session.step AST integration: C-c e/E expand+shrink stack, C-M-h/e/a/n/p, M-x, edit invalidation & client view swap" {
+    provide { std.sys.MemFs } {
+        let src = "struct Alpha {\n    v: i64\n}\n\npub fn first(x: i64) -> i64 {\n    let r = work(x)\n    r\n}\n\npub fn second(y: i64) -> i64 {\n    y + 1\n}\n"
+        std.sys.write_text("main.blood", src)?
+
+        let s = Session.new()
+        s.open_file("main.blood")?
+
+        // Move caret to `x` inside `work(x)`
+        let work_pos = find_sub_byte(src, "work(x)")
+        let x_pos = work_pos + 5
+        s.layout.panes[0].selections = typo.core.Selections.single(x_pos)
+
+        // Expand 3 times via `C-c e`: `x` -> `(x)` -> `work(x)`
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101)))
+        assert ast_sel_text(src, s.layout.panes[0].selections.primary_sel()) == "x"
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101)))
+        assert ast_sel_text(src, s.layout.panes[0].selections.primary_sel()) == "(x)"
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101)))
+        assert ast_sel_text(src, s.layout.panes[0].selections.primary_sel()) == "work(x)"
+
+        // Shrink 3 times via `C-c E`: `work(x)` -> `(x)` -> `x` -> original caret at x_pos
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))
+        assert ast_sel_text(src, s.layout.panes[0].selections.primary_sel()) == "(x)"
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))
+        assert ast_sel_text(src, s.layout.panes[0].selections.primary_sel()) == "x"
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))
+        assert !s.layout.panes[0].selections.primary_sel().active
+        assert s.layout.panes[0].selections.primary_sel().head == x_pos
+
+        // Verify ClientViewState isolation of AST shrink stack
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101))) // selects `x`, pushes caret onto client 1 stack
+        let client2 = s.new_client_view()
+        s.swap_client_view(mut client2)
+        // Client 2 starts at offset 0 with empty AST stack
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))
+        assert s.message.contains("nothing to shrink")
+        // Swap back to Client 1 -> its shrink stack is still intact!
+        s.swap_client_view(mut client2)
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))
+        assert !s.layout.panes[0].selections.primary_sel().active
+        assert s.layout.panes[0].selections.primary_sel().head == x_pos
+
+        // Normal cursor move (`C-f`) clears AST shrink stack
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101))) // select `x`
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(103)))     // C-g collapse
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(102)))     // C-f normal move -> clears stack
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))  // C-c E -> stack was cleared
+        assert s.message.contains("nothing to shrink")
+
+        // `C-M-h` selects enclosing function `pub fn first(...) { ... }`
+        s.layout.panes[0].selections = typo.core.Selections.single(x_pos)
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(104)))
+        let sel_fn = ast_sel_text(src, s.layout.panes[0].selections.primary_sel())
+        assert sel_fn.starts_with("pub fn first(x: i64)")
+        assert sel_fn.ends_with("r\n}")
+
+        // `C-M-e` jumps to `pub fn second`, `C-M-a` jumps back to `pub fn first`, then `struct Alpha`
+        s.layout.panes[0].selections = typo.core.Selections.single(find_sub_byte(src, "pub fn first"))
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(101)))
+        assert s.layout.panes[0].selections.primary_sel().head == find_sub_byte(src, "pub fn second")
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(97)))
+        assert s.layout.panes[0].selections.primary_sel().head == find_sub_byte(src, "pub fn first")
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(97)))
+        assert s.layout.panes[0].selections.primary_sel().head == 0
+
+        // Multi-cursor expand + shrink: put cursors on `x` (in `work(x)`) and `y` (in `y + 1`)
+        let y_pos = find_sub_byte(src, "y + 1")
+        let mc_items: Vec<typo.core.Selection> = []
+        mc_items.push(typo.core.Selection.caret(x_pos))
+        mc_items.push(typo.core.Selection.caret(y_pos))
+        s.layout.panes[0].selections = typo.core.Selections.normalize(move mc_items, 0)
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101)))
+        assert s.layout.panes[0].selections.len() == 2
+        assert ast_sel_text(src, s.layout.panes[0].selections.items[0]) == "x"
+        assert ast_sel_text(src, s.layout.panes[0].selections.items[1]) == "y"
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69)))
+        assert s.layout.panes[0].selections.len() == 2
+        assert !s.layout.panes[0].selections.items[0].active
+        assert !s.layout.panes[0].selections.items[1].active
+
+        // `M-x` runs `ast.expand-selection` and preserves stack for `M-x` `ast.shrink-selection`
+        s.layout.panes[0].selections = typo.core.Selections.single(x_pos)
+        let _ = s.step(key_ev(typo.core.KeyEvent.meta(120))) // M-x
+        let _ = s.step(typo.proto.ClientEvent.Paste("ast.expand-selection"))
+        let _ = s.step(key_ev(typo.core.KeyEvent.plain(.Enter)))
+        assert ast_sel_text(src, s.layout.panes[0].selections.primary_sel()) == "x"
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.meta(120))) // M-x again (must not wipe stack!)
+        let _ = s.step(typo.proto.ClientEvent.Paste("ast.shrink-selection"))
+        let _ = s.step(key_ev(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.layout.panes[0].selections.primary_sel().active
+        assert s.layout.panes[0].selections.primary_sel().head == x_pos
+
+        // Buffer edit invalidates cached AST so newly inserted function is immediately navigable
+        s.layout.panes[0].selections = typo.core.Selections.single(0)
+        let _ = s.step(typo.proto.ClientEvent.Paste("pub fn added() {\n    0\n}\n\n"))
+        s.layout.panes[0].selections = typo.core.Selections.single(0)
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(101))) // C-M-e -> struct Alpha (shifted right!)
+        let updated = s.buffers[s.active_buffer_index()].rope.to_str()
+        assert s.layout.panes[0].selections.primary_sel().head == find_sub_byte(updated, "struct Alpha")
+
+        // Verify all keymap badges exist for M-x discoverability
+        assert s.keymap.binding_for_command("ast.expand-selection") == .Some("C-c e")
+        assert s.keymap.binding_for_command("ast.shrink-selection") == .Some("C-c E")
+        assert s.keymap.binding_for_command("ast.select-function") == .Some("C-M-h")
+        assert s.keymap.binding_for_command("ast.next-definition") == .Some("C-M-e")
+        assert s.keymap.binding_for_command("ast.prev-definition") == .Some("C-M-a")
+        assert s.keymap.binding_for_command("ast.next-sibling") == .Some("C-M-n")
+        assert s.keymap.binding_for_command("ast.prev-sibling") == .Some("C-M-p")
+
+        // Fallback shrink without stack history: C-x h (select whole buffer) -> C-c E narrows into child AST node
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(104))) // C-x h
+        assert s.layout.panes[0].selections.primary_sel().end() == updated.len()
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(69))) // C-c E
+        assert s.layout.panes[0].selections.primary_sel().active
+        assert s.layout.panes[0].selections.primary_sel().end() < updated.len()
+
+        // Real tree_sitter JSON session integration: C-c e shows `[tree-sitter]` and C-M-n/p jumps siblings
+        let jsrc = "{\"first\": [10, 20, 30], \"second\": true}"
+        std.sys.write_text("data.json", jsrc)?
+        s.open_file("data.json")?
+        let ten_pos = find_sub_byte(jsrc, "10")
+        s.layout.panes[0].selections = typo.core.Selections.single(ten_pos)
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(key_ev(typo.core.KeyEvent.char_key(101))) // C-c e -> `10`
+        assert ast_sel_text(jsrc, s.layout.panes[0].selections.primary_sel()) == "10"
+        assert s.message.contains("[tree-sitter]")
+
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(110))) // C-M-n -> `20`
+        assert ast_sel_text(jsrc, s.layout.panes[0].selections.primary_sel()) == "20"
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(110))) // C-M-n -> `30`
+        assert ast_sel_text(jsrc, s.layout.panes[0].selections.primary_sel()) == "30"
+        let _ = s.step(key_ev(typo.core.KeyEvent.ctrl_meta(112))) // C-M-p -> `20`
+        assert ast_sel_text(jsrc, s.layout.panes[0].selections.primary_sel()) == "20"
+    }
+}

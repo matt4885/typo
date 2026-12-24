@@ -1,0 +1,404 @@
+namespace typo.server
+
+/// Requests sent from a `Session` (or `DaemonHub`) to the background picker search actor.
+pub enum PickerSearchReq {
+    IndexWorkspace { req_id: u64, root: str }
+    GrepWorkspace { req_id: u64, root: str, query: str, files_hint: Option<Vec<str>> }
+    Cancel { req_id: u64 }
+    Shutdown
+}
+
+/// Asynchronous results emitted by the background picker search actor.
+pub enum PickerSearchEvent {
+    WorkspaceIndexed { req_id: u64, files: Vec<str> }
+    GrepResults { req_id: u64, query: str, candidates: Vec<PickerCandidate> }
+}
+
+@derive(Copy, Eq)
+priv struct FileChunkRange {
+    start: u64
+    end: u64
+}
+
+/// Search `files` in parallel using work-stealing `std.tasks.par_map_dynamic` over file chunks.
+/// - Compiles `regex.Matcher` once per chunk (falling back to ASCII case-insensitive literal search
+///   if the pattern is not a valid regex).
+/// - Periodically checks `token.is_cancelled()` and returns `.None` promptly if cancelled.
+/// - Skips binary and oversized files via `std.sys.Fs.read_regular_bounded` + `diff.is_binary`.
+/// - Preserves deterministic ordering (file order, then line order) capped at `max_hits`.
+pub fn grep_files_parallel(
+    root: str,
+    files: [str],
+    query: str,
+    token: std.tasks.CancelToken,
+    max_hits: u64,
+) -> Option<Vec<PickerCandidate>> needs { std.sys.Fs, std.tasks.Tasks } {
+    if token.is_cancelled() {
+        return .None
+    }
+    if query.is_empty() || files.len() == 0 || max_hits == 0 {
+        return .Some([])
+    }
+
+    let n = files.len()
+    let files_per_chunk: u64 = if n <= 16 {
+        2u64
+    } else if n <= 256 {
+        8u64
+    } else {
+        16u64
+    }
+
+    let chunks: Vec<FileChunkRange> = []
+    let pos: u64 = 0
+    while pos < n {
+        let next = if pos + files_per_chunk < n { pos + files_per_chunk } else { n }
+        chunks.push(FileChunkRange { start: pos, end: next })
+        pos = next
+    }
+
+    let chunk_results: Vec<Vec<PickerCandidate>> = std.tasks.par_map_dynamic(chunks.view_of(), 1u64) { range =>
+        let hits: Vec<PickerCandidate> = []
+        if token.is_cancelled() {
+            return hits
+        }
+        let compiled: Option<regex.Matcher> = try {
+            .Some(regex.Matcher.compile(query, regex.CompileOptions {})?)
+        } catch {
+            regex.Refused { .. } => .None
+        }
+
+        let i = range.start
+        while i < range.end {
+            if token.is_cancelled() || hits.len() >= max_hits {
+                break
+            }
+            let rel_path = files[i]
+            let disk_path = resolve_workspace_path(root, rel_path)
+            let content_opt: Option<str> = match read_file_bounded_text(disk_path, MAX_GREP_FILE_BYTES) {
+                SafeFileRead.Text(t) => .Some(move t)
+                SafeFileRead.Binary | SafeFileRead.TooLargeOrUnreadable => .None
+            }
+            if content_opt is .Some(text) {
+                let lines = text.lines()
+                let line_no: u64 = 1
+                for line in lines {
+                    if (line_no & 63u64) == 0 && token.is_cancelled() {
+                        break
+                    }
+                    if hits.len() >= max_hits {
+                        break
+                    }
+                    let matched = match compiled {
+                        .Some(m) => regex.find(m, line).is_some()
+                        .None => contains_fold(line, query)
+                    }
+                    if matched {
+                        let trimmed = line.trim()
+                        let label = "${rel_path}:${line_no}"
+                        hits.push(PickerCandidate {
+                            label: move label
+                            detail: trimmed.clone()
+                            badge: ""
+                            search_text: "${rel_path}:${line_no} ${trimmed}"
+                            target_path: .Some(disk_path.clone())
+                            target_buffer: .None
+                            target_line: line_no
+                            target_col_u16: 0
+                            target_command: .None
+                            target_theme: .None
+                            kill_index: .None
+                            preview_text: .None
+                        })
+                    }
+                    line_no = line_no + 1
+                }
+            }
+            i = i + 1
+        }
+        hits
+    }
+
+    if token.is_cancelled() {
+        return .None
+    }
+
+    let out: Vec<PickerCandidate> = []
+    for chunk_hits in move chunk_results {
+        for cand in move chunk_hits {
+            if out.len() >= max_hits {
+                break
+            }
+            out.push(move cand)
+        }
+        if out.len() >= max_hits {
+            break
+        }
+    }
+    .Some(move out)
+}
+
+priv struct PickerWorkerJob {
+    req: PickerSearchReq
+    cancel_src: std.tasks.CancelSource
+}
+
+priv enum CoalescedAction {
+    Run(PickerSearchReq)
+    CancelOnly { req_id: u64 }
+    Shutdown
+}
+
+priv fn picker_req_id_of(req: PickerSearchReq) -> u64 {
+    match req {
+        PickerSearchReq.IndexWorkspace { req_id, .. } => req_id
+        PickerSearchReq.GrepWorkspace { req_id, .. } => req_id
+        PickerSearchReq.Cancel { req_id } => req_id
+        PickerSearchReq.Shutdown => 0
+    }
+}
+
+priv fn coalesce_req_batch(
+    move first: PickerSearchReq,
+    req_ch: std.sync.Channel<PickerSearchReq>,
+) -> CoalescedAction {
+    let action: CoalescedAction = match move first {
+        PickerSearchReq.Shutdown => return .Shutdown
+        PickerSearchReq.Cancel { req_id } => .CancelOnly { req_id: req_id }
+        other => .Run(move other)
+    }
+    loop {
+        match req_ch.try_recv() {
+            .Ok(PickerSearchReq.Shutdown) => return .Shutdown
+            .Ok(PickerSearchReq.Cancel { req_id }) => {
+                action = .CancelOnly { req_id: req_id }
+            }
+            .Ok(next_work) => {
+                action = .Run(move next_work)
+            }
+            .Err(std.sync.TryRecvError.Empty) => break
+            .Err(std.sync.TryRecvError.Closed) => return .Shutdown
+        }
+    }
+    action
+}
+
+priv fn execute_picker_job(
+    move job: PickerWorkerJob,
+    done_tx: std.sync.Sink<PickerSearchEvent>,
+) needs { std.sys.Fs, std.tasks.Tasks } {
+    let cancel_src = move job.cancel_src
+    defer std.tasks.CancelSource.close(move cancel_src)
+    let tok = cancel_src.token()
+    if tok.is_cancelled() {
+        return
+    }
+    match move job.req {
+        PickerSearchReq.IndexWorkspace { req_id, root } => {
+            if walk_workspace_files_cancellable(root, tok, ASYNC_MAX_WALK_FILES) is .Some(files) {
+                if !tok.is_cancelled() {
+                    let _ = done_tx.try_send(PickerSearchEvent.WorkspaceIndexed {
+                        req_id: req_id
+                        files: move files
+                    })
+                }
+            }
+        }
+        PickerSearchReq.GrepWorkspace { req_id, root, query, files_hint } => {
+            if query.is_empty() {
+                if !tok.is_cancelled() {
+                    let _ = done_tx.try_send(PickerSearchEvent.GrepResults {
+                        req_id: req_id
+                        query: move query
+                        candidates: []
+                    })
+                }
+                return
+            }
+            let files_opt: Option<Vec<str>> = match move files_hint {
+                .Some(hint) => .Some(move hint)
+                .None => walk_workspace_files_cancellable(root, tok, ASYNC_MAX_WALK_FILES)
+            }
+            let files = match move files_opt {
+                .Some(f) => f
+                .None => return
+            }
+            if grep_files_parallel(root, files.view_of(), query, tok, MAX_GREP_HITS) is .Some(cands) {
+                if !tok.is_cancelled() {
+                    let _ = done_tx.try_send(PickerSearchEvent.GrepResults {
+                        req_id: req_id
+                        query: move query
+                        candidates: move cands
+                    })
+                }
+            }
+        }
+        PickerSearchReq.Cancel { .. } | PickerSearchReq.Shutdown => {}
+    }
+}
+
+priv fn stop_active_picker_worker(
+    mut active_cancel: Option<std.tasks.CancelSource>,
+    mut active_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>,
+    mut active_req_id: u64,
+) needs { std.tasks.Tasks } {
+    match std.mem.take(mut active_cancel) {
+        .Some(src) => {
+            src.cancel()
+            while !active_tasks.is_empty() {
+                try {
+                    let t = active_tasks.pop()?
+                    std.tasks.Task.join_ok(move t)
+                } catch {
+                    NotFound => { break }
+                }
+            }
+            std.tasks.CancelSource.close(move src)
+        }
+        .None => {
+            while !active_tasks.is_empty() {
+                try {
+                    let t = active_tasks.pop()?
+                    std.tasks.Task.join_ok(move t)
+                } catch {
+                    NotFound => { break }
+                }
+            }
+        }
+    }
+    active_req_id = 0
+}
+
+priv fn finish_picker_coordinator(
+    move active_cancel: Option<std.tasks.CancelSource>,
+    move active_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>,
+) needs { std.tasks.Tasks } {
+    match move active_cancel {
+        .Some(src) => {
+            src.cancel()
+            for t in move active_tasks {
+                std.tasks.Task.join_ok(move t)
+            }
+            std.tasks.CancelSource.close(move src)
+        }
+        .None => {
+            for t in move active_tasks {
+                std.tasks.Task.join_ok(move t)
+            }
+        }
+    }
+}
+
+priv fn run_picker_coordinator(
+    req_ch: std.sync.Channel<PickerSearchReq>,
+    done_tx: std.sync.Sink<PickerSearchEvent>,
+) needs { std.sys.Fs, std.tasks.Tasks } {
+    let dispatch_ch = std.sync.Channel.new<PickerWorkerJob>(1)
+    defer std.sync.Channel.close_drain(move dispatch_ch) { move job =>
+        std.tasks.CancelSource.close(move job.cancel_src)
+    }
+
+    scope {
+        let active_cancel: Option<std.tasks.CancelSource> = .None
+        let active_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        let active_req_id: u64 = 0
+        defer finish_picker_coordinator(move active_cancel, move active_tasks)
+
+        loop {
+            let first = try { req_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            let action = coalesce_req_batch(move first, req_ch)
+            match move action {
+                CoalescedAction.Shutdown => {
+                    stop_active_picker_worker(mut active_cancel, mut active_tasks, mut active_req_id)
+                    break
+                }
+                CoalescedAction.CancelOnly { req_id } => {
+                    if req_id == 0 || active_req_id == req_id {
+                        stop_active_picker_worker(mut active_cancel, mut active_tasks, mut active_req_id)
+                    }
+                }
+                CoalescedAction.Run(job_req) => {
+                    // Cancel & join any in-flight search immediately so stale work aborts quickly.
+                    stop_active_picker_worker(mut active_cancel, mut active_tasks, mut active_req_id)
+
+                    // Re-coalesce any bursty keystrokes that arrived while stopping the previous worker.
+                    let latest = coalesce_req_batch(move job_req, req_ch)
+                    match move latest {
+                        CoalescedAction.Shutdown => break
+                        CoalescedAction.CancelOnly { .. } => {}
+                        CoalescedAction.Run(final_req) => {
+                            let rid = picker_req_id_of(final_req)
+                            let src = std.tasks.CancelSource.new()
+                            let worker_src = src.share()
+                            let job = PickerWorkerJob { req: move final_req, cancel_src: move worker_src }
+                            match dispatch_ch.try_send(move job) {
+                                .Ok(()) => {
+                                    let t = fork {
+                                        let worker_done_tx = done_tx.share()
+                                        defer std.sync.Sink.release(move worker_done_tx)
+                                        let got: Option<PickerWorkerJob> = try {
+                                            .Some(dispatch_ch.recv()?)
+                                        } catch {
+                                            std.sync.ChannelClosed => .None
+                                        }
+                                        match move got {
+                                            .Some(wjob) => execute_picker_job(move wjob, worker_done_tx)
+                                            .None => {}
+                                        }
+                                    }
+                                    match std.mem.replace(mut active_cancel, .Some(move src)) {
+                                        .Some(prev) => std.tasks.CancelSource.close(move prev)
+                                        .None => {}
+                                    }
+                                    active_tasks.push(move t)
+                                    active_req_id = rid
+                                }
+                                .Err(std.sync.SendError.Full { item }) => {
+                                    match move item {
+                                        PickerWorkerJob { req: _, cancel_src } => std.tasks.CancelSource.close(move cancel_src)
+                                    }
+                                    std.tasks.CancelSource.close(move src)
+                                }
+                                .Err(std.sync.SendError.Closed { item }) => {
+                                    match move item {
+                                        PickerWorkerJob { req: _, cancel_src } => std.tasks.CancelSource.close(move cancel_src)
+                                    }
+                                    std.tasks.CancelSource.close(move src)
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Drive asynchronous, cancellable workspace indexing and parallel grep requests until
+/// `PickerSearchReq.Shutdown` or channel close, delivering results on `ev_tx` and invoking
+/// `on_wake` to wake the TUI/daemon event loop.
+pub fn run_picker_search_actor(
+    req_ch: std.sync.Channel<PickerSearchReq>,
+    ev_tx: std.sync.Sink<PickerSearchEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Fs, std.tasks.Tasks } {
+    let done_ch = std.sync.Channel.unbounded<PickerSearchEvent>()
+    defer std.sync.Channel.release(move done_ch)
+
+    scope {
+        let coord_task = fork {
+            defer std.sync.Channel.close(done_ch)
+            let coord_done_tx = done_ch.sink()
+            defer std.sync.Sink.release(move coord_done_tx)
+            run_picker_coordinator(req_ch, coord_done_tx)
+        }
+        defer std.tasks.Task.join_ok(move coord_task)
+
+        loop {
+            let ev = try { done_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            let _ = ev_tx.try_send(move ev)
+            on_wake()
+        }
+    }
+}

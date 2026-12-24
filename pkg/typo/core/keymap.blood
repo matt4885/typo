@@ -369,6 +369,11 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.meta(125), "cursor.paragraph-forward", "Forward paragraph")   // M-}
     km.bind(KeyEvent.meta(109), "cursor.back-to-indentation", "Back to indentation") // M-m
     km.bind(KeyEvent.meta(114), "cursor.window-line-cycle", "Move to window line")   // M-r
+    km.bind(KeyEvent.ctrl_meta(97), "ast.prev-definition", "Prev function/struct")   // C-M-a
+    km.bind(KeyEvent.ctrl_meta(101), "ast.next-definition", "Next function/struct")  // C-M-e
+    km.bind(KeyEvent.ctrl_meta(104), "ast.select-function", "Select function/struct") // C-M-h
+    km.bind(KeyEvent.ctrl_meta(110), "ast.next-sibling", "Next AST sibling")         // C-M-n
+    km.bind(KeyEvent.ctrl_meta(112), "ast.prev-sibling", "Prev AST sibling")         // C-M-p
     km.bind(KeyEvent.ctrl(118), "cursor.page-down", "Page down")             // C-v
     km.bind(KeyEvent.meta(118), "cursor.page-up", "Page up")                 // M-v
     km.bind(KeyEvent.meta(60), "cursor.buffer-start", "Buffer start")        // M-<
@@ -431,6 +436,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cxv.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "git.status", title: "Changed files" })
     cxv.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "git.diff", title: "Buffer diff" })
     cxv.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "git.log", title: "Commit log" })
+    cxv.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "buffer.merge-external", title: "Merge external" })
     cxv.insert(KeyEvent.char_key(93), KeyBinding.Command { name: "git.next-hunk", title: "Next hunk" })
     cxv.insert(KeyEvent.char_key(91), KeyBinding.Command { name: "git.prev-hunk", title: "Previous hunk" })
     cxv.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "git.refresh", title: "Refresh Git" })
@@ -450,6 +456,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.char_key(112), KeyBinding.Prefix { title: "Project", children: move cxp })
     cx.insert(KeyEvent.char_key(118), KeyBinding.Prefix { title: "Git", children: move cxv })
     cx.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
+    cx.insert(KeyEvent.char_key(119), KeyBinding.Command { name: "view.toggle-soft-wrap", title: "Toggle soft wrap" })
     cx.insert(KeyEvent.char_key(44), KeyBinding.Command { name: "config.open", title: "Open config" })
     cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
@@ -488,6 +495,8 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cc.insert(KeyEvent.char_key(97), KeyBinding.Command { name: "lsp.code-actions", title: "Code actions" })
     cc.insert(KeyEvent.char_key(99), KeyBinding.Command { name: "lsp.complete", title: "Complete at point" })
     cc.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.diagnostics", title: "Diagnostics picker" })
+    cc.insert(KeyEvent.char_key(101), KeyBinding.Command { name: "ast.expand-selection", title: "Expand AST selection" })
+    cc.insert(KeyEvent.char_key(69), KeyBinding.Command { name: "ast.shrink-selection", title: "Shrink AST selection" })
     cc.insert(KeyEvent.char_key(102), KeyBinding.Command { name: "lsp.format", title: "Format buffer" })
     cc.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
     cc.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })

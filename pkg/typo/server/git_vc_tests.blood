@@ -23,6 +23,120 @@ test "compute_gutter_diff classifies Added, Modified, Deleted lines and hunks" {
     assert udiff.contains("+added_line")
 }
 
+test "incremental diff.Differ updates gutter marks across insertions, modifications, deletions, and revert to HEAD" {
+    let base_text = "alpha\nbeta\ngamma\ndelta\n"
+    let differ = diff.Differ.new(std.bytes.of_str(base_text))
+
+    // Rev 1: insert a new line after beta
+    let rev1 = std.bytes.of_str("alpha\nbeta\ninserted\ngamma\ndelta\n")
+    let d1 = update_gutter_diff(mut differ, rev1.view_of(), 6, 1)
+    assert d1.rev == 1
+    assert d1.marks[0] == .None
+    assert d1.marks[1] == .None
+    assert d1.marks[2] == .Added
+    assert d1.marks[3] == .None
+    assert d1.hunks.len() == 1
+    assert d1.hunks[0] == 2
+
+    // Rev 2: modify alpha AND keep inserted line
+    let rev2 = std.bytes.of_str("ALPHA\nbeta\ninserted\ngamma\ndelta\n")
+    let d2 = update_gutter_diff(mut differ, rev2.view_of(), 6, 2)
+    assert d2.rev == 2
+    assert d2.marks[0] == .Modified
+    assert d2.marks[1] == .None
+    assert d2.marks[2] == .Added
+    assert d2.hunks.len() == 2
+    assert d2.hunks[0] == 0
+    assert d2.hunks[1] == 2
+
+    // Rev 3: delete gamma (reusing the same Differ instance)
+    let rev3 = std.bytes.of_str("alpha\nbeta\ndelta\n")
+    let d3 = update_gutter_diff(mut differ, rev3.view_of(), 4, 3)
+    assert d3.rev == 3
+    assert d3.marks[0] == .None
+    assert d3.marks[1] == .None
+    assert d3.marks[2] == .Deleted
+    assert d3.hunks.len() == 1
+    assert d3.hunks[0] == 2
+
+    // Rev 4: revert back to exact HEAD bytes -> all marks clear and 0 hunks
+    let rev4 = std.bytes.of_str(base_text)
+    let d4 = update_gutter_diff(mut differ, rev4.view_of(), 5, 4)
+    assert d4.rev == 4
+    assert d4.hunks.is_empty()
+    for m in d4.marks {
+        assert m == .None
+    }
+
+    // Empty HEAD blob (untracked file) -> every non-empty line is Added
+    let empty_differ = diff.Differ.new([])
+    let untracked = std.bytes.of_str("first\nsecond\n")
+    let d5 = update_gutter_diff(mut empty_differ, untracked.view_of(), 3, 1)
+    assert d5.marks[0] == .Added
+    assert d5.marks[1] == .Added
+    assert d5.hunks.len() == 1
+    assert d5.hunks[0] == 0
+}
+
+test "merge_external_change_3way handles clean, identical, single-conflict, and multi-conflict merges" {
+    let base = std.bytes.of_str("line 1\nline 2\nline 3\nline 4\nline 5\n")
+
+    // 1. Clean non-overlapping 3-way merge: ours edits line 1, theirs edits line 5
+    let ours_clean = std.bytes.of_str("line 1 (buffer)\nline 2\nline 3\nline 4\nline 5\n")
+    let theirs_clean = std.bytes.of_str("line 1\nline 2\nline 3\nline 4\nline 5 (disk)\n")
+    let clean = merge_external_change_3way(
+        base.view_of(),
+        ours_clean.view_of(),
+        theirs_clean.view_of(),
+        "buffer (unsaved)",
+        "disk (external)",
+    )
+    assert clean.conflicts == 0
+    assert clean.merged_text == "line 1 (buffer)\nline 2\nline 3\nline 4\nline 5 (disk)\n"
+
+    // 2. Identical concurrent edits on both sides resolve cleanly with 0 conflicts
+    let same = merge_external_change_3way(
+        base.view_of(),
+        ours_clean.view_of(),
+        ours_clean.view_of(),
+        "buffer (unsaved)",
+        "disk (external)",
+    )
+    assert same.conflicts == 0
+    assert same.merged_text == "line 1 (buffer)\nline 2\nline 3\nline 4\nline 5\n"
+
+    // 3. Conflicting edit on line 3 produces Zdiff3 conflict markers and conflict count 1
+    let ours_conflict = std.bytes.of_str("line 1\nline 2\nline 3 from buffer\nline 4\nline 5\n")
+    let theirs_conflict = std.bytes.of_str("line 1\nline 2\nline 3 from disk\nline 4\nline 5\n")
+    let conf = merge_external_change_3way(
+        base.view_of(),
+        ours_conflict.view_of(),
+        theirs_conflict.view_of(),
+        "buffer (unsaved)",
+        "disk (external)",
+    )
+    assert conf.conflicts == 1
+    assert conf.merged_text.contains("<<<<<<< buffer (unsaved)")
+    assert conf.merged_text.contains("line 3 from buffer")
+    assert conf.merged_text.contains("||||||| base")
+    assert conf.merged_text.contains("line 3\n")
+    assert conf.merged_text.contains("=======")
+    assert conf.merged_text.contains("line 3 from disk")
+    assert conf.merged_text.contains(">>>>>>> disk (external)")
+
+    // 4. Two separate conflicting regions report conflicts == 2
+    let ours_two = std.bytes.of_str("A_ours\nline 2\nline 3\nline 4\nZ_ours\n")
+    let theirs_two = std.bytes.of_str("A_disk\nline 2\nline 3\nline 4\nZ_disk\n")
+    let two = merge_external_change_3way(
+        base.view_of(),
+        ours_two.view_of(),
+        theirs_two.view_of(),
+        "buffer (unsaved)",
+        "disk (external)",
+    )
+    assert two.conflicts == 2
+}
+
 test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ hunk jumps, and C-x v d diff buffer" {
     provide { std.sys.Host } {
         let session = Session.new()
@@ -31,7 +145,10 @@ test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ 
         assert !snap0.status.git_branch.is_empty()
 
         // Edit line 1 in memory (without saving to disk!) -> live Modified gutter mark appears!
+        // Reusable diff.Differ is cached once for this file and reused across subsequent edits.
+        assert session.git_ctx.cached_differ_count() == 1
         let _ = session.step(typo.proto.ClientEvent.Paste("EDITED "))
+        assert session.git_ctx.cached_differ_count() == 1
         let snap1 = session.snapshot()
         match snap1.layout {
             typo.proto.LayoutView.Leaf(pv) => {
@@ -39,6 +156,12 @@ test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ 
             }
             _ => assert false
         }
+
+        // Refreshing Git (C-x v r) resets cached Differs and rebuilds cleanly on demand
+        session.git_ctx.refresh(session.workspace_root)
+        assert session.git_ctx.cached_differ_count() == 0
+        let _ = session.git_ctx.buffer_diff(session.workspace_root, session.buffers[session.active_buffer_index()])
+        assert session.git_ctx.cached_differ_count() == 1
 
         // Jump to bottom of buffer, then C-x v ] wraps back to hunk at line 1!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(62)))

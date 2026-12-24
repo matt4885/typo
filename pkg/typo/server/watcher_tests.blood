@@ -1,0 +1,440 @@
+namespace typo.server
+
+priv fn active_buffer_text(s: Session) -> str {
+    let bidx = s.active_buffer_index()
+    s.buffers[bidx].rope.to_str()
+}
+
+priv fn messages_buffer_text(s: Session) -> str {
+    for b in s.buffers {
+        if b.name == "*messages*" {
+            return b.rope.to_str()
+        }
+    }
+    ""
+}
+
+test "watcher path filtering ignores noise while preserving .git metadata and tree classification" {
+    // Git metadata files trigger git_changed, while objects/logs/locks are ignored
+    assert is_git_meta_path(".git/HEAD")
+    assert is_git_meta_path("/repo/.git/HEAD")
+    assert is_git_meta_path("/repo/.git/index")
+    assert is_git_meta_path("/repo/.git/refs/heads/main")
+    assert is_git_meta_path("/repo/.git/packed-refs")
+    assert !is_git_meta_path("/repo/.git/objects/ab/123456")
+    assert !is_git_meta_path("/repo/.git/logs/HEAD")
+    assert !is_git_meta_path("/repo/.git/index.lock")
+
+    assert is_ignored_watch_path("/repo/.git/objects/ab/123456")
+    assert is_ignored_watch_path("/repo/.git/index.lock")
+    assert is_ignored_watch_path("/repo/.blood/cache/foo.o")
+    assert is_ignored_watch_path("/repo/target/debug/app")
+    assert is_ignored_watch_path("/repo/node_modules/pkg/index.js")
+    assert is_ignored_watch_path("/repo/src/main.blood.tmp")
+    assert is_ignored_watch_path("/repo/src/.main.blood.swp")
+    assert is_ignored_watch_path("/repo/src/.#main.blood")
+    assert is_ignored_watch_path("/repo/src/main.blood~")
+    assert !is_ignored_watch_path("/repo/.git/HEAD")
+    assert !is_ignored_watch_path("/repo/src/main.blood")
+    assert !is_ignored_watch_path("/repo/.typo.toml")
+
+    // External user config dir detection skips dirs inside workspace
+    assert watch_config_dir_for("/home/u/.config/typo/config.toml", "/home/u/work/proj") == .Some("/home/u/.config/typo")
+    assert watch_config_dir_for("/home/u/work/proj/.typo.toml", "/home/u/work/proj").is_none()
+
+    // Pure noise batch returns None
+    let noise_only: Vec<watch.Event> = [
+        watch.Event { path: "/repo/.git/objects/ab/cdef", kind: .Create },
+        watch.Event { path: "/repo/.blood/state.bin", kind: .Update },
+        watch.Event { path: "/repo/src/foo.tmp", kind: .Delete },
+    ]
+    assert classify_watch_events(noise_only.view_of(), "/repo").is_none()
+
+    // Mixed batch deduplicates paths, flags git_changed, and tracks tree mutations under workspace root
+    let mixed: Vec<watch.Event> = [
+        watch.Event { path: "/repo/.git/HEAD", kind: .Update },
+        watch.Event { path: "/repo/src/main.blood", kind: .Update },
+        watch.Event { path: "/repo/src/main.blood", kind: .Update },
+        watch.Event { path: "/home/u/.config/typo/config.toml", kind: .Create },
+    ]
+    let classified = classify_watch_events(mixed.view_of(), "/repo")
+    assert classified.is_some()
+    match move classified {
+        .Some(WatchEvent.ChangedPaths { paths, git_changed, workspace_tree_changed }) => {
+            assert git_changed
+            assert !workspace_tree_changed
+            assert paths.len() == 2
+            assert paths[0] == "/repo/src/main.blood"
+            assert paths[1] == "/home/u/.config/typo/config.toml"
+        }
+        _ => assert false
+    }
+
+    // File creation inside workspace root sets workspace_tree_changed
+    let created: Vec<watch.Event> = [
+        watch.Event { path: "/repo/src/new_file.blood", kind: .Create },
+    ]
+    match classify_watch_events(created.view_of(), "/repo") {
+        .Some(WatchEvent.ChangedPaths { paths, git_changed, workspace_tree_changed }) => {
+            assert !git_changed
+            assert workspace_tree_changed
+            assert paths.len() == 1
+        }
+        _ => assert false
+    }
+}
+
+test "Session.apply_watch_event auto-reloads clean buffer, clamps cursor, queues LSP, and ignores self-saves" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-watch-clean")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+        let fpath = tmp.join("demo.blood")?
+
+        std.sys.write_text(fpath, "line one with lots of text\nline two with even more text here\nline three end\n")?
+
+        let s = Session.new()
+        s.workspace_root = root.clone()
+        s.watch_root = root.clone()
+        s.open_file(fpath)?
+        let _ = s.drain_lsp_outbox()
+
+        // Place cursor near the end of the file (offset 60)
+        let pidx = s.layout.active_index()
+        s.layout.panes[pidx].selections = typo.core.Selections.single(60)
+        s.layout.panes[pidx].scroll_line = 2
+
+        // 1. Self-save (C-x C-s) updates disk_meta -> watch event for same stat must be ignored cleanly!
+        let saved_ok = s.save_buffer_at(s.active_buffer_index())
+        assert saved_ok
+        let _ = s.drain_lsp_outbox()
+        let prev_msg = s.message.clone()
+        let self_changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert !self_changed
+        assert s.message == prev_msg
+        assert s.drain_lsp_outbox().is_empty()
+
+        // 2. External edit shrinks the file -> clean buffer auto-reloads, clamps cursor/scroll, queues LSP DidChange
+        std.sys.write_text(fpath, "short\n")?
+        let ext_changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert ext_changed
+        assert active_buffer_text(s) == "short\n"
+        assert !s.buffers[s.active_buffer_index()].is_dirty()
+        assert s.message.contains("Auto-reloaded")
+
+        // Cursor and scroll must be safely clamped inside the new 6-byte rope
+        let head_after = s.layout.panes[pidx].selections.primary_sel().head
+        assert head_after <= 6
+        assert s.layout.panes[pidx].scroll_line <= 1
+
+        // LSP DidChange was queued with incremented version
+        let lsp_msgs = s.drain_lsp_outbox()
+        assert lsp_msgs.len() == 1
+        match lsp_msgs[0] {
+            LspDocSync.DidChange { text, version, .. } => {
+                assert text == "short\n"
+                assert version >= 2
+            }
+            _ => assert false
+        }
+
+        // 3. Replaying the same watch event after disk_meta was updated is a no-op
+        let repeat_changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert !repeat_changed
+    }
+}
+
+test "Session.apply_watch_event preserves dirty buffer edits and warns once per external disk change" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-watch-dirty")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+        let fpath = tmp.join("notes.txt")?
+
+        std.sys.write_text(fpath, "line 1\nline 2\nline 3\n")?
+
+        let s = Session.new()
+        s.workspace_root = root.clone()
+        s.watch_root = root.clone()
+        s.open_file(fpath)?
+
+        // Make an unsaved local edit (dirty buffer)
+        let _ = s.step(typo.proto.ClientEvent.Paste("LOCAL "))
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        assert active_buffer_text(s).starts_with("LOCAL line 1")
+
+        // External edit changes the file on disk
+        std.sys.write_text(fpath, "line 1\nline 2\nline 3 (external change)\n")?
+        let warned1 = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert warned1
+        // Unsaved user edits MUST be preserved!
+        assert active_buffer_text(s) == "LOCAL line 1\nline 2\nline 3\n"
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        assert s.message.contains("C-x v m")
+        assert s.message.contains("revert-buffer")
+
+        // Duplicate watch event for the exact same disk stat does NOT spam another warning
+        let warned_again = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert !warned_again
+
+        // Another external edit with a new size/stat warns once again
+        std.sys.write_text(fpath, "line 1\nline 2\nline 3 (second external update on disk)\n")?
+        let warned2 = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert warned2
+        assert active_buffer_text(s) == "LOCAL line 1\nline 2\nline 3\n"
+
+        // C-x v m (3-way merge) still merges cleanly using preserved disk_base!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(118)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(109)))
+        assert active_buffer_text(s) == "LOCAL line 1\nline 2\nline 3 (second external update on disk)\n"
+    }
+}
+
+test "Session.apply_watch_event invalidates workspace index, reloads config, refreshes Git branch, and logs Unavailable" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-watch-meta")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+
+        // Create minimal Git repository structure so git.discover + head_branch work
+        std.sys.Fs.make_dir_all(tmp.join(".git/objects")?)?
+        std.sys.Fs.make_dir_all(tmp.join(".git/refs/heads")?)?
+        std.sys.write_text(tmp.join(".git/HEAD")?, "ref: refs/heads/main\n")?
+
+        let cfg_path = tmp.join(".typo.toml")?
+        std.sys.write_text(cfg_path, "[editor]\ntheme = \"tokyo-night\"\nsoft_wrap = false\n")?
+        let src_path = tmp.join("app.blood")?
+        std.sys.write_text(src_path, "pub fn hi() {}\n")?
+
+        let s = Session.new()
+        s.workspace_root = root.clone()
+        s.watch_root = root.clone()
+        s.open_file(src_path)?
+        assert s.git_ctx.branch == "main"
+
+        // 1. Workspace tree change invalidates cached_workspace_files
+        s.cached_workspace_files = .Some(["app.blood"])
+        let _ = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [tmp.join("new_mod.blood")?]
+            git_changed: false
+            workspace_tree_changed: true
+        })
+        assert s.cached_workspace_files.is_none()
+
+        // 2. External .typo.toml change reloads config live
+        std.sys.write_text(cfg_path, "[editor]\ntheme = \"nord\"\nsoft_wrap = true\n")?
+        let cfg_changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [cfg_path.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert cfg_changed
+        assert s.config.theme == "nord"
+        assert s.config.soft_wrap
+
+        // 3. Git HEAD branch switch refreshes GitContext branch & gutter
+        std.sys.write_text(tmp.join(".git/HEAD")?, "ref: refs/heads/live-watch\n")?
+        let git_changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: []
+            git_changed: true
+            workspace_tree_changed: false
+        })
+        assert git_changed
+        assert s.git_ctx.branch == "live-watch"
+        assert s.message.contains("live-watch")
+
+        // 4. Watcher Unavailable degrades gracefully and records in *messages*
+        let _ = s.apply_watch_event(WatchEvent.Unavailable { reason: "inotify limit reached" })
+        assert messages_buffer_text(s).contains("inotify limit reached")
+    }
+}
+
+test "DaemonHub.apply_watch_event broadcasts auto-reloaded frames to all attached clients" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-watch-hub")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+        let fpath = tmp.join("shared.blood")?
+        std.sys.write_text(fpath, "first version of shared file\n")?
+
+        let hub = DaemonHub.new(EditorConfig.default_config(), "tok")
+        hub.session.workspace_root = root.clone()
+        hub.session.watch_root = root.clone()
+
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile(fpath.clone()))
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.OpenFile(fpath.clone()))
+
+        // External edit on disk
+        std.sys.write_text(fpath, "second\n")?
+        let deliveries = hub.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: [fpath.clone()]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert deliveries.len() == 2
+        for del in deliveries {
+            match del.msg {
+                typo.proto.ServerMsg.Frame(f) => {
+                    assert f.status.message.contains("Auto-reloaded")
+                    match f.layout {
+                        typo.proto.LayoutView.Leaf(pv) => {
+                            let line0 = ""
+                            for sp in pv.lines[0].spans {
+                                line0.push(sp.text)
+                            }
+                            assert line0.starts_with("second")
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "end-to-end live watch actor delivers external edits to Session and shuts down cleanly" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-watch-live")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+        let fpath = tmp.join("live_edit.blood")?
+        std.sys.write_text(fpath, "original content before external write\n")?
+
+        let session = Session.new()
+        session.workspace_root = root.clone()
+        session.watch_root = root.clone()
+        session.open_file(fpath)?
+        session.cached_workspace_files = .Some(["live_edit.blood"])
+
+        let ev_ch = std.sync.Channel.unbounded<WatchEvent>()
+        defer std.sync.Channel.release(move ev_ch)
+        let ev_tx = ev_ch.sink()
+        defer std.sync.Sink.release(move ev_tx)
+
+        let init_ch = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move init_ch)
+        let _ = init_ch.try_send(root.clone())
+
+        let stop_src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop_src)
+        let stop_tok = stop_src.token()
+        let wake_count = std.sync.Atomic.new<u64>(0u64)
+
+        scope {
+            let watcher_task = fork {
+                let wroot = init_ch.recv() ?? "."
+                let tx = ev_tx.share()
+                defer std.sync.Sink.release(move tx)
+                run_watch_actor(wroot, .None, stop_tok, tx) {
+                    let _ = wake_count.fetch_add(1u64, .Release)
+                }
+            }
+            defer std.tasks.Task.join_ok(move watcher_task)
+            defer stop_src.cancel()
+
+            // Give the background task a brief moment to attach inotify watches
+            std.sys.Clock.sleep(std.time.Duration { ns: 60000000i64 })
+
+            // Perform external modification AND create a new file in the watched temp directory
+            std.sys.write_text(fpath, "reloaded live via watch!\n")?
+            std.sys.write_text(tmp.join("brand_new.blood")?, "pub fn fresh() {}\n")?
+
+            let reloaded = false
+            let deadline_ns = std.sys.Clock.now() + 3000000000u64
+            while std.sys.Clock.now() < deadline_ns {
+                let drained: Vec<WatchEvent> = []
+                let _ = ev_ch.drain(mut drained)
+                for wev in move drained {
+                    let _ = session.apply_watch_event(move wev)
+                }
+                if active_buffer_text(session) == "reloaded live via watch!\n"
+                    && session.cached_workspace_files.is_none()
+                {
+                    reloaded = true
+                    break
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: 20000000i64 })
+            }
+
+            assert reloaded
+            assert wake_count.load(.Acquire) >= 1u64
+            assert session.message.contains("Auto-reloaded")
+            stop_src.cancel()
+        }
+    }
+}
+
+test "WatchEvent.Overflow rescans buffers/Git/cache and run_watch_actor degrades gracefully on invalid root" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-watch-ovf")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root = tmp.path()
+        let fpath = tmp.join("ovf.blood")?
+        std.sys.write_text(fpath, "before overflow\n")?
+
+        let s = Session.new()
+        s.workspace_root = root.clone()
+        s.watch_root = root.clone()
+        s.open_file(fpath)?
+        s.cached_workspace_files = .Some(["ovf.blood"])
+
+        // Overflow rescans all open clean buffers and clears workspace cache
+        std.sys.write_text(fpath, "after overflow rescan!\n")?
+        assert s.apply_watch_event(WatchEvent.Overflow)
+        assert active_buffer_text(s) == "after overflow rescan!\n"
+        assert s.cached_workspace_files.is_none()
+
+        // Invalid watch root emits WatchEvent.Unavailable cleanly and returns immediately without hanging
+        let ev_ch = std.sync.Channel.unbounded<WatchEvent>()
+        defer std.sync.Channel.release(move ev_ch)
+        let ev_tx = ev_ch.sink()
+        defer std.sync.Sink.release(move ev_tx)
+        let stop_src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move stop_src)
+        let woke = false
+        let missing = tmp.join("does-not-exist-dir")?
+        run_watch_actor(missing, .None, stop_src.token(), ev_tx) {
+            woke = true
+        }
+        assert woke
+        let drained: Vec<WatchEvent> = []
+        let _ = ev_ch.drain(mut drained)
+        assert drained.len() == 1
+        match drained[0] {
+            WatchEvent.Unavailable { reason } => assert !reason.is_empty()
+            _ => assert false
+        }
+    }
+}

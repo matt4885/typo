@@ -802,3 +802,211 @@ test "TestApp renders picker and prompt inputs with mid-string cursor" {
     }
     assert app.contains("Goto line: 1234")
 }
+
+test "TestApp renders soft-wrapped continuation rows without repeating line numbers or git signs" {
+    let l1_a: Vec<typo.proto.StyledSpan> = []
+    l1_a.push(span("alpha beta", .Normal))
+    let l1_b: Vec<typo.proto.StyledSpan> = []
+    l1_b.push(span("gamma delta", .Normal))
+    let l2: Vec<typo.proto.StyledSpan> = []
+    l2.push(span("next line", .Normal))
+
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine { line_number: 1, is_continuation: false, gutter: .Added, diag: .None, spans: move l1_a })
+    lines.push(typo.proto.VisibleLine { line_number: 1, is_continuation: true, gutter: .Added, diag: .Error, spans: move l1_b })
+    lines.push(typo.proto.VisibleLine { line_number: 2, is_continuation: false, gutter: .None, diag: .None, spans: move l2 })
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 40
+        rows: 5
+        line_numbers: .Absolute
+        show_git_gutter: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("wrap.blood", false, move lines)
+        status: typo.proto.StatusModel {
+            buffer_name: "wrap.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(40, 5)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.row(0).starts_with("▎   1 alpha beta")
+    assert app.row(1).starts_with("    ↪ gamma delta")
+    assert !app.row(1).contains("▎")
+    assert !app.row(1).contains("●")
+    assert app.row(2).starts_with("    2 next line")
+}
+
+test "TestApp middle-ellipsis truncation via ui.tokens.fit on tabs, split headers, statusline, and picker rows" {
+    let long_path = "pkg/typo/server/session/pickers.blood"
+
+    // 1. Narrow viewport (38 cols): long buffer tab + long statusline buffer name use middle ellipsis
+    let tabs: Vec<typo.proto.BufferTab> = []
+    tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 1 }, name: "*scratch*", dirty: false, active: false })
+    tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 2 }, name: long_path.clone(), dirty: true, active: true })
+
+    let narrow_frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 38
+        rows: 6
+        line_numbers: .Absolute
+        show_git_gutter: false
+        theme_name: "tokyo-night"
+        tabs: move tabs
+        layout: make_leaf_layout(long_path, true, [])
+        status: typo.proto.StatusModel {
+            buffer_name: long_path.clone()
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(38, 6)
+    let _ = app.draw { mut v =>
+        draw_frame(narrow_frame, mut v)
+    }
+    let tab_row = app.row(0)
+    assert tab_row.contains("*scratch*")
+    assert tab_row.contains("…")
+    assert tab_row.contains(".blood*")
+
+    let status_row = app.row(5)
+    assert status_row.contains("…")
+    assert status_row.contains(".blood")
+    assert status_row.contains("[blood]")
+    assert status_row.contains("1:1")
+
+    // 2. Vertical split pane headers truncate long path in middle while keeping filename suffix & cursor pos
+    let kids: Vec<typo.proto.LayoutView> = []
+    kids.push(make_leaf_layout(long_path, true, []))
+    kids.push(typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 2 }
+        active: false
+        buffer_name: "pkg/typo/server/session/commands.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 9, col: 4 }
+        selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
+        lines: []
+    }))
+    let split_frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 2 }
+        cols: 56
+        rows: 8
+        line_numbers: .Absolute
+        show_git_gutter: false
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
+        status: typo.proto.StatusModel {
+            buffer_name: long_path.clone()
+            dirty: true
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let split_app = tui.TestApp.new_mono<UiMsg>(56, 8)
+    let _ = split_app.draw { mut v =>
+        draw_frame(split_frame, mut v)
+    }
+    let hdr_row = split_app.row(0)
+    assert hdr_row.contains("…")
+    assert hdr_row.contains("blood")
+    assert hdr_row.contains("9:4")
+
+    // 3. Narrow floating picker candidate row truncates long file path in middle & keeps filename suffix
+    let rows: Vec<typo.proto.PickerRow> = []
+    rows.push(typo.proto.PickerRow {
+        label: "pkg/typo/server/session/pickers.blood"
+        detail: ""
+        badge: ""
+        match_positions: [0, 1, 2, 24, 25, 26]
+    })
+    let picker_frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 3 }
+        cols: 36
+        rows: 12
+        line_numbers: .Absolute
+        show_git_gutter: false
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("*scratch*", false, [])
+        status: typo.proto.StatusModel {
+            buffer_name: "*scratch*"
+            dirty: false
+            mode_name: "fundamental"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .Some(typo.proto.PickerOverlay {
+            title: "Project Files"
+            query: "pkgpic"
+            total_count: 1
+            matched_count: 1
+            selected: 0
+            scroll_offset: 0
+            rows: move rows
+            preview: .None
+        })
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let papp = tui.TestApp.new_mono<UiMsg>(36, 12)
+    let _ = papp.draw { mut v =>
+        draw_frame(picker_frame, mut v)
+    }
+    let rendered = papp.text()
+    assert rendered.contains("…")
+    assert rendered.contains("pkg/")
+    assert rendered.contains(".blood")
+}

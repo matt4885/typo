@@ -160,11 +160,22 @@ priv fn forward_lsp_outbox(
     }
 }
 
-/// Run the standalone in-process TUI editor (`typo [FILES...]`) with live background LSP support.
+priv fn forward_picker_outbox(
+    mut session: typo.server.Session,
+    to_picker_tx: std.sync.Sink<typo.server.PickerSearchReq>,
+) {
+    let items = session.drain_picker_outbox()
+    for req in move items {
+        let _ = to_picker_tx.try_send(move req)
+    }
+}
+
+/// Run the standalone in-process TUI editor (`typo [FILES...]`) with live background LSP and watcher support.
 priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
+    std.sys.Clock,
     std.tasks.Tasks,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
@@ -177,6 +188,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let session = typo.server.Session.new_with_config(move cfg_res.config)
     session.user_config_path = move user_cfg
     session.debounce_enabled = true
+    session.async_picker_enabled = true
     if cfg_res.warning is .Some(warn) {
         session.message = move warn
     }
@@ -220,6 +232,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let waker = wch.waker()
 
     let workspace_abs = std.sys.Env.var("PWD") ?? "."
+    session.watch_root = workspace_abs.clone()
     // Launch Blood LSP automatically when inside a Blood workspace or editing a `.blood` file
     let start_lsp_lang = for b in session.buffers {
         if b.path.is_some() {
@@ -245,6 +258,31 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     defer std.sync.Channel.release(move from_lsp_ch)
     let from_lsp_tx = from_lsp_ch.sink()
     defer std.sync.Sink.release(move from_lsp_tx)
+
+    let to_picker_ch = std.sync.Channel.new<typo.server.PickerSearchReq>(64)
+    defer std.sync.Channel.release(move to_picker_ch)
+    let to_picker_tx = to_picker_ch.sink()
+    defer std.sync.Sink.release(move to_picker_tx)
+
+    let from_picker_ch = std.sync.Channel.new<typo.server.PickerSearchEvent>(32)
+    defer std.sync.Channel.release(move from_picker_ch)
+    let from_picker_tx = from_picker_ch.sink()
+    defer std.sync.Sink.release(move from_picker_tx)
+
+    let from_watch_ch = std.sync.Channel.new<typo.server.WatchEvent>(64)
+    defer std.sync.Channel.release(move from_watch_ch)
+    let from_watch_tx = from_watch_ch.sink()
+    defer std.sync.Sink.release(move from_watch_tx)
+
+    let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
+    defer std.sync.Channel.release(move watch_init_ch)
+    let _ = watch_init_ch.try_send((
+        workspace_abs.clone(),
+        typo.server.watch_config_dir_for(session.user_config_path, workspace_abs),
+    ))
+    let watch_cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move watch_cancel)
+    let watch_stop_tok = watch_cancel.token()
 
     let lsp_spec_opt: Option<typo.server.LspServerConfig> = if !start_lsp_lang.is_empty() {
         session.config.lsp_for_lang(start_lsp_lang)
@@ -297,6 +335,32 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         }
         defer std.tasks.Task.join_ok(move lsp_task)
 
+        let picker_task = fork {
+            let pev_tx = from_picker_tx.share()
+            defer std.sync.Sink.release(move pev_tx)
+            typo.server.run_picker_search_actor(to_picker_ch, pev_tx) {
+                let _ = waker.wake()
+            }
+        }
+        defer std.tasks.Task.join_ok(move picker_task)
+
+        let watch_task = fork {
+            let init_opt: Option<(str, Option<str>)> = try {
+                .Some(watch_init_ch.recv()?)
+            } catch {
+                std.sync.ChannelClosed => .None
+            }
+            if init_opt is .Some(pair) {
+                let wev_tx = from_watch_tx.share()
+                defer std.sync.Sink.release(move wev_tx)
+                typo.server.run_watch_actor(pair.0, pair.1, watch_stop_tok, wev_tx) {
+                    let _ = waker.wake()
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move watch_task)
+        defer watch_cancel.cancel()
+
         if has_lsp {
             forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
         }
@@ -336,7 +400,32 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             if has_lsp {
                 forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
             }
-            if lsp_changed {
+
+            // Drain incoming async picker search/index results
+            let picker_changed = false
+            let drained_picker: Vec<typo.server.PickerSearchEvent> = []
+            let _ = from_picker_ch.drain(mut drained_picker)
+            for pev in move drained_picker {
+                if session.apply_picker_event(move pev) {
+                    picker_changed = true
+                }
+            }
+            forward_picker_outbox(mut session, to_picker_tx)
+
+            // Drain incoming live filesystem watcher events
+            let watch_changed = false
+            let drained_watch: Vec<typo.server.WatchEvent> = []
+            let _ = from_watch_ch.drain(mut drained_watch)
+            for wev in move drained_watch {
+                if session.apply_watch_event(move wev) {
+                    watch_changed = true
+                }
+            }
+            if watch_changed && has_lsp {
+                forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+            }
+
+            if lsp_changed || picker_changed || watch_changed {
                 frame = session.snapshot()
                 rt.mark_dirty()
             }
@@ -409,6 +498,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                     if has_lsp {
                         forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
                     }
+                    forward_picker_outbox(mut session, to_picker_tx)
                     if session.has_pending_debounce() {
                         debounce_deadline_ns = h.now() + 150000000u64
                     } else {
@@ -434,6 +524,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         if has_lsp {
             let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.Shutdown)
         }
+        let _ = to_picker_tx.try_send(typo.server.PickerSearchReq.Shutdown)
     }
 
     let close_rc = terminal.Host.close(move h)

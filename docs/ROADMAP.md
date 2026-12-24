@@ -70,14 +70,14 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Full grapheme-cluster motion/deletion & wide-character display-column support (ZWJ/skin-tone emojis, CJK, literal `\t` expansion, exact mouse click & `sticky_col` alignment, CRLF `\r\n`)
   - [x] Rope B-tree uniform balancing, undo typing coalescing, multi-cursor safety (adjacent cursors, same-line kills, `M-s n` wraparound), backward kill prepend
   - [x] Dirty-buffer safety (`C-x C-c` / `C-x k` confirmation, `SaveAs` for `*scratch*`), paste routing into pickers/prompts/search, per-pane horizontal & vertical scrolling, dynamic line-number gutter, per-buffer cursor memory, vertical split dividers
-- [ ] **Remaining Polish (can fold into M3/M4)**:
+- [x] **Remaining Polish (can fold into M3/M4)**:
   - [x] Configurable color themes in `config.toml` + live Theme Picker (`C-x t` / `M-x theme`)
-  - [ ] Non-blocking, cancellable parallel grep & workspace indexing (`std.tasks.par_map_dynamic` + `scope` + `CancelToken`)
+  - [x] Non-blocking, cancellable parallel grep & workspace indexing (`std.tasks.par_map_dynamic` + `scope` + `CancelToken`)
   - [x] Replace hardcoded directory skip list in `picker.blood` with real `.gitignore`-aware project walking (`walk.Ignore`)
   - [x] Highlight matched characters in picker rows (`fuzzy.Matcher.match_indices`)
   - [x] Smart-case incremental search (`std.text.find_fold_from`) for `C-s` / `C-r`
   - [x] Typo-tolerant *"Did you mean?"* suggestions (`std.text.damerau_levenshtein`) for `config.toml` warnings and unknown `M-x` commands
-  - [ ] Optional soft line wrapping & middle-ellipsis truncation (`ui.tokens.wrap_break` / `next_wrapped_line` / `fit`)
+  - [x] Optional soft line wrapping & middle-ellipsis truncation (`ui.tokens.wrap_break` / `next_wrapped_line` / `fit`)
 
 ---
 
@@ -92,12 +92,12 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 - [x] **Syntax Highlighting & Themes**:
   - [x] Multi-language stateful syntax highlighting via Blood's `syntax` package (Blood, Rust, TypeScript/JS, Python, Shell, JSON, C/C++, SQL, Diff) + Markdown (including fenced code block delegation!) & TOML, emitting semantic `SyntaxTone` spans in `ViewFrame` and picker previews
   - [x] Built-in theme palette system (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `rose-pine`, `nord`, `one-light`) configurable via `config.toml` and live-switchable via `C-x t` / `M-x`
-  - [ ] Optional `tree_sitter` AST structural motions / text objects (expand selection to AST node, jump to function/struct)
+  - [x] Optional `tree_sitter` AST structural motions / text objects (expand selection to AST node, jump to function/struct)
 - [x] **Git Integration & `C-x v` Menu**:
   - [x] Native `git` + `diff` integration (zero shelling out!) for live colored gutter signs (`▎` Added/Modified, `▁` Deleted), statusline Git branch (`[git:main]`), and `C-x v` menu (`C-x v s` changed files picker with syntax-highlighted unified diff preview, `C-x v d` buffer diff, `C-x v ]` / `C-x v [` next/prev hunk, `C-x v r` refresh)
   - [x] Commit log picker `C-x v l` (`git.rev.Walk`)
-  - [ ] Incremental live Git gutter diffs (`diff.Differ`) and 3-way merge / external-edit conflict resolution (`diff.merge_lines_3way`)
-  - [ ] Live filesystem watcher (`watch`) for auto-reloading clean buffers on external edits and refreshing Git status / workspace index
+  - [x] Incremental live Git gutter diffs (`diff.Differ`) and 3-way merge / external-edit conflict resolution (`diff.merge_lines_3way`)
+  - [x] Live filesystem watcher (`watch`) for auto-reloading clean buffers on external edits and refreshing Git status / workspace index
 
 ---
 

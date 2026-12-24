@@ -1,6 +1,153 @@
 namespace typo.server
 
+priv fn is_async_picker_kind(kind: PickerKind) -> bool {
+    kind == .ProjectFiles || kind == .FindFile || kind == .ProjectGrep
+}
+
+priv fn clone_vec_str(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn clone_opt_vec_str(opt: Option<Vec<str>>) -> Option<Vec<str>> {
+    match opt {
+        .Some(v) => .Some(clone_vec_str(v))
+        .None => .None
+    }
+}
+
+priv fn vec_str_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn next_async_picker_req_id(mut s: Session) -> u64 {
+    s.next_picker_req_id = s.next_picker_req_id + 1
+    s.picker_req_id = s.next_picker_req_id
+    s.picker_req_id
+}
+
+priv fn cancel_active_picker_search(mut s: Session, force_cancel: bool) {
+    if s.async_picker_enabled && (s.picker_loading || (force_cancel && s.picker_req_id > 0)) {
+        let prev_id = s.picker_req_id
+        s.picker_outbox.push(PickerSearchReq.Cancel { req_id: prev_id })
+        s.next_picker_req_id = s.next_picker_req_id + 1
+        s.picker_req_id = s.next_picker_req_id
+    }
+    s.picker_loading = false
+}
+
+priv fn close_picker_and_cancel(mut s: Session) {
+    let was_async = match std.mem.take(mut s.picker) {
+        .Some(p) => is_async_picker_kind(p.kind)
+        .None => false
+    }
+    cancel_active_picker_search(mut s, was_async)
+}
+
+priv fn queue_async_project_grep(mut s: Session, mut p: PickerState) {
+    if p.query.is_empty() {
+        cancel_active_picker_search(mut s, true)
+        p.candidates.clear()
+        p.filtered.clear()
+        p.selected = 0
+        p.scroll_offset = 0
+        p.title = "Project Grep (M-s g)"
+        return
+    }
+    let rid = next_async_picker_req_id(mut s)
+    s.picker_loading = true
+    p.title = "Project grep (searching…)"
+    let hint = clone_opt_vec_str(s.cached_workspace_files)
+    s.picker_outbox.push(PickerSearchReq.GrepWorkspace {
+        req_id: rid
+        root: s.workspace_root.clone()
+        query: p.query.clone()
+        files_hint: move hint
+    })
+}
+
+/// Drain pending asynchronous picker requests queued for the background search actor.
+pub fn Session.drain_picker_outbox(mut s: Session) -> Vec<PickerSearchReq> {
+    std.mem.take(mut s.picker_outbox)
+}
+
+/// Apply an asynchronous `PickerSearchEvent` delivered by the background search actor.
+/// Stale events whose `req_id` does not match `s.picker_req_id` are discarded.
+pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) -> bool {
+    match move ev {
+        PickerSearchEvent.WorkspaceIndexed { req_id, files } => {
+            if req_id != s.picker_req_id {
+                return false
+            }
+            let same_as_cached = match s.cached_workspace_files {
+                .Some(prev) => vec_str_eq(prev, files)
+                .None => false
+            }
+            s.cached_workspace_files = .Some(clone_vec_str(files))
+            s.picker_loading = false
+            if std.mem.take(mut s.picker) is .Some(p) {
+                if p.kind == .ProjectFiles || p.kind == .FindFile {
+                    let base_title = if p.kind == .ProjectFiles {
+                        "Project Files (C-x p f)"
+                    } else {
+                        "Find File (C-x C-f)"
+                    }
+                    p.title = move base_title
+                    if !same_as_cached || p.candidates.is_empty() {
+                        p.candidates = build_file_picker_candidates(s.workspace_root, files)
+                        p.refilter()
+                    }
+                    s.picker = .Some(move p)
+                    s.rev = typo.core.Revision.next(s.rev)
+                    return true
+                }
+                s.picker = .Some(move p)
+            }
+            false
+        }
+        PickerSearchEvent.GrepResults { req_id, query: _, candidates } => {
+            if req_id != s.picker_req_id {
+                return false
+            }
+            s.picker_loading = false
+            if std.mem.take(mut s.picker) is .Some(p) {
+                if p.kind == .ProjectGrep {
+                    p.title = "Project Grep (M-s g)"
+                    p.candidates = move candidates
+                    p.filtered.clear()
+                    let i: u64 = 0
+                    while i < p.candidates.len() {
+                        p.filtered.push(RankedCandidate { index: i, score: 0 })
+                        i = i + 1
+                    }
+                    p.selected = 0
+                    p.scroll_offset = 0
+                    s.picker = .Some(move p)
+                    s.rev = typo.core.Revision.next(s.rev)
+                    return true
+                }
+                s.picker = .Some(move p)
+            }
+            false
+        }
+    }
+}
+
 priv fn open_command_palette(mut s: Session) {
+    cancel_active_picker_search(mut s, false)
     let cmds = typo.core.builtin_commands()
     let cands: Vec<PickerCandidate> = []
     for c in cmds {
@@ -68,29 +215,41 @@ priv fn open_buffer_picker(mut s: Session) {
 }
 
 priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { std.sys.Fs } {
-    let files = walk_workspace_files(s.workspace_root)
-    let cands: Vec<PickerCandidate> = []
-    for rel in files {
-        let target = if s.workspace_root == "." || s.workspace_root.is_empty() {
-            rel.clone()
-        } else {
-            std.path.join(s.workspace_root, rel)
-        }
-        cands.push(PickerCandidate {
-            label: rel.clone()
-            detail: ""
-            badge: ""
-            search_text: rel.clone()
-            target_path: .Some(move target)
-            target_buffer: .None
-            target_line: 0
-            target_col_u16: 0
-            target_command: .None
-            target_theme: .None
-            kill_index: .None
-            preview_text: .None
+    cancel_active_picker_search(mut s, false)
+    if s.async_picker_enabled {
+        let rid = next_async_picker_req_id(mut s)
+        s.picker_loading = true
+        s.picker_outbox.push(PickerSearchReq.IndexWorkspace {
+            req_id: rid
+            root: s.workspace_root.clone()
         })
+        let (cands, display_title): (Vec<PickerCandidate>, str) = match s.cached_workspace_files {
+            .Some(cached) => (build_file_picker_candidates(s.workspace_root, cached), title.clone())
+            .None => {
+                let loading_title = if kind == .ProjectFiles {
+                    "Project files (indexing…)"
+                } else {
+                    "Find file (indexing…)"
+                }
+                let empty_cands: Vec<PickerCandidate> = []
+                (move empty_cands, move loading_title)
+            }
+        }
+        let p = PickerState {
+            kind: kind
+            title: move display_title
+            query: ""
+            candidates: move cands
+            filtered: []
+            selected: 0
+            scroll_offset: 0
+        }
+        p.refilter()
+        s.picker = .Some(move p)
+        return
     }
+    let files = walk_workspace_files(s.workspace_root)
+    let cands = build_file_picker_candidates(s.workspace_root, files)
     let p = PickerState {
         kind: kind
         title: title.clone()
@@ -105,6 +264,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
 }
 
 priv fn open_project_grep_picker(mut s: Session) {
+    cancel_active_picker_search(mut s, false)
     let p = PickerState {
         kind: .ProjectGrep
         title: "Project Grep (M-s g)"
@@ -381,9 +541,13 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
                 .Some(ov) => .Some(ov.clone())
                 .None => .None
             }
+            let prev_rev = s.buffers[bidx].rev
             s.buffers[bidx] = typo.core.Buffer.from_file(bid, path, content)
             s.buffers[bidx].language_override = move prev_lang
+            s.buffers[bidx].rev = typo.core.Revision.next(prev_rev)
             record_disk_meta(mut s, bid, path)
+            record_disk_base(mut s, bid, content)
+            let _ = s.external_warned_meta.remove(bid.raw)
             s.confirm_overwrite_pending = false
             let pidx = s.layout.active_index()
             clamp_pane_selections(mut s, pidx)
@@ -392,6 +556,121 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
             queue_lsp_sync_for_buffer(mut s, bidx, false)
             log_message(mut s, "Reverted ${path} from disk")
         }
+    }
+}
+
+priv fn clamp_char_boundary_str(s: str, off: u64) -> u64 {
+    if off >= s.len() {
+        return s.len()
+    }
+    let cur = off
+    while cur > 0 && (s.byte(cur) & 0xC0u8) == 0x80u8 {
+        cur = cur - 1
+    }
+    cur
+}
+
+priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    if s.buffers[bidx].read_only {
+        s.message = "Active buffer is read-only"
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file on disk to merge"
+            return
+        }
+    }
+    if s.buffers[bidx].rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        s.message = "Buffer too large for 3-way merge (> 4 MB)"
+        return
+    }
+    let disk_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
+    }
+    let disk_text = match move disk_opt {
+        .Some(c) => c
+        .None => {
+            log_message(mut s, "Failed to read ${path} from disk for merge")
+            return
+        }
+    }
+    if disk_text.len() > MAX_GIT_DIFF_BYTES {
+        s.message = "File on disk too large for 3-way merge (> 4 MB)"
+        return
+    }
+    let base_bytes = match s.disk_base.get_cloned(bid.raw) {
+        .Some(b) => b
+        .None => {
+            s.message = "No synced base snapshot available for ${path}"
+            return
+        }
+    }
+    let disk_bytes = std.bytes.of_str(disk_text)
+    if std.bytes.eq(base_bytes.view_of(), disk_bytes.view_of()) {
+        record_disk_meta(mut s, bid, path)
+        s.confirm_overwrite_pending = false
+        log_message(mut s, "No external changes on disk for ${path}")
+        return
+    }
+
+    let cur_text = s.buffers[bidx].rope.to_str()
+    let cur_bytes = std.bytes.of_str(cur_text)
+    let merged = merge_external_change_3way(
+        base_bytes.view_of(),
+        cur_bytes.view_of(),
+        disk_bytes.view_of(),
+        "buffer (unsaved)",
+        "disk (external)",
+    )
+
+    if merged.merged_text != cur_text {
+        let pidx = s.layout.active_index()
+        let active_pid = s.layout.active
+        let before_sels = s.layout.panes[pidx].selections.clone_sels()
+        let target_off = if merged.conflicts > 0 {
+            std.text.find(merged.merged_text, "<<<<<<<") ?? 0u64
+        } else {
+            clamp_char_boundary_str(merged.merged_text, before_sels.primary_sel().head)
+        }
+        let after_sels = typo.core.Selections.single(target_off)
+        let cur_len = s.buffers[bidx].rope.byte_len()
+        let cs = typo.core.ChangeSet.single(0, cur_len, move merged.merged_text)
+        let applied = try {
+            s.buffers[bidx].apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command)?
+            true
+        } catch {
+            typo.core.Error.OutOfBounds { .. }
+            | typo.core.Error.InvalidCharBoundary { .. }
+            | typo.core.Error.InvalidRange { .. }
+            | typo.core.Error.UnsortedEdits
+            | typo.core.Error.OverlappingEdits => false
+        }
+        if !applied {
+            log_message(mut s, "Failed to apply 3-way merge to ${path}")
+            return
+        }
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, bid, active_pid)
+        ensure_cursor_visible(mut s)
+    }
+
+    record_disk_meta(mut s, bid, path)
+    s.disk_base.insert(bid.raw, move disk_bytes)
+    let _ = s.external_warned_meta.remove(bid.raw)
+    s.confirm_overwrite_pending = false
+    refresh_visible_git_diffs(mut s)
+    queue_lsp_sync_for_buffer(mut s, bidx, false)
+
+    if merged.conflicts == 0 {
+        log_message(mut s, "Merged external changes cleanly (0 conflicts)")
+    } else {
+        log_message(mut s, "Merged external changes with ${merged.conflicts} conflict(s) — review markers before saving")
     }
 }
 
@@ -726,6 +1005,7 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
         .Some(v) => v
         .None => return
     }
+    cancel_active_picker_search(mut s, is_async_picker_kind(p.kind))
     if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
         if cand.action_index is .Some(aidx) {

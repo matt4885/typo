@@ -717,6 +717,7 @@ priv fn open_file_in_background(mut s: Session, path: str) -> Option<u64> needs 
     let bidx = s.buffers.len()
     s.buffers.push(move buf)
     record_disk_meta(mut s, id, target)
+    record_disk_base(mut s, id, content)
     queue_lsp_sync_for_buffer(mut s, bidx, true)
     .Some(bidx)
 }

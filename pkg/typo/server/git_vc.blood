@@ -21,11 +21,17 @@ pub struct GitCommitSummary {
     pub detail_text: str
 }
 
+pub struct ExternalMergeResult {
+    pub merged_text: str
+    pub conflicts: u64
+}
+
 pub struct GitContext {
     pub branch: str
     pub repo_root: str
     pub loaded: bool
     priv head_blobs: Map<str, Vec<u8>>
+    priv differs: Map<str, diff.Differ>
     priv diff_cache: Map<u64, GitBufferDiff>
 }
 
@@ -35,13 +41,14 @@ pub fn GitContext.new() -> GitContext {
         repo_root: ""
         loaded: false
         head_blobs: Map.new<str, Vec<u8>>()
+        differs: Map.new<str, diff.Differ>()
         diff_cache: Map.new<u64, GitBufferDiff>()
     }
 }
 
-/// Compute per-line Git gutter markers (`Added`, `Modified`, `Deleted`) and 0-based hunk start lines
-/// by diffing `base_bytes` (HEAD) against `current_bytes` (live buffer).
-pub fn compute_gutter_diff(base_bytes: [u8], current_bytes: [u8], line_count: u64, rev: u64) -> GitBufferDiff {
+/// Build per-line Git gutter markers (`Added`, `Modified`, `Deleted`) and 0-based hunk start lines
+/// from a precomputed `diff.Edit` script (such as `diff.Differ.edits()` or `diff.diff_lines()`).
+pub fn compute_gutter_diff_from_edits(edits: [diff.Edit], line_count: u64, rev: u64) -> GitBufferDiff {
     let lc = if line_count == 0 { 1 } else { line_count }
     let marks: Vec<typo.proto.GutterMark> = []
     let i: u64 = 0
@@ -50,7 +57,6 @@ pub fn compute_gutter_diff(base_bytes: [u8], current_bytes: [u8], line_count: u6
         i = i + 1
     }
     let hunks: Vec<u64> = []
-    let edits = diff.diff_lines(base_bytes, current_bytes)
     let n = edits.len()
     let idx: u64 = 0
     while idx < n {
@@ -93,6 +99,42 @@ pub fn compute_gutter_diff(base_bytes: [u8], current_bytes: [u8], line_count: u6
         }
     }
     GitBufferDiff { marks: move marks, hunks: move hunks, rev: rev }
+}
+
+/// Incrementally update a reusable `diff.Differ` with `current_bytes` and compute gutter marks/hunks.
+pub fn update_gutter_diff(mut differ: diff.Differ, current_bytes: [u8], line_count: u64, rev: u64) -> GitBufferDiff {
+    differ.update(current_bytes, diff.Algorithm.Standard)
+    compute_gutter_diff_from_edits(differ.edits(), line_count, rev)
+}
+
+/// Compute per-line Git gutter markers (`Added`, `Modified`, `Deleted`) and 0-based hunk start lines
+/// by diffing `base_bytes` (HEAD) against `current_bytes` (live buffer).
+pub fn compute_gutter_diff(base_bytes: [u8], current_bytes: [u8], line_count: u64, rev: u64) -> GitBufferDiff {
+    let edits = diff.diff_lines(base_bytes, current_bytes)
+    compute_gutter_diff_from_edits(edits.view_of(), line_count, rev)
+}
+
+/// Perform a 3-way line merge between `ours` (unsaved buffer), `theirs` (current file on disk),
+/// and `base` (last-synced disk snapshot) using `diff.merge_lines_3way` with `Zdiff3` markers.
+pub fn merge_external_change_3way(
+    base: [u8],
+    ours: [u8],
+    theirs: [u8],
+    label_ours: str,
+    label_theirs: str,
+) -> ExternalMergeResult {
+    let opts = diff.Merge3Options {
+        marker_size: 7
+        style: diff.ConflictStyle.Zdiff3
+        base_label: "base"
+        ours_label: label_ours.clone()
+        theirs_label: label_theirs.clone()
+    }
+    let res = diff.merge_lines_3way(base, ours, theirs, opts)
+    ExternalMergeResult {
+        merged_text: std.text.from_utf8_lossy(res.bytes.view_of())
+        conflicts: res.conflicts
+    }
 }
 
 pub fn format_buffer_unified_diff(path: str, base_bytes: [u8], current_bytes: [u8]) -> str {
@@ -143,6 +185,7 @@ priv fn read_head_blob_from_repo(repo: git.Repo, rel_path: str) -> Option<Vec<u8
 
 pub fn GitContext.refresh(mut gc: GitContext, workspace_root: str) needs { std.sys.Fs } {
     gc.head_blobs = Map.new<str, Vec<u8>>()
+    gc.differs = Map.new<str, diff.Differ>()
     gc.diff_cache = Map.new<u64, GitBufferDiff>()
     gc.loaded = true
     match discover_repo(workspace_root) {
@@ -159,6 +202,14 @@ pub fn GitContext.refresh(mut gc: GitContext, workspace_root: str) needs { std.s
             }
         }
     }
+}
+
+pub fn GitContext.evict_buffer(mut gc: GitContext, buffer_id: u64) {
+    let _ = gc.diff_cache.remove(buffer_id)
+}
+
+pub fn GitContext.cached_differ_count(gc: GitContext) -> u64 {
+    gc.differs.len()
 }
 
 pub fn GitContext.ensure_loaded(mut gc: GitContext, workspace_root: str) needs { std.sys.Fs } {
@@ -203,7 +254,8 @@ pub fn GitContext.cached_mark_at(gc: GitContext, buffer_id: u64, line_idx: u64) 
 /// editing multi-megabyte files inside a Git repo stays instant.
 priv const MAX_GIT_DIFF_BYTES: u64 = 4194304
 
-/// Update and return cached `GitBufferDiff` for `buf` (recomputed only when `buf.rev` changes).
+/// Update and return cached `GitBufferDiff` for `buf` (recomputed only when `buf.rev` changes),
+/// reusing a per-file `diff.Differ` instance initialized once from the HEAD blob.
 pub fn GitContext.buffer_diff(
     mut gc: GitContext,
     workspace_root: str,
@@ -226,18 +278,39 @@ pub fn GitContext.buffer_diff(
             return .Some(GitBufferDiff { marks: move marks, hunks: move hunks, rev: cached.rev })
         }
     }
-    let base = match gc.head_blob_for(workspace_root, path) {
-        .Some(b) => b
-        .None => return .None
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return .None
+    }
+    let rel = rel_path_in_repo(gc.repo_root, path)
+    if !gc.differs.contains_str(rel) {
+        let base = match gc.head_blob_for(workspace_root, path) {
+            .Some(b) => b
+            .None => return .None
+        }
+        if base.len() > MAX_GIT_DIFF_BYTES {
+            gc.diff_cache.insert(buf.id.raw, GitBufferDiff { marks: [], hunks: [], rev: buf.rev.value })
+            return .None
+        }
+        gc.differs.insert(rel.clone(), diff.Differ.new(move base))
     }
     let cur_bytes = std.bytes.of_str(buf.rope.to_str())
-    let computed = compute_gutter_diff(base.view_of(), cur_bytes.view_of(), buf.rope.line_count(), buf.rev.value)
+    let lc = buf.rope.line_count()
+    let rev = buf.rev.value
+    let computed_opt: Option<GitBufferDiff> = .None
+    let _ = gc.differs.modify(rel, { mut d =>
+        computed_opt = .Some(update_gutter_diff(mut d, cur_bytes.view_of(), lc, rev))
+    })
+    let computed = match move computed_opt {
+        .Some(c) => c
+        .None => return .None
+    }
     let marks_copy: Vec<typo.proto.GutterMark> = []
     for m in computed.marks { marks_copy.push(m) }
     let hunks_copy: Vec<u64> = []
     for h in computed.hunks { hunks_copy.push(h) }
     gc.diff_cache.insert(buf.id.raw, move computed)
-    .Some(GitBufferDiff { marks: move marks_copy, hunks: move hunks_copy, rev: buf.rev.value })
+    .Some(GitBufferDiff { marks: move marks_copy, hunks: move hunks_copy, rev: rev })
 }
 
 /// List changed/untracked files in the Git repository along with live unified diffs against HEAD

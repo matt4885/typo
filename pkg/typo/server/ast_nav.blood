@@ -1,0 +1,2259 @@
+namespace typo.server
+
+pub const MAX_AST_BYTES: u64 = 2_097_152
+priv const MAX_BSTB_BYTES: u64 = 16_777_216
+
+@derive(Copy, Eq)
+pub enum AstBackend {
+    TreeSitter
+    Structural
+}
+
+@derive(Copy, Eq)
+pub enum AstNodeRole {
+    Other
+    Token
+    Expression
+    Statement
+    Block
+    Definition
+    Root
+}
+
+pub struct AstNodeSpan {
+    pub start: u64
+    pub end: u64
+    pub parent: Option<u64>
+    pub depth: u32
+    pub kind: str
+    pub role: AstNodeRole
+}
+
+pub struct AstTree {
+    pub nodes: Vec<AstNodeSpan>
+    pub backend: AstBackend
+    pub lang: str
+}
+
+pub struct AstOpResult {
+    pub selections: typo.core.Selections
+    pub changed: bool
+    pub label: str
+    pub backend: AstBackend
+}
+
+priv struct TsCompiledLang {
+    lang: tree_sitter.Language
+    all_nodes_query: tree_sitter.Query
+}
+
+pub struct CachedAst {
+    pub rev: u64
+    pub lang_mode: str
+    pub tree: AstTree
+}
+
+pub struct AstContext {
+    priv ts_langs: Map<str, TsCompiledLang>
+    priv probed_disk_langs: Set<str>
+    pub cache: Map<u64, CachedAst>
+    priv parser: tree_sitter.Parser
+    priv cursor: tree_sitter.QueryCursor
+}
+
+priv fn ast_query_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([
+        0x74u8, 0x79, 0x70, 0x6f, 0x2d, 0x61, 0x73, 0x74,
+        0x2d, 0x6e, 0x61, 0x76, 0x2d, 0x30, 0x31, 0x21,
+    ])
+}
+
+pub fn AstContext.new() -> AstContext {
+    let ctx = AstContext {
+        ts_langs: Map.new<str, TsCompiledLang>()
+        probed_disk_langs: Set.new<str>()
+        cache: Map.new<u64, CachedAst>()
+        parser: tree_sitter.parser_new()
+        cursor: tree_sitter.query_cursor_new()
+    }
+    let json_bstb = build_builtin_json_bstb()
+    let _ = ctx.register_grammar_bytes("json", json_bstb.view_of())
+    ctx
+}
+
+pub fn AstContext.evict_buffer(mut ctx: AstContext, buffer_id: u64) {
+    let _ = ctx.cache.remove(buffer_id)
+}
+
+pub fn AstContext.clear_cache(mut ctx: AstContext) {
+    ctx.cache = Map.new<u64, CachedAst>()
+}
+
+pub fn AstContext.reset_probed_grammars(mut ctx: AstContext) {
+    ctx.probed_disk_langs = Set.new<str>()
+    ctx.cache = Map.new<u64, CachedAst>()
+}
+
+pub fn AstContext.has_tree_sitter_grammar(ctx: AstContext, lang_mode: str) -> bool {
+    ctx.ts_langs.contains(lang_mode)
+}
+
+/// Compile and register a Tree-sitter `.bstb` v2 grammar table for `lang_mode` (e.g. `"json"`, `"blood"`, `"rust"`).
+pub fn AstContext.register_grammar_bytes(mut ctx: AstContext, lang_mode: str, data: [u8]) -> bool {
+    let compiled: Option<TsCompiledLang> = try {
+        let lang = tree_sitter.load_language(data)?
+        let q = tree_sitter.query_new_with_key(lang, "(_) @n", ast_query_sip_key())?
+        .Some(TsCompiledLang { lang: move lang, all_nodes_query: move q })
+    } catch {
+        tree_sitter.BadTable { .. } => .None
+        tree_sitter.BadQuery { .. } => .None
+    }
+    match move compiled {
+        .Some(entry) => {
+            ctx.ts_langs.insert(lang_mode.clone(), move entry)
+            ctx.cache = Map.new<u64, CachedAst>()
+            true
+        }
+        .None => false
+    }
+}
+
+priv fn grammar_filename_candidates(lang_mode: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if lang_mode == "c/c++" {
+        out.push("c.bstb")
+        out.push("cpp.bstb")
+    } else if !lang_mode.is_empty() {
+        out.push("${lang_mode}.bstb")
+    }
+    out
+}
+
+priv fn ensure_disk_grammar_probed(
+    mut ctx: AstContext,
+    lang_mode: str,
+    config: EditorConfig,
+    workspace_root: str,
+    user_config_path: str,
+) needs { std.sys.Fs } {
+    if ctx.ts_langs.contains(lang_mode) || ctx.probed_disk_langs.contains(lang_mode) {
+        return
+    }
+    let _ = ctx.probed_disk_langs.insert(lang_mode.clone())
+
+    // 1. Explicit [tree_sitter] paths in config.toml (last override wins)
+    let i = config.tree_sitter_grammars.len()
+    while i > 0 {
+        i = i - 1
+        if config.tree_sitter_grammars[i].lang == lang_mode {
+            let p = config.tree_sitter_grammars[i].path.clone()
+            if !p.is_empty() {
+                let bytes_opt: Option<std.bytes.Bytes> = try {
+                    .Some(std.sys.Fs.read_regular_bounded(p, MAX_BSTB_BYTES)?)
+                } catch {
+                    std.sys.IoError { .. } => .None
+                }
+                if bytes_opt is .Some(bytes) {
+                    if ctx.register_grammar_bytes(lang_mode, bytes.view_of()) {
+                        return
+                    }
+                }
+            }
+            break
+        }
+    }
+
+    // 2. Conventional workspace & user grammar directories
+    let candidates = grammar_filename_candidates(lang_mode)
+    let dirs: Vec<str> = []
+    if !workspace_root.is_empty() {
+        dirs.push(std.path.join(workspace_root, ".typo/grammars"))
+    }
+    if !user_config_path.is_empty() {
+        let cfg_dir_opt: Option<str> = try { .Some(std.path.parent(user_config_path)?) } catch { NotFound => .None }
+        if cfg_dir_opt is .Some(cfg_dir) {
+            if !cfg_dir.is_empty() {
+                dirs.push(std.path.join(cfg_dir, "grammars"))
+            }
+        }
+    }
+    for dir in dirs {
+        for fname in candidates {
+            let full = std.path.join(dir, fname)
+            if (std.sys.Fs.exists(full) ?? false) {
+                let bytes_opt: Option<std.bytes.Bytes> = try {
+                    .Some(std.sys.Fs.read_regular_bounded(full, MAX_BSTB_BYTES)?)
+                } catch {
+                    std.sys.IoError { .. } => .None
+                }
+                if bytes_opt is .Some(bytes) {
+                    if ctx.register_grammar_bytes(lang_mode, bytes.view_of()) {
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parse (or fetch cached) `AstTree` for `buf` using `tree_sitter` when a `.bstb` grammar is
+/// loaded for `lang_mode`, falling back seamlessly to the built-in structural AST parser.
+pub fn AstContext.parse_text(mut ctx: AstContext, lang_mode: str, text: str) -> Option<AstTree> {
+    if text.len() > MAX_AST_BYTES {
+        return .None
+    }
+    let bytes = std.bytes.of_str(text)
+    if ctx.ts_langs.get_view(lang_mode) is .Some(ts_entry) {
+        let tree = parse_with_tree_sitter(mut ctx.parser, mut ctx.cursor, ts_entry, lang_mode, bytes.view_of())
+        return .Some(move tree)
+    }
+    .Some(parse_structural_ast(lang_mode, bytes.view_of()))
+}
+
+pub fn AstContext.ensure_buffer_tree(
+    mut ctx: AstContext,
+    buf: typo.core.Buffer,
+    lang_mode: str,
+    config: EditorConfig,
+    workspace_root: str,
+    user_config_path: str,
+) -> bool needs { std.sys.Fs } {
+    if buf.rope.byte_len() > MAX_AST_BYTES {
+        let _ = ctx.cache.remove(buf.id.raw)
+        return false
+    }
+    ensure_disk_grammar_probed(mut ctx, lang_mode, config, workspace_root, user_config_path)
+    if ctx.cache.get_view(buf.id.raw) is .Some(cached) {
+        if cached.rev == buf.rev.value && cached.lang_mode == lang_mode {
+            return true
+        }
+    }
+    let text = buf.rope.to_str()
+    if ctx.parse_text(lang_mode, text) is .Some(tree) {
+        ctx.cache.insert(buf.id.raw, CachedAst {
+            rev: buf.rev.value
+            lang_mode: lang_mode.clone()
+            tree: move tree
+        })
+        true
+    } else {
+        false
+    }
+}
+
+// ============================================================================
+// Built-in Tree-sitter `.bstb` v2 Grammar for JSON (ABI 15)
+// ============================================================================
+// Symbols (19 total, token_count = 12):
+//   0: end       (hidden)
+//   1: string    (visible, named)
+//   2: number    (visible, named)
+//   3: true      (visible, named)
+//   4: false     (visible, named)
+//   5: null      (visible, named)
+//   6: {         (visible)
+//   7: }         (visible)
+//   8: [         (visible)
+//   9: ]         (visible)
+//  10: :         (visible)
+//  11: ,         (visible)
+//  12: document  (visible, named)
+//  13: _value    (hidden)
+//  14: object    (visible, named)
+//  15: array     (visible, named)
+//  16: pair      (visible, named)
+//  17: _pair_list (hidden)
+//  18: _val_list  (hidden)
+
+priv const BSTB_HDR_VERSION: u64 = 4
+priv const BSTB_HDR_ABI: u64 = 8
+priv const BSTB_HDR_SYMBOLS: u64 = 12
+priv const BSTB_HDR_TOKENS: u64 = 20
+priv const BSTB_HDR_STATES: u64 = 32
+priv const BSTB_HDR_LARGE_STATES: u64 = 36
+priv const BSTB_HDR_LEX_STATES: u64 = 52
+priv const BSTB_HDR_LEX_ASCII: u64 = 56
+priv const BSTB_HDR_ACTION_ENTRIES: u64 = 88
+priv const BSTB_HDR_ACTION_ITEMS: u64 = 92
+priv const BSTB_HDR_RLE_LEN: u64 = 104
+
+priv fn bstb_push_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u16_le(s.len().to_u16())
+    out.push_str(s)
+}
+
+priv fn bstb_push_rle(mut out: std.bytes.Bytes, cells: [u16]) -> u32 {
+    let words: u32 = 0
+    let i: u64 = 0
+    while i < cells.len() {
+        if cells[i] == 0u16 {
+            let cnt: u16 = 0
+            while i < cells.len() && cells[i] == 0u16 && cnt < 65535u16 {
+                cnt = cnt + 1u16
+                i = i + 1
+            }
+            out.push_u16_le(0u16)
+            out.push_u16_le(cnt)
+            words = words + 2u32
+        } else {
+            out.push_u16_le(cells[i])
+            words = words + 1u32
+            i = i + 1
+        }
+    }
+    words
+}
+
+priv fn bstb_push_action_entry(mut out: std.bytes.Bytes, start: u32, count: u8, reusable: u8) {
+    out.push_u32_le(start)
+    out.push_byte(count)
+    out.push_byte(reusable)
+    out.push_byte(0u8)
+    out.push_byte(0u8)
+}
+
+priv fn bstb_push_shift(mut out: std.bytes.Bytes, state: u16) {
+    out.push_byte(0u8) // WIRE_SHIFT
+    out.push_byte(0u8)
+    out.push_u16_le(state)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+}
+
+priv fn bstb_push_reduce(mut out: std.bytes.Bytes, sym: u16, cc: u8) {
+    out.push_byte(1u8) // WIRE_REDUCE
+    out.push_byte(cc)
+    out.push_u16_le(sym)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+}
+
+priv fn bstb_push_accept(mut out: std.bytes.Bytes) {
+    out.push_byte(2u8) // WIRE_ACCEPT
+    out.push_byte(0u8)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+}
+
+priv fn bstb_push_lex_state(
+    mut out: std.bytes.Bytes,
+    acc: u16,
+    eof_act: u16,
+    non_ascii: u16,
+    ascii_start: u32,
+    ascii_len: u32,
+) {
+    out.push_u16_le(acc)
+    out.push_u16_le(eof_act)
+    out.push_u16_le(non_ascii)
+    out.push_u16_le(0u16)
+    out.push_u32_le(0u32) // range_start
+    out.push_u32_le(0u32) // range_len
+    out.push_u32_le(ascii_start)
+    out.push_u32_le(ascii_len)
+}
+
+priv fn bstb_push_run(mut runs: std.bytes.Bytes, lo: u8, hi: u8, act: u16) {
+    runs.push_byte(lo)
+    runs.push_byte(hi)
+    runs.push_u16_le(act)
+}
+
+/// Build an authentic Tree-sitter ABI 15 `.bstb` v2 grammar table for JSON.
+pub fn build_builtin_json_bstb() -> std.bytes.Bytes {
+    let syms: u64 = 19
+    let states: u64 = 28
+
+    // Action indices (1-based; entry 0 is empty):
+    //  1..19: Shift actions:
+    //   1=S2, 2=S3, 3=S4, 4=S5, 5=S6, 6=S7, 7=S8, 8=S13, 9=S14,
+    //  10=S17, 11=S19, 12=S20, 13=S22, 14=S25, 15=S26
+    //  16..24: Reduce actions:
+    //  16=R(document=12, 1)
+    //  17=R(_value=13, 1)
+    //  18=R(object=14, 2)
+    //  19=R(object=14, 3)
+    //  20=R(array=15, 2)
+    //  21=R(array=15, 3)
+    //  22=R(pair=16, 3)
+    //  23=R(_pair_list=17, 1)
+    //  24=R(_pair_list=17, 3)
+    //  25=R(_val_list=18, 1)
+    //  26=R(_val_list=18, 3)
+    //  27=Accept
+    let cells = Vec.filled<u16>(states * syms, 0u16)
+
+    // Helper: set value-start shifts in states 1, 17, 8, 26
+    for vst in [1u64, 17, 8, 26] {
+        cells[vst * syms + 1] = 1u16  // string -> S2
+        cells[vst * syms + 2] = 2u16  // number -> S3
+        cells[vst * syms + 3] = 3u16  // true -> S4
+        cells[vst * syms + 4] = 4u16  // false -> S5
+        cells[vst * syms + 5] = 5u16  // null -> S6
+        cells[vst * syms + 6] = 6u16  // { -> S7
+        cells[vst * syms + 8] = 7u16  // [ -> S8
+        cells[vst * syms + 14] = 10u16 // goto object -> 10
+        cells[vst * syms + 15] = 11u16 // goto array -> 11
+    }
+
+    // State 1 gotos
+    cells[1 * syms + 12] = 12u16 // goto document -> 12
+    cells[1 * syms + 13] = 9u16  // goto _value -> 9
+
+    // States 2, 3, 4, 5, 6, 10, 11: _value -> atom/object/array
+    for rst in [2u64, 3, 4, 5, 6, 10, 11] {
+        cells[rst * syms + 0] = 17u16  // end
+        cells[rst * syms + 7] = 17u16  // }
+        cells[rst * syms + 9] = 17u16  // ]
+        cells[rst * syms + 11] = 17u16 // ,
+    }
+
+    // State 9: document -> _value .
+    cells[9 * syms + 0] = 16u16
+
+    // State 12: accept on EOF
+    cells[12 * syms + 0] = 27u16
+
+    // State 7: after '{'
+    cells[7 * syms + 7] = 8u16   // '}' -> S13
+    cells[7 * syms + 1] = 9u16   // string -> S14
+    cells[7 * syms + 16] = 15u16 // goto pair -> 15
+    cells[7 * syms + 17] = 16u16 // goto _pair_list -> 16
+
+    // State 13: object -> '{' '}' .
+    for la in [0u64, 7, 9, 11] { cells[13 * syms + la] = 18u16 }
+
+    // State 14: pair -> string . ':' _value
+    cells[14 * syms + 10] = 10u16 // ':' -> S17
+
+    // State 17: pair -> string ':' . _value
+    cells[17 * syms + 13] = 18u16 // goto _value -> 18
+
+    // State 18: pair -> string ':' _value .
+    cells[18 * syms + 7] = 22u16
+    cells[18 * syms + 11] = 22u16
+
+    // State 15: _pair_list -> pair .
+    cells[15 * syms + 7] = 23u16
+    cells[15 * syms + 11] = 23u16
+
+    // State 16: after _pair_list
+    cells[16 * syms + 7] = 11u16  // '}' -> S19
+    cells[16 * syms + 11] = 12u16 // ',' -> S20
+
+    // State 19: object -> '{' _pair_list '}' .
+    for la in [0u64, 7, 9, 11] { cells[19 * syms + la] = 19u16 }
+
+    // State 20: _pair_list -> _pair_list ',' . pair
+    cells[20 * syms + 1] = 9u16   // string -> S14
+    cells[20 * syms + 16] = 21u16 // goto pair -> 21
+
+    // State 21: _pair_list -> _pair_list ',' pair .
+    cells[21 * syms + 7] = 24u16
+    cells[21 * syms + 11] = 24u16
+
+    // State 8: after '['
+    cells[8 * syms + 9] = 13u16  // ']' -> S22
+    cells[8 * syms + 13] = 23u16 // goto _value -> 23
+    cells[8 * syms + 18] = 24u16 // goto _val_list -> 24
+
+    // State 22: array -> '[' ']' .
+    for la in [0u64, 7, 9, 11] { cells[22 * syms + la] = 20u16 }
+
+    // State 23: _val_list -> _value .
+    cells[23 * syms + 9] = 25u16
+    cells[23 * syms + 11] = 25u16
+
+    // State 24: after _val_list
+    cells[24 * syms + 9] = 14u16  // ']' -> S25
+    cells[24 * syms + 11] = 15u16 // ',' -> S26
+
+    // State 25: array -> '[' _val_list ']' .
+    for la in [0u64, 7, 9, 11] { cells[25 * syms + la] = 21u16 }
+
+    // State 26: _val_list -> _val_list ',' . _value
+    cells[26 * syms + 13] = 27u16 // goto _value -> 27
+
+    // State 27: _val_list -> _val_list ',' _value .
+    cells[27 * syms + 9] = 26u16
+    cells[27 * syms + 11] = 26u16
+
+    // Build Lexer DFA (29 states: 0..28)
+    //  0: start (skip whitespace, dispatch token starts, eof -> 1)
+    //  1: accept SYM_EOF (0)
+    //  2: string body (after '"'; non_ascii -> 2, '"' -> 4, '\\' -> 3, other -> 2)
+    //  3: string escape (any ASCII/non-ASCII -> 2)
+    //  4: accept string (1)
+    //  5: number minus (after '-'; '0'..'9' -> 6)
+    //  6: accept number (2); '0'..'9' -> 6, '.' -> 7, 'E'/'e' -> 9
+    //  7: number dot ('0'..'9' -> 8)
+    //  8: accept number (2); '0'..'9' -> 8, 'E'/'e' -> 9
+    //  9: number exp ('+'/'-' -> 10, '0'..'9' -> 11)
+    // 10: number exp sign ('0'..'9' -> 11)
+    // 11: accept number (2); '0'..'9' -> 11
+    // 12: 't' -> 13('r') -> 14('u') -> 15('e', accept true=3)
+    // 16: 'f' -> 17('a') -> 18('l') -> 19('s') -> 20('e', accept false=4)
+    // 21: 'n' -> 22('u') -> 23('l') -> 24('l', accept null=5)
+    // 25: accept '{' (6)
+    // 26: accept '}' (7)
+    // 27: accept '[' (8)
+    // 28: accept ']' (9)
+    // 29: accept ':' (10)
+    // 30: accept ',' (11)
+    let lex_states = std.bytes.Bytes.with_capacity(31 * 24)
+    let runs = std.bytes.Bytes.with_capacity(256)
+    let run_count: u32 = 0
+    let no_acc = tree_sitter.LEX_NO_ACCEPT
+    let no_tr = tree_sitter.LEX_NO_TRANS
+    let skip0 = tree_sitter.LEX_SKIP_FLAG // state 0 with SKIP flag
+
+    // State 0: start (runs strictly ascending by byte!)
+    let s0_start = run_count
+    bstb_push_run(mut runs, 9u8, 10u8, skip0)    // \t, \n
+    bstb_push_run(mut runs, 13u8, 13u8, skip0)   // \r
+    bstb_push_run(mut runs, 32u8, 32u8, skip0)   // space
+    bstb_push_run(mut runs, 34u8, 34u8, 2u16)    // '"' -> string body
+    bstb_push_run(mut runs, 44u8, 44u8, 30u16)   // ',' -> 30
+    bstb_push_run(mut runs, 45u8, 45u8, 5u16)    // '-' -> num minus
+    bstb_push_run(mut runs, 48u8, 57u8, 6u16)    // '0'..'9' -> num int
+    bstb_push_run(mut runs, 58u8, 58u8, 29u16)   // ':' -> 29
+    bstb_push_run(mut runs, 91u8, 91u8, 27u16)   // '[' -> 27
+    bstb_push_run(mut runs, 93u8, 93u8, 28u16)   // ']' -> 28
+    bstb_push_run(mut runs, 102u8, 102u8, 16u16) // 'f' -> false
+    bstb_push_run(mut runs, 110u8, 110u8, 21u16) // 'n' -> null
+    bstb_push_run(mut runs, 116u8, 116u8, 12u16) // 't' -> true
+    bstb_push_run(mut runs, 123u8, 123u8, 25u16) // '{' -> 25
+    bstb_push_run(mut runs, 125u8, 125u8, 26u16) // '}' -> 26
+    run_count = run_count + 15u32
+    bstb_push_lex_state(mut lex_states, no_acc, 1u16, no_tr, s0_start, 15u32)
+
+    // State 1: EOF
+    bstb_push_lex_state(mut lex_states, tree_sitter.SYM_EOF, no_tr, no_tr, 0u32, 0u32)
+
+    // State 2: string body (bytes 1..33 -> 2, 34 '"' -> 4, 35..91 -> 2, 92 '\\' -> 3, 93..127 -> 2; non_ascii -> 2)
+    let s2_start = run_count
+    bstb_push_run(mut runs, 1u8, 33u8, 2u16)
+    bstb_push_run(mut runs, 34u8, 34u8, 4u16)
+    bstb_push_run(mut runs, 35u8, 91u8, 2u16)
+    bstb_push_run(mut runs, 92u8, 92u8, 3u16)
+    bstb_push_run(mut runs, 93u8, 127u8, 2u16)
+    run_count = run_count + 5u32
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, 2u16, s2_start, 5u32)
+
+    // State 3: string escape (any byte 1..127 or non_ascii -> 2)
+    let s3_start = run_count
+    bstb_push_run(mut runs, 1u8, 127u8, 2u16)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, 2u16, s3_start, 1u32)
+
+    // State 4: accept string (1)
+    bstb_push_lex_state(mut lex_states, 1u16, no_tr, no_tr, 0u32, 0u32)
+
+    // State 5: minus -> '0'..'9' -> 6
+    let s5_start = run_count
+    bstb_push_run(mut runs, 48u8, 57u8, 6u16)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, s5_start, 1u32)
+
+    // State 6: int (accept 2); '.'->7, '0'..'9'->6, 'E'->9, 'e'->9
+    let s6_start = run_count
+    bstb_push_run(mut runs, 46u8, 46u8, 7u16)
+    bstb_push_run(mut runs, 48u8, 57u8, 6u16)
+    bstb_push_run(mut runs, 69u8, 69u8, 9u16)
+    bstb_push_run(mut runs, 101u8, 101u8, 9u16)
+    run_count = run_count + 4u32
+    bstb_push_lex_state(mut lex_states, 2u16, no_tr, no_tr, s6_start, 4u32)
+
+    // State 7: dot -> '0'..'9' -> 8
+    let s7_start = run_count
+    bstb_push_run(mut runs, 48u8, 57u8, 8u16)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, s7_start, 1u32)
+
+    // State 8: frac (accept 2); '0'..'9'->8, 'E'->9, 'e'->9
+    let s8_start = run_count
+    bstb_push_run(mut runs, 48u8, 57u8, 8u16)
+    bstb_push_run(mut runs, 69u8, 69u8, 9u16)
+    bstb_push_run(mut runs, 101u8, 101u8, 9u16)
+    run_count = run_count + 3u32
+    bstb_push_lex_state(mut lex_states, 2u16, no_tr, no_tr, s8_start, 3u32)
+
+    // State 9: exp -> '+'(43)->10, '-'(45)->10, '0'..'9'->11
+    let s9_start = run_count
+    bstb_push_run(mut runs, 43u8, 43u8, 10u16)
+    bstb_push_run(mut runs, 45u8, 45u8, 10u16)
+    bstb_push_run(mut runs, 48u8, 57u8, 11u16)
+    run_count = run_count + 3u32
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, s9_start, 3u32)
+
+    // State 10: exp sign -> '0'..'9' -> 11
+    let s10_start = run_count
+    bstb_push_run(mut runs, 48u8, 57u8, 11u16)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, s10_start, 1u32)
+
+    // State 11: exp digits (accept 2) -> '0'..'9' -> 11
+    let s11_start = run_count
+    bstb_push_run(mut runs, 48u8, 57u8, 11u16)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, 2u16, no_tr, no_tr, s11_start, 1u32)
+
+    // States 12..15: "true" (accept 3)
+    bstb_push_run(mut runs, 114u8, 114u8, 13u16) // 'r'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 117u8, 117u8, 14u16) // 'u'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 101u8, 101u8, 15u16) // 'e'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, 3u16, no_tr, no_tr, 0u32, 0u32)
+
+    // States 16..20: "false" (accept 4)
+    bstb_push_run(mut runs, 97u8, 97u8, 17u16) // 'a'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 108u8, 108u8, 18u16) // 'l'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 115u8, 115u8, 19u16) // 's'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 101u8, 101u8, 20u16) // 'e'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, 4u16, no_tr, no_tr, 0u32, 0u32)
+
+    // States 21..24: "null" (accept 5)
+    bstb_push_run(mut runs, 117u8, 117u8, 22u16) // 'u'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 108u8, 108u8, 23u16) // 'l'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_run(mut runs, 108u8, 108u8, 24u16) // 'l'
+    bstb_push_lex_state(mut lex_states, no_acc, no_tr, no_tr, run_count, 1u32)
+    run_count = run_count + 1u32
+    bstb_push_lex_state(mut lex_states, 5u16, no_tr, no_tr, 0u32, 0u32)
+
+    // States 25..30: single-char punctuation tokens 6..11
+    bstb_push_lex_state(mut lex_states, 6u16, no_tr, no_tr, 0u32, 0u32)  // '{'
+    bstb_push_lex_state(mut lex_states, 7u16, no_tr, no_tr, 0u32, 0u32)  // '}'
+    bstb_push_lex_state(mut lex_states, 8u16, no_tr, no_tr, 0u32, 0u32)  // '['
+    bstb_push_lex_state(mut lex_states, 9u16, no_tr, no_tr, 0u32, 0u32)  // ']'
+    bstb_push_lex_state(mut lex_states, 10u16, no_tr, no_tr, 0u32, 0u32) // ':'
+    bstb_push_lex_state(mut lex_states, 11u16, no_tr, no_tr, 0u32, 0u32) // ','
+
+    // Assemble BSTB v2 binary
+    let out = std.bytes.Bytes.with_capacity(2048)
+    out.push_str("BSTB")
+    out.push_u32_le(2u32)  // format version 2
+    out.push_u32_le(15u32) // ABI 15
+    out.resize(112, 0u8)
+    out.put_u32_le(BSTB_HDR_SYMBOLS, syms.to_u32())
+    out.put_u32_le(BSTB_HDR_TOKENS, 12u32)
+    out.put_u32_le(BSTB_HDR_STATES, states.to_u32())
+    out.put_u32_le(BSTB_HDR_LARGE_STATES, states.to_u32())
+    out.put_u32_le(BSTB_HDR_LEX_STATES, 31u32)
+    out.put_u32_le(BSTB_HDR_LEX_ASCII, run_count)
+    out.put_u32_le(BSTB_HDR_ACTION_ENTRIES, 28u32)
+    out.put_u32_le(BSTB_HDR_ACTION_ITEMS, 27u32)
+
+    bstb_push_str(mut out, "json")
+    let rle_len = bstb_push_rle(mut out, cells.view_of())
+    out.put_u32_le(BSTB_HDR_RLE_LEN, rle_len)
+
+    let vis: u8 = tree_sitter.META_VISIBLE
+    let vn: u8 = tree_sitter.META_VISIBLE | tree_sitter.META_NAMED
+    out.push_bytes([
+        0u8, vn, vn, vn, vn, vn, vis, vis, vis, vis, vis, vis,
+        vn, 0u8, vn, vn, vn, 0u8, 0u8,
+    ])
+    for sname in [
+        "end", "string", "number", "true", "false", "null",
+        "{", "}", "[", "]", ":", ",",
+        "document", "_value", "object", "array", "pair", "_pair_list", "_val_list",
+    ] {
+        bstb_push_str(mut out, sname)
+    }
+    // Field 0 (empty name)
+    bstb_push_str(mut out, "")
+
+    // Lex modes for all 28 states (all lex_state = 0)
+    for _ in 0..states {
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+    }
+
+    // 28 action entries: 0 = empty, 1..27 = single action items 0..26
+    bstb_push_action_entry(mut out, 0u32, 0u8, 0u8)
+    for ai in 0..27u32 {
+        bstb_push_action_entry(mut out, ai, 1u8, 1u8)
+    }
+
+    // 27 action items (15 shifts + 11 reduces + 1 accept)
+    for target in [2u16, 3, 4, 5, 6, 7, 8, 13, 14, 17, 19, 20, 22, 25, 26] {
+        bstb_push_shift(mut out, target)
+    }
+    bstb_push_reduce(mut out, 12u16, 1u8) // 16: document -> _value
+    bstb_push_reduce(mut out, 13u16, 1u8) // 17: _value -> ...
+    bstb_push_reduce(mut out, 14u16, 2u8) // 18: object -> '{' '}'
+    bstb_push_reduce(mut out, 14u16, 3u8) // 19: object -> '{' _pair_list '}'
+    bstb_push_reduce(mut out, 15u16, 2u8) // 20: array -> '[' ']'
+    bstb_push_reduce(mut out, 15u16, 3u8) // 21: array -> '[' _val_list ']'
+    bstb_push_reduce(mut out, 16u16, 3u8) // 22: pair -> string ':' _value
+    bstb_push_reduce(mut out, 17u16, 1u8) // 23: _pair_list -> pair
+    bstb_push_reduce(mut out, 17u16, 3u8) // 24: _pair_list -> _pair_list ',' pair
+    bstb_push_reduce(mut out, 18u16, 1u8) // 25: _val_list -> _value
+    bstb_push_reduce(mut out, 18u16, 3u8) // 26: _val_list -> _val_list ',' _value
+    bstb_push_accept(mut out)             // 27: Accept
+
+    out.push_bytes(lex_states.view_of())
+    out.push_bytes(runs.view_of())
+    out
+}
+
+// ============================================================================
+// Tree-sitter CST Extraction -> Unified AstTree
+// ============================================================================
+
+priv fn classify_ts_node_role(kind: str) -> AstNodeRole {
+    if kind == "source_file" || kind == "program" || kind == "document" || kind == "module" || kind == "translation_unit" {
+        return .Root
+    }
+    if kind == "function_item"
+        || kind == "function_declaration"
+        || kind == "function_definition"
+        || kind == "generator_function_declaration"
+        || kind == "method_definition"
+        || kind == "method_declaration"
+        || kind == "arrow_function"
+        || kind == "struct_item"
+        || kind == "struct_specifier"
+        || kind == "enum_item"
+        || kind == "enum_specifier"
+        || kind == "trait_item"
+        || kind == "impl_item"
+        || kind == "class_declaration"
+        || kind == "class_definition"
+        || kind == "class_specifier"
+        || kind == "interface_declaration"
+        || kind == "type_alias_declaration"
+        || kind == "type_item"
+        || kind == "mod_item"
+        || kind == "decorated_definition"
+        || kind == "macro_definition"
+        || kind == "test_item"
+        || kind == "pair"
+    {
+        return .Definition
+    }
+    if kind == "block"
+        || kind == "compound_statement"
+        || kind == "statement_block"
+        || kind == "object"
+        || kind == "array"
+        || kind == "arguments"
+        || kind == "parameters"
+        || kind == "formal_parameters"
+        || kind == "field_declaration_list"
+        || kind == "declaration_list"
+    {
+        return .Block
+    }
+    if kind.ends_with("_statement") || kind == "let_declaration" || kind == "statement" {
+        return .Statement
+    }
+    if kind.ends_with("_expression") || kind == "expression" {
+        return .Expression
+    }
+    if kind == "identifier"
+        || kind == "type_identifier"
+        || kind == "field_identifier"
+        || kind == "string"
+        || kind == "string_literal"
+        || kind == "number"
+        || kind == "number_literal"
+        || kind == "integer_literal"
+        || kind == "float_literal"
+        || kind == "true"
+        || kind == "false"
+        || kind == "null"
+        || kind == "comment"
+    {
+        return .Token
+    }
+    .Other
+}
+
+priv fn parse_with_tree_sitter(
+    mut parser: tree_sitter.Parser,
+    mut cursor: tree_sitter.QueryCursor,
+    ts_entry: TsCompiledLang,
+    lang_mode: str,
+    src: [u8],
+) -> AstTree {
+    let _ = tree_sitter.parser_set_scanner(mut parser, ts_entry.lang)
+    let ts_tree = tree_sitter.parse_fresh(mut parser, ts_entry.lang, src)
+    let raw: Vec<RawSpan> = []
+
+    if tree_sitter.tree_root(ts_tree).is_some() {
+        tree_sitter.query_cursor_exec_root(mut cursor, ts_tree)
+        loop {
+            match tree_sitter.query_cursor_next_capture(mut cursor, ts_entry.all_nodes_query, ts_tree, ts_entry.lang) {
+                .None => break
+                .Some(hit) => {
+                    let caps = tree_sitter.query_cursor_captures(cursor, hit.info)
+                    let cidx = hit.capture_index.to_u64()
+                    if cidx < caps.len() {
+                        let qn = caps[cidx].node
+                        if !qn.is_missing() && !qn.is_error() && qn.end_byte > qn.start_byte {
+                            let kname = match tree_sitter.lang_symbol_name(ts_entry.lang, qn.kind_symbol()) {
+                                .Some(bs) => std.text.from_utf8_lossy(bs)
+                                .None => "node"
+                            }
+                            let role = classify_ts_node_role(kname)
+                            raw.push(RawSpan {
+                                start: qn.start_byte.to_u64()
+                                end: qn.end_byte.to_u64()
+                                kind: move kname
+                                role: role
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    build_ast_tree_from_spans(move raw, src.len(), .TreeSitter, lang_mode)
+}
+
+// ============================================================================
+// Shared Canonical Tree Builder (O(N log N) sort + O(N) nesting stack)
+// ============================================================================
+
+priv struct RawSpan {
+    start: u64
+    end: u64
+    kind: str
+    role: AstNodeRole
+}
+
+priv fn role_priority(r: AstNodeRole) -> u8 {
+    match r {
+        AstNodeRole.Definition => 7u8
+        AstNodeRole.Root => 6u8
+        AstNodeRole.Block => 5u8
+        AstNodeRole.Statement => 4u8
+        AstNodeRole.Expression => 3u8
+        AstNodeRole.Other => 2u8
+        AstNodeRole.Token => 1u8
+    }
+}
+
+priv fn raw_span_less(a: RawSpan, b: RawSpan) -> bool {
+    if a.start != b.start {
+        return a.start < b.start
+    }
+    if a.end != b.end {
+        return a.end > b.end
+    }
+    role_priority(a.role) > role_priority(b.role)
+}
+
+priv fn sort_raw_spans(mut arr: Vec<RawSpan>) {
+    let n = arr.len()
+    if n <= 1 {
+        return
+    }
+    // Bottom-up merge sort (O(N log N), non-recursive, stable)
+    let width: u64 = 1
+    while width < n {
+        let out: Vec<RawSpan> = Vec.with_capacity(n)
+        let left: u64 = 0
+        while left < n {
+            let mid = if left + width < n { left + width } else { n }
+            let right = if left + width * 2 < n { left + width * 2 } else { n }
+            let i = left
+            let j = mid
+            while i < mid && j < right {
+                if raw_span_less(arr[j], arr[i]) {
+                    out.push(RawSpan { start: arr[j].start, end: arr[j].end, kind: arr[j].kind.clone(), role: arr[j].role })
+                    j = j + 1
+                } else {
+                    out.push(RawSpan { start: arr[i].start, end: arr[i].end, kind: arr[i].kind.clone(), role: arr[i].role })
+                    i = i + 1
+                }
+            }
+            while i < mid {
+                out.push(RawSpan { start: arr[i].start, end: arr[i].end, kind: arr[i].kind.clone(), role: arr[i].role })
+                i = i + 1
+            }
+            while j < right {
+                out.push(RawSpan { start: arr[j].start, end: arr[j].end, kind: arr[j].kind.clone(), role: arr[j].role })
+                j = j + 1
+            }
+            left = left + width * 2
+        }
+        arr = move out
+        width = width * 2
+    }
+}
+
+priv fn build_ast_tree_from_spans(
+    move raw: Vec<RawSpan>,
+    src_len: u64,
+    backend: AstBackend,
+    lang_mode: str,
+) -> AstTree {
+    let filtered: Vec<RawSpan> = Vec.with_capacity(raw.len() + 1)
+    let has_full_root = false
+    for sp in move raw {
+        let s = if sp.start > src_len { src_len } else { sp.start }
+        let e = if sp.end > src_len { src_len } else { sp.end }
+        if s < e {
+            if s == 0 && e == src_len {
+                has_full_root = true
+            }
+            filtered.push(RawSpan { start: s, end: e, kind: move sp.kind, role: sp.role })
+        }
+    }
+    if !has_full_root {
+        filtered.push(RawSpan { start: 0, end: src_len, kind: "source_file", role: .Root })
+    }
+
+    sort_raw_spans(mut filtered)
+
+    // Deduplicate identical (start, end) spans, keeping the highest-priority role.
+    let nodes: Vec<AstNodeSpan> = Vec.with_capacity(filtered.len())
+    let stack: Vec<u64> = Vec.with_capacity(64)
+
+    for sp in move filtered {
+        if !nodes.is_empty() {
+            let prev = nodes[nodes.len() - 1]
+            if prev.start == sp.start && prev.end == sp.end {
+                continue
+            }
+        }
+        while !stack.is_empty() {
+            let top = stack[stack.len() - 1]
+            let tn = nodes[top]
+            if tn.start <= sp.start && sp.end <= tn.end {
+                break
+            }
+            let _ = stack.pop() ?? 0
+        }
+        let parent: Option<u64> = if stack.is_empty() {
+            .None
+        } else {
+            .Some(stack[stack.len() - 1])
+        }
+        let depth = stack.len().to_u32()
+        let idx = nodes.len()
+        nodes.push(AstNodeSpan {
+            start: sp.start
+            end: sp.end
+            parent: parent
+            depth: depth
+            kind: move sp.kind
+            role: sp.role
+        })
+        stack.push(idx)
+    }
+
+    AstTree {
+        nodes: move nodes
+        backend: backend
+        lang: lang_mode.clone()
+    }
+}
+
+// ============================================================================
+// Built-in Structural AST Builder (Blood, Rust, JS/TS, C/C++, Python, Swift, Shell, ...)
+// ============================================================================
+
+@derive(Copy, Eq)
+priv enum LexKind {
+    Ident
+    Number
+    String
+    Comment
+    LBrace
+    RBrace
+    LParen
+    RParen
+    LBracket
+    RBracket
+    Semi
+    Comma
+    Dot
+    Colon
+    At
+    Other
+    Newline
+}
+
+@derive(Copy)
+priv struct LexTok {
+    kind: LexKind
+    start: u64
+    end: u64
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b >= 128u8
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn lang_uses_hash_comments(lang: str) -> bool {
+    lang == "python" || lang == "shell" || lang == "toml" || lang == "yaml"
+}
+
+priv fn lang_uses_single_quote_strings(lang: str) -> bool {
+    lang == "python" || lang == "javascript" || lang == "typescript" || lang == "shell" || lang == "sql" || lang == "yaml" || lang == "toml"
+}
+
+priv fn lang_has_nested_block_comments(lang: str) -> bool {
+    lang == "blood" || lang == "rust" || lang == "swift"
+}
+
+priv fn tok_text(src: [u8], tok: LexTok) -> str {
+    std.text.from_utf8_lossy(src[tok.start..tok.end])
+}
+
+priv fn lex_structural(src: [u8], lang: str) -> Vec<LexTok> {
+    let toks: Vec<LexTok> = Vec.with_capacity(src.len() / 4 + 16)
+    let n = src.len()
+    let i: u64 = 0
+    let hash_comments = lang_uses_hash_comments(lang)
+    let sq_strings = lang_uses_single_quote_strings(lang)
+    let nested_bc = lang_has_nested_block_comments(lang)
+    let is_python = lang == "python"
+    let is_js = lang == "javascript" || lang == "typescript"
+
+    while i < n {
+        let b = src[i]
+        if b == 10u8 {
+            toks.push(LexTok { kind: .Newline, start: i, end: i + 1 })
+            i = i + 1
+            continue
+        }
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            i = i + 1
+            continue
+        }
+        // Line comments: // or #
+        if (b == 47u8 && i + 1 < n && src[i + 1] == 47u8) || (hash_comments && b == 35u8) {
+            let start = i
+            while i < n && src[i] != 10u8 {
+                i = i + 1
+            }
+            toks.push(LexTok { kind: .Comment, start: start, end: i })
+            continue
+        }
+        // Block comments: /* ... */
+        if b == 47u8 && i + 1 < n && src[i + 1] == 42u8 && !hash_comments {
+            let start = i
+            i = i + 2
+            let depth: u64 = 1
+            while i < n && depth > 0 {
+                if nested_bc && src[i] == 47u8 && i + 1 < n && src[i + 1] == 42u8 {
+                    depth = depth + 1
+                    i = i + 2
+                } else if src[i] == 42u8 && i + 1 < n && src[i + 1] == 47u8 {
+                    depth = depth - 1
+                    i = i + 2
+                } else {
+                    i = i + 1
+                }
+            }
+            toks.push(LexTok { kind: .Comment, start: start, end: i })
+            continue
+        }
+        // Raw string r#"..."# in Blood/Rust
+        if (lang == "blood" || lang == "rust") && b == 114u8 && i + 1 < n && (src[i + 1] == 35u8 || src[i + 1] == 34u8) {
+            let start = i
+            let j = i + 1
+            let hashes: u64 = 0
+            while j < n && src[j] == 35u8 {
+                hashes = hashes + 1
+                j = j + 1
+            }
+            if j < n && src[j] == 34u8 {
+                j = j + 1
+                while j < n {
+                    if src[j] == 34u8 {
+                        let k: u64 = 0
+                        while k < hashes && j + 1 + k < n && src[j + 1 + k] == 35u8 {
+                            k = k + 1
+                        }
+                        if k == hashes {
+                            j = j + 1 + hashes
+                            break
+                        }
+                    }
+                    j = j + 1
+                }
+                toks.push(LexTok { kind: .String, start: start, end: j })
+                i = j
+                continue
+            }
+        }
+        // Triple-quoted strings in Python
+        if is_python && (b == 34u8 || b == 39u8) && i + 2 < n && src[i + 1] == b && src[i + 2] == b {
+            let start = i
+            let q = b
+            i = i + 3
+            while i < n {
+                if src[i] == 92u8 && i + 1 < n {
+                    i = i + 2
+                } else if src[i] == q && i + 2 < n && src[i + 1] == q && src[i + 2] == q {
+                    i = i + 3
+                    break
+                } else {
+                    i = i + 1
+                }
+            }
+            toks.push(LexTok { kind: .String, start: start, end: i })
+            continue
+        }
+        // Double-quoted strings & backtick template strings
+        if b == 34u8 || (is_js && b == 96u8) || (sq_strings && b == 39u8) {
+            let start = i
+            let q = b
+            i = i + 1
+            while i < n {
+                if src[i] == 92u8 && i + 1 < n {
+                    i = i + 2
+                } else if src[i] == q {
+                    i = i + 1
+                    break
+                } else if q != 96u8 && src[i] == 10u8 {
+                    break
+                } else {
+                    i = i + 1
+                }
+            }
+            toks.push(LexTok { kind: .String, start: start, end: i })
+            continue
+        }
+        // Char literals in Blood/Rust/C/Swift: 'x' or '\n' (avoid swallowing Rust lifetimes 'a)
+        if b == 39u8 && !sq_strings {
+            let start = i
+            let end_char: Option<u64> = .None
+            if i + 2 < n && src[i + 1] != 92u8 && src[i + 1] != 10u8 && src[i + 2] == 39u8 {
+                end_char = .Some(i + 3)
+            } else if i + 3 < n && src[i + 1] == 92u8 && src[i + 3] == 39u8 {
+                end_char = .Some(i + 4)
+            }
+            if end_char is .Some(ec) {
+                toks.push(LexTok { kind: .String, start: start, end: ec })
+                i = ec
+                continue
+            }
+            toks.push(LexTok { kind: .Other, start: i, end: i + 1 })
+            i = i + 1
+            continue
+        }
+        // Identifiers
+        if is_ident_start(b) {
+            let start = i
+            i = i + 1
+            while i < n && is_ident_cont(src[i]) {
+                i = i + 1
+            }
+            toks.push(LexTok { kind: .Ident, start: start, end: i })
+            continue
+        }
+        // Numbers
+        if is_digit(b) {
+            let start = i
+            i = i + 1
+            while i < n && (is_ident_cont(src[i]) || (src[i] == 46u8 && i + 1 < n && is_digit(src[i + 1]))) {
+                i = i + 1
+            }
+            toks.push(LexTok { kind: .Number, start: start, end: i })
+            continue
+        }
+        // Delimiters & punctuation
+        let kind = if b == 123u8 {
+            LexKind.LBrace
+        } else if b == 125u8 {
+            LexKind.RBrace
+        } else if b == 40u8 {
+            LexKind.LParen
+        } else if b == 41u8 {
+            LexKind.RParen
+        } else if b == 91u8 {
+            LexKind.LBracket
+        } else if b == 93u8 {
+            LexKind.RBracket
+        } else if b == 59u8 {
+            LexKind.Semi
+        } else if b == 44u8 {
+            LexKind.Comma
+        } else if b == 46u8 {
+            LexKind.Dot
+        } else if b == 58u8 {
+            LexKind.Colon
+        } else if b == 64u8 {
+            LexKind.At
+        } else {
+            LexKind.Other
+        }
+        toks.push(LexTok { kind: kind, start: i, end: i + 1 })
+        i = i + 1
+    }
+    toks
+}
+
+priv fn is_modifier_keyword(w: str) -> bool {
+    w == "pub" || w == "priv" || w == "async" || w == "unsafe" || w == "const"
+        || w == "extern" || w == "export" || w == "default" || w == "static"
+        || w == "abstract" || w == "declare" || w == "inline" || w == "virtual"
+        || w == "override" || w == "final" || w == "open" || w == "internal"
+        || w == "private" || w == "public" || w == "protected" || w == "linear"
+}
+
+priv fn def_keyword_kind(w: str, lang: str) -> Option<str> {
+    if w == "fn" || w == "func" {
+        return .Some("function_item")
+    }
+    if w == "function" {
+        return .Some("function_declaration")
+    }
+    if w == "test" && lang == "blood" {
+        return .Some("test_item")
+    }
+    if w == "struct" {
+        return .Some("struct_item")
+    }
+    if w == "enum" {
+        return .Some("enum_item")
+    }
+    if w == "trait" || w == "protocol" {
+        return .Some("trait_item")
+    }
+    if w == "impl" || w == "extension" {
+        return .Some("impl_item")
+    }
+    if w == "class" {
+        return .Some("class_declaration")
+    }
+    if w == "interface" {
+        return .Some("interface_declaration")
+    }
+    if w == "type" {
+        return .Some("type_item")
+    }
+    if w == "union" {
+        return .Some("union_item")
+    }
+    if w == "mod" || w == "module" {
+        return .Some("mod_item")
+    }
+    .None
+}
+
+priv fn is_control_flow_keyword(w: str) -> bool {
+    w == "if" || w == "else" || w == "for" || w == "while" || w == "loop"
+        || w == "match" || w == "switch" || w == "catch" || w == "return"
+        || w == "break" || w == "continue" || w == "sizeof" || w == "typeof"
+        || w == "try" || w == "with"
+}
+
+priv fn is_blood_effect_clause_kw(w: str) -> bool {
+    w == "needs" || w == "fails" || w == "from"
+}
+
+priv fn prev_non_nl(toks: Vec<LexTok>, idx: u64) -> Option<u64> {
+    let i = idx
+    while i > 0 {
+        i = i - 1
+        if toks[i].kind != .Newline && toks[i].kind != .Comment {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn next_non_nl(toks: Vec<LexTok>, idx: u64) -> Option<u64> {
+    let i = idx + 1
+    while i < toks.len() {
+        if toks[i].kind != .Newline && toks[i].kind != .Comment {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn prev_non_ws_same_line(toks: Vec<LexTok>, idx: u64) -> Option<u64> {
+    let i = idx
+    while i > 0 {
+        i = i - 1
+        if toks[i].kind == .Newline {
+            return .None
+        }
+        if toks[i].kind != .Comment {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn is_item_boundary_before(toks: Vec<LexTok>, src: [u8], idx: u64) -> bool {
+    let cur = idx
+    // Walk back across modifiers on the same line (e.g. `pub async fn`)
+    while prev_non_ws_same_line(toks, cur) is .Some(p) {
+        if toks[p].kind == .Ident && is_modifier_keyword(tok_text(src, toks[p])) {
+            cur = p
+        } else {
+            break
+        }
+    }
+    match prev_non_ws_same_line(toks, cur) {
+        .None => true
+        .Some(p) => toks[p].kind == .LBrace || toks[p].kind == .RBrace || toks[p].kind == .Semi
+    }
+}
+
+priv fn find_def_start_byte(toks: Vec<LexTok>, src: [u8], kw_idx: u64) -> u64 {
+    let cur = kw_idx
+    while prev_non_ws_same_line(toks, cur) is .Some(p) {
+        if toks[p].kind == .Ident && is_modifier_keyword(tok_text(src, toks[p])) {
+            cur = p
+        } else {
+            break
+        }
+    }
+    toks[cur].start
+}
+
+priv fn emit_comma_items(
+    toks: Vec<LexTok>,
+    match_of: Vec<u64>,
+    open_idx: u64,
+    close_idx: u64,
+    mut out: Vec<RawSpan>,
+) {
+    let seg_start: Option<u64> = .None
+    let seg_end: u64 = 0
+    let seg_tok_count: u64 = 0
+    let i = open_idx + 1
+    while i < close_idx {
+        let tk = toks[i]
+        if tk.kind == .Newline || tk.kind == .Comment {
+            i = i + 1
+            continue
+        }
+        if tk.kind == .Comma {
+            if seg_start is .Some(ss) {
+                if seg_tok_count > 1 && seg_end > ss {
+                    out.push(RawSpan { start: ss, end: seg_end, kind: "argument", role: .Expression })
+                }
+            }
+            seg_start = .None
+            seg_tok_count = 0
+            i = i + 1
+            continue
+        }
+        let item_end = tk.end
+        let next_i = i + 1
+        if (tk.kind == .LParen || tk.kind == .LBracket || tk.kind == .LBrace) && match_of[i] != std.u64.MAX {
+            let close_m = match_of[i]
+            item_end = toks[close_m].end
+            next_i = close_m + 1
+        }
+        if seg_start.is_none() {
+            seg_start = .Some(tk.start)
+        }
+        seg_end = item_end
+        seg_tok_count = seg_tok_count + 1
+        i = next_i
+    }
+    if seg_start is .Some(ss) {
+        if seg_tok_count > 1 && seg_end > ss {
+            out.push(RawSpan { start: ss, end: seg_end, kind: "argument", role: .Expression })
+        }
+    }
+}
+
+priv fn emit_block_statements(
+    toks: Vec<LexTok>,
+    match_of: Vec<u64>,
+    start_idx: u64,
+    end_idx: u64,
+    mut out: Vec<RawSpan>,
+) {
+    let stmt_start: Option<u64> = .None
+    let stmt_end: u64 = 0
+    let stmt_toks: u64 = 0
+    let i = start_idx
+    while i < end_idx {
+        let tk = toks[i]
+        if tk.kind == .Comment {
+            i = i + 1
+            continue
+        }
+        if tk.kind == .Semi {
+            if stmt_start is .Some(ss) {
+                if tk.end > ss {
+                    out.push(RawSpan { start: ss, end: tk.end, kind: "statement", role: .Statement })
+                }
+            }
+            stmt_start = .None
+            stmt_toks = 0
+            i = i + 1
+            continue
+        }
+        if tk.kind == .Newline {
+            if stmt_start is .Some(ss) {
+                if stmt_toks > 1 && stmt_end > ss {
+                    out.push(RawSpan { start: ss, end: stmt_end, kind: "statement", role: .Statement })
+                }
+            }
+            stmt_start = .None
+            stmt_toks = 0
+            i = i + 1
+            continue
+        }
+        let piece_end = tk.end
+        let next_i = i + 1
+        if (tk.kind == .LParen || tk.kind == .LBracket || tk.kind == .LBrace) && match_of[i] != std.u64.MAX {
+            let cm = match_of[i]
+            piece_end = toks[cm].end
+            next_i = cm + 1
+        }
+        if stmt_start.is_none() {
+            stmt_start = .Some(tk.start)
+        }
+        stmt_end = piece_end
+        stmt_toks = stmt_toks + 1
+        i = next_i
+    }
+    if stmt_start is .Some(ss) {
+        if stmt_toks > 1 && stmt_end > ss {
+            out.push(RawSpan { start: ss, end: stmt_end, kind: "statement", role: .Statement })
+        }
+    }
+}
+
+priv fn emit_python_indented_structures(src: [u8], mut out: Vec<RawSpan>) {
+    // Line-based scanner for Python `def` / `async def` / `class` and indented blocks
+    let line_starts: Vec<u64> = []
+    let line_ends: Vec<u64> = []
+    let n = src.len()
+    let pos: u64 = 0
+    while pos <= n {
+        let ls = pos
+        while pos < n && src[pos] != 10u8 {
+            pos = pos + 1
+        }
+        let le = pos
+        if le > ls && src[le - 1] == 13u8 {
+            le = le - 1
+        }
+        line_starts.push(ls)
+        line_ends.push(le)
+        if pos < n {
+            pos = pos + 1
+        } else {
+            break
+        }
+    }
+
+    let line_count = line_starts.len()
+    let li: u64 = 0
+    while li < line_count {
+        let ls = line_starts[li]
+        let le = line_ends[li]
+        let p = ls
+        let indent: u64 = 0
+        while p < le && (src[p] == 32u8 || src[p] == 9u8) {
+            indent = indent + (if src[p] == 9u8 { 4 } else { 1 })
+            p = p + 1
+        }
+        if p >= le || src[p] == 35u8 {
+            li = li + 1
+            continue
+        }
+        let trimmed = std.text.from_utf8_lossy(src[p..le])
+        let kind_role: Option<(str, AstNodeRole)> = if trimmed.starts_with("def ") || trimmed.starts_with("async def ") {
+            .Some(("function_definition", .Definition))
+        } else if trimmed.starts_with("class ") {
+            .Some(("class_definition", .Definition))
+        } else if trimmed.starts_with("if ")
+            || trimmed.starts_with("elif ")
+            || trimmed.starts_with("else:")
+            || trimmed.starts_with("for ")
+            || trimmed.starts_with("async for ")
+            || trimmed.starts_with("while ")
+            || trimmed.starts_with("with ")
+            || trimmed.starts_with("async with ")
+            || trimmed.starts_with("try:")
+            || trimmed.starts_with("except")
+            || trimmed.starts_with("finally:")
+            || trimmed.starts_with("match ")
+        {
+            .Some(("block", .Block))
+        } else {
+            .None
+        }
+
+        if kind_role is .Some((kname, role)) {
+            // Include contiguous @decorator lines at the same indent above def/class
+            let block_start = p
+            if role == .Definition {
+                let d = li
+                while d > 0 {
+                    let prev_ls = line_starts[d - 1]
+                    let prev_le = line_ends[d - 1]
+                    let pp = prev_ls
+                    let pind: u64 = 0
+                    while pp < prev_le && (src[pp] == 32u8 || src[pp] == 9u8) {
+                        pind = pind + (if src[pp] == 9u8 { 4 } else { 1 })
+                        pp = pp + 1
+                    }
+                    if pind == indent && pp < prev_le && src[pp] == 64u8 {
+                        block_start = pp
+                        d = d - 1
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            let block_end = le
+            let j = li + 1
+            while j < line_count {
+                let jls = line_starts[j]
+                let jle = line_ends[j]
+                let jp = jls
+                let jind: u64 = 0
+                while jp < jle && (src[jp] == 32u8 || src[jp] == 9u8) {
+                    jind = jind + (if src[jp] == 9u8 { 4 } else { 1 })
+                    jp = jp + 1
+                }
+                if jp >= jle {
+                    j = j + 1
+                    continue
+                }
+                if jind > indent {
+                    block_end = jle
+                    j = j + 1
+                } else {
+                    break
+                }
+            }
+            if block_end > block_start {
+                out.push(RawSpan { start: block_start, end: block_end, kind: move kname, role: role })
+            }
+        }
+        li = li + 1
+    }
+}
+
+priv fn parse_structural_ast(lang_mode: str, src: [u8]) -> AstTree {
+    let toks = lex_structural(src, lang_mode)
+    let nt = toks.len()
+    let raw: Vec<RawSpan> = Vec.with_capacity(nt * 2 + 16)
+    let match_of = Vec.filled<u64>(nt, std.u64.MAX)
+
+    // 1. Match balanced delimiters `{ }`, `( )`, `[ ]`
+    let delim_stack: Vec<u64> = Vec.with_capacity(64)
+    let i: u64 = 0
+    while i < nt {
+        let tk = toks[i]
+        match tk.kind {
+            LexKind.LBrace | LexKind.LParen | LexKind.LBracket => {
+                delim_stack.push(i)
+            }
+            LexKind.RBrace | LexKind.RParen | LexKind.RBracket => {
+                let expected = match tk.kind {
+                    LexKind.RBrace => LexKind.LBrace
+                    LexKind.RParen => LexKind.LParen
+                    _ => LexKind.LBracket
+                }
+                // Unwind to matching opener if present
+                let k = delim_stack.len()
+                let found: Option<u64> = .None
+                while k > 0 {
+                    k = k - 1
+                    if toks[delim_stack[k]].kind == expected {
+                        found = .Some(k)
+                        break
+                    }
+                }
+                if found is .Some(fk) {
+                    let open_idx = delim_stack[fk]
+                    while delim_stack.len() > fk {
+                        let _ = delim_stack.pop() ?? 0
+                    }
+                    match_of[open_idx] = i
+                    match_of[i] = open_idx
+                }
+            }
+            _ => {}
+        }
+        i = i + 1
+    }
+
+    // 2. Emit leaf tokens, balanced delimiter blocks, calls, member chains, comma items, statements
+    i = 0
+    while i < nt {
+        let tk = toks[i]
+        match tk.kind {
+            LexKind.Ident => {
+                raw.push(RawSpan { start: tk.start, end: tk.end, kind: "identifier", role: .Token })
+            }
+            LexKind.Number => {
+                raw.push(RawSpan { start: tk.start, end: tk.end, kind: "number", role: .Token })
+            }
+            LexKind.String => {
+                raw.push(RawSpan { start: tk.start, end: tk.end, kind: "string", role: .Token })
+            }
+            LexKind.Comment => {
+                raw.push(RawSpan { start: tk.start, end: tk.end, kind: "comment", role: .Token })
+            }
+            LexKind.LBrace => {
+                let close_i = match_of[i]
+                if close_i != std.u64.MAX {
+                    raw.push(RawSpan { start: tk.start, end: toks[close_i].end, kind: "block", role: .Block })
+                    emit_block_statements(toks, match_of, i + 1, close_i, mut raw)
+                }
+            }
+            LexKind.LParen => {
+                let close_i = match_of[i]
+                if close_i != std.u64.MAX {
+                    let pkind = if i > 0 && toks[i - 1].kind == .Ident { "arguments" } else { "parenthesized_expression" }
+                    raw.push(RawSpan { start: tk.start, end: toks[close_i].end, kind: pkind, role: .Block })
+                    emit_comma_items(toks, match_of, i, close_i, mut raw)
+                    // Call expression: walk backward across `a.b.c` or `a::b` receiver chain
+                    if i > 0 && toks[i - 1].kind == .Ident && !is_control_flow_keyword(tok_text(src, toks[i - 1])) {
+                        let head = i - 1
+                        while head >= 2 {
+                            let sep = toks[head - 1].kind
+                            if sep == .Dot && toks[head - 2].kind == .Ident {
+                                head = head - 2
+                            } else if head >= 3 && sep == .Colon && toks[head - 2].kind == .Colon && toks[head - 3].kind == .Ident {
+                                head = head - 3
+                            } else {
+                                break
+                            }
+                        }
+                        raw.push(RawSpan {
+                            start: toks[head].start
+                            end: toks[close_i].end
+                            kind: "call_expression"
+                            role: .Expression
+                        })
+                    }
+                }
+            }
+            LexKind.LBracket => {
+                let close_i = match_of[i]
+                if close_i != std.u64.MAX {
+                    raw.push(RawSpan { start: tk.start, end: toks[close_i].end, kind: "bracket_expression", role: .Block })
+                    emit_comma_items(toks, match_of, i, close_i, mut raw)
+                }
+            }
+            _ => {}
+        }
+        i = i + 1
+    }
+
+    // 3. Emit top-level statements
+    emit_block_statements(toks, match_of, 0, nt, mut raw)
+
+    // 4. Emit language-aware Definitions (`fn`, `struct`, `enum`, `trait`, `impl`, `class`, `test`, C/JS/Shell functions, Python def/class)
+    if lang_mode == "python" {
+        emit_python_indented_structures(src, mut raw)
+    } else {
+        i = 0
+        while i < nt {
+            let tk = toks[i]
+            if tk.kind == .Ident {
+                let w = tok_text(src, tk)
+                if def_keyword_kind(w, lang_mode) is .Some(def_kind) {
+                    if is_item_boundary_before(toks, src, i) {
+                        let def_start = find_def_start_byte(toks, src, i)
+                        let j = i + 1
+                        let def_end: Option<u64> = .None
+                        let is_fn_like = w == "fn" || w == "func" || w == "function"
+                        let saw_ident_or_str = false
+                        let saw_body_brace = false
+                        while j < nt {
+                            let cur = toks[j]
+                            if cur.kind == .Ident || cur.kind == .String {
+                                saw_ident_or_str = true
+                            }
+                            if cur.kind == .LParen || cur.kind == .LBracket {
+                                if match_of[j] != std.u64.MAX {
+                                    j = match_of[j] + 1
+                                    continue
+                                }
+                            }
+                            if cur.kind == .LBrace {
+                                // Skip Blood effect/borrow clauses `needs { ... }`, `fails { ... }`, `from { ... }`
+                                let is_effect_brace = if is_fn_like {
+                                    match prev_non_nl(toks, j) {
+                                        .Some(p) => toks[p].kind == .Ident && is_blood_effect_clause_kw(tok_text(src, toks[p]))
+                                        .None => false
+                                    }
+                                } else {
+                                    false
+                                }
+                                if match_of[j] != std.u64.MAX {
+                                    if is_effect_brace {
+                                        j = match_of[j] + 1
+                                        continue
+                                    }
+                                    def_end = .Some(toks[match_of[j]].end)
+                                    saw_body_brace = true
+                                    break
+                                } else {
+                                    break
+                                }
+                            }
+                            if cur.kind == .Semi {
+                                def_end = .Some(cur.end)
+                                break
+                            }
+                            if cur.kind == .Newline && (w == "type" || w == "struct") && saw_ident_or_str {
+                                // Check if next non-nl token is `{` (multiline struct header)
+                                match next_non_nl(toks, j) {
+                                    .Some(nx) => {
+                                        if toks[nx].kind != .LBrace {
+                                            def_end = .Some(toks[j - 1].end)
+                                            break
+                                        }
+                                    }
+                                    .None => {
+                                        def_end = .Some(toks[j - 1].end)
+                                        break
+                                    }
+                                }
+                            }
+                            if cur.kind == .RBrace {
+                                break
+                            }
+                            j = j + 1
+                        }
+                        if def_end is .Some(de) {
+                            // Require at least a name/string or body brace so bare keywords don't trigger
+                            if (saw_ident_or_str || saw_body_brace) && de > def_start {
+                                raw.push(RawSpan { start: def_start, end: de, kind: move def_kind, role: .Definition })
+                            }
+                        }
+                    }
+                } else if (lang_mode == "c/c++" || lang_mode == "javascript" || lang_mode == "typescript" || lang_mode == "shell")
+                    && !is_control_flow_keyword(w)
+                    && !is_modifier_keyword(w)
+                {
+                    // Detect `name(...) { ... }` method/function definitions in C/C++, JS/TS classes, and Shell
+                    if next_non_nl(toks, i) is .Some(lp) {
+                        if toks[lp].kind == .LParen && match_of[lp] != std.u64.MAX {
+                            let rp = match_of[lp]
+                            // Look ahead past optional C++ `const`/`noexcept`/`override` or TS `: ReturnType` to `{`
+                            let scan = rp + 1
+                            let brace_idx: Option<u64> = .None
+                            let steps: u64 = 0
+                            while scan < nt && steps < 24 {
+                                let sk = toks[scan].kind
+                                if sk == .Newline || sk == .Comment {
+                                    scan = scan + 1
+                                    continue
+                                }
+                                if sk == .LBrace && match_of[scan] != std.u64.MAX {
+                                    brace_idx = .Some(scan)
+                                    break
+                                }
+                                if sk == .Semi || sk == .RBrace || sk == .Comma {
+                                    break
+                                }
+                                if (sk == .LParen || sk == .LBracket) && match_of[scan] != std.u64.MAX {
+                                    scan = match_of[scan] + 1
+                                    steps = steps + 1
+                                    continue
+                                }
+                                scan = scan + 1
+                                steps = steps + 1
+                            }
+                            if brace_idx is .Some(bi) {
+                                // Walk backward to line/item start (return type / modifiers)
+                                let cur = i
+                                let ok_def = true
+                                while prev_non_ws_same_line(toks, cur) is .Some(p) {
+                                    let pk = toks[p].kind
+                                    if pk == .LBrace || pk == .RBrace || pk == .Semi {
+                                        break
+                                    }
+                                    if pk == .Ident {
+                                        let pw = tok_text(src, toks[p])
+                                        if pw == "return" || pw == "if" || pw == "else" || pw == "while" || pw == "for" || pw == "fn" || pw == "function" || pw == "new" {
+                                            ok_def = false
+                                            break
+                                        }
+                                    }
+                                    if pk == .Comma || pk == .LParen {
+                                        ok_def = false
+                                        break
+                                    }
+                                    cur = p
+                                }
+                                if ok_def {
+                                    let def_start = toks[cur].start
+                                    let def_end = toks[match_of[bi]].end
+                                    if def_end > def_start {
+                                        raw.push(RawSpan { start: def_start, end: def_end, kind: "function_definition", role: .Definition })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    build_ast_tree_from_spans(move raw, src.len(), .Structural, lang_mode)
+}
+
+// ============================================================================
+// AST Structural Motions & Text Objects (Pure Operations on AstTree)
+// ============================================================================
+
+/// Find the deepest (smallest) node containing byte offset `pos`.
+priv fn find_innermost_node_at(tree: AstTree, pos: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_len = std.u64.MAX
+    let best_depth: u32 = 0
+    let i: u64 = 0
+    while i < tree.nodes.len() {
+        let n = tree.nodes[i]
+        if n.start > pos {
+            break
+        }
+        if n.start <= pos && pos < n.end {
+            let span_len = n.end - n.start
+            if best.is_none() || span_len < best_len || (span_len == best_len && n.depth >= best_depth) {
+                best = .Some(i)
+                best_len = span_len
+                best_depth = n.depth
+            }
+        }
+        i = i + 1
+    }
+    if best.is_some() {
+        return best
+    }
+    // If at EOF or right after a token, allow `pos == n.end`
+    i = 0
+    while i < tree.nodes.len() {
+        let n = tree.nodes[i]
+        if n.start <= pos && pos <= n.end {
+            let span_len = n.end - n.start
+            if best.is_none() || span_len < best_len || (span_len == best_len && n.depth >= best_depth) {
+                best = .Some(i)
+                best_len = span_len
+                best_depth = n.depth
+            }
+        }
+        i = i + 1
+    }
+    best
+}
+
+/// Find the smallest AST node covering `[lo, hi]` that is strictly larger than `[lo, hi]`.
+priv fn find_strictly_larger_node(tree: AstTree, lo: u64, hi: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_len = std.u64.MAX
+    let best_depth: u32 = 0
+    let i: u64 = 0
+    while i < tree.nodes.len() {
+        let n = tree.nodes[i]
+        if n.start > lo {
+            break
+        }
+        if n.start <= lo && hi <= n.end && (n.start < lo || n.end > hi) {
+            let span_len = n.end - n.start
+            if best.is_none() || span_len < best_len || (span_len == best_len && n.depth >= best_depth) {
+                best = .Some(i)
+                best_len = span_len
+                best_depth = n.depth
+            }
+        }
+        i = i + 1
+    }
+    best
+}
+
+/// Find the exact node matching `[lo, hi]` if any, otherwise the smallest node containing `[lo, hi]`.
+priv fn find_node_for_range(tree: AstTree, lo: u64, hi: u64) -> Option<u64> {
+    if lo == hi {
+        return find_innermost_node_at(tree, lo)
+    }
+    let best: Option<u64> = .None
+    let best_len = std.u64.MAX
+    let best_depth: u32 = 0
+    let i: u64 = 0
+    while i < tree.nodes.len() {
+        let n = tree.nodes[i]
+        if n.start > lo {
+            break
+        }
+        if n.start <= lo && hi <= n.end {
+            let span_len = n.end - n.start
+            if best.is_none() || span_len < best_len || (span_len == best_len && n.depth >= best_depth) {
+                best = .Some(i)
+                best_len = span_len
+                best_depth = n.depth
+            }
+        }
+        i = i + 1
+    }
+    best
+}
+
+/// Expand each selection to its smallest enclosing (or next parent) AST node.
+pub fn ast_expand_selection(tree: AstTree, sels: typo.core.Selections) -> AstOpResult {
+    let out: Vec<typo.core.Selection> = []
+    let any_changed = false
+    let primary_label = ""
+    let idx: u64 = 0
+    for sel in sels.items {
+        let target: Option<u64> = if !sel.active {
+            find_innermost_node_at(tree, sel.head)
+        } else {
+            find_strictly_larger_node(tree, sel.start(), sel.end())
+        }
+        match target {
+            .Some(ni) => {
+                let node = tree.nodes[ni]
+                let active = node.end > node.start
+                let next_sel = typo.core.Selection {
+                    anchor: node.start
+                    head: node.end
+                    active: active
+                    sticky_col: 0
+                }
+                if next_sel.anchor != sel.anchor || next_sel.head != sel.head || next_sel.active != sel.active {
+                    any_changed = true
+                }
+                if idx == sels.primary {
+                    primary_label = node.kind.clone()
+                }
+                out.push(next_sel)
+            }
+            .None => {
+                out.push(sel)
+            }
+        }
+        idx = idx + 1
+    }
+    let norm = typo.core.Selections.normalize(move out, sels.primary)
+    AstOpResult {
+        selections: move norm
+        changed: any_changed
+        label: move primary_label
+        backend: tree.backend
+    }
+}
+
+/// Fallback shrink when no shrink stack history exists: narrow each active selection to its
+/// primary strictly smaller child AST node (or collapse to caret).
+pub fn ast_shrink_selection_fallback(tree: AstTree, sels: typo.core.Selections) -> AstOpResult {
+    let out: Vec<typo.core.Selection> = []
+    let any_changed = false
+    let primary_label = ""
+    let idx: u64 = 0
+    for sel in sels.items {
+        if !sel.active || sel.start() == sel.end() {
+            out.push(sel)
+            idx = idx + 1
+            continue
+        }
+        let lo = sel.start()
+        let hi = sel.end()
+        // Pick the largest strictly smaller child node inside `[lo, hi]`
+        let best: Option<u64> = .None
+        let best_len: u64 = 0
+        let i: u64 = 0
+        while i < tree.nodes.len() {
+            let n = tree.nodes[i]
+            if n.start >= hi {
+                break
+            }
+            if n.start >= lo && n.end <= hi && (n.start > lo || n.end < hi) {
+                let slen = n.end - n.start
+                if best.is_none() || slen > best_len {
+                    best = .Some(i)
+                    best_len = slen
+                }
+            }
+            i = i + 1
+        }
+        match best {
+            .Some(ni) => {
+                let node = tree.nodes[ni]
+                out.push(typo.core.Selection {
+                    anchor: node.start
+                    head: node.end
+                    active: node.end > node.start
+                    sticky_col: 0
+                })
+                any_changed = true
+                if idx == sels.primary {
+                    primary_label = node.kind.clone()
+                }
+            }
+            .None => {
+                out.push(typo.core.Selection.caret(lo))
+                any_changed = true
+                if idx == sels.primary {
+                    primary_label = "caret"
+                }
+            }
+        }
+        idx = idx + 1
+    }
+    let norm = typo.core.Selections.normalize(move out, sels.primary)
+    AstOpResult {
+        selections: move norm
+        changed: any_changed
+        label: move primary_label
+        backend: tree.backend
+    }
+}
+
+/// Select the enclosing function / struct / item definition (walking up to an outer definition if
+/// already matching one, or falling back to the nearest enclosing block).
+pub fn ast_select_enclosing_definition(tree: AstTree, sels: typo.core.Selections) -> AstOpResult {
+    let out: Vec<typo.core.Selection> = []
+    let any_changed = false
+    let primary_label = ""
+    let idx: u64 = 0
+    for sel in sels.items {
+        let lo = if sel.active { sel.start() } else { sel.head }
+        let hi = if sel.active { sel.end() } else { sel.head }
+        let start_node = find_node_for_range(tree, lo, hi)
+        let def_hit: Option<u64> = .None
+        let block_hit: Option<u64> = .None
+
+        if start_node is .Some(start_cur) {
+            let cur = start_cur
+            loop {
+                let n = tree.nodes[cur]
+                let already_exact = sel.active && n.start == lo && n.end == hi
+                if !already_exact {
+                    if n.role == .Definition && def_hit.is_none() {
+                        def_hit = .Some(cur)
+                        break
+                    }
+                    if n.role == .Block && block_hit.is_none() {
+                        block_hit = .Some(cur)
+                    }
+                }
+                match n.parent {
+                    .Some(p) => cur = p
+                    .None => break
+                }
+            }
+        }
+
+        let chosen: Option<u64> = match def_hit {
+            .Some(d) => .Some(d)
+            .None => block_hit
+        }
+        match chosen {
+            .Some(ni) => {
+                let node = tree.nodes[ni]
+                let next_sel = typo.core.Selection {
+                    anchor: node.start
+                    head: node.end
+                    active: node.end > node.start
+                    sticky_col: 0
+                }
+                if next_sel.anchor != sel.anchor || next_sel.head != sel.head || next_sel.active != sel.active {
+                    any_changed = true
+                }
+                if idx == sels.primary {
+                    primary_label = node.kind.clone()
+                }
+                out.push(next_sel)
+            }
+            .None => {
+                out.push(sel)
+            }
+        }
+        idx = idx + 1
+    }
+    let norm = typo.core.Selections.normalize(move out, sels.primary)
+    AstOpResult {
+        selections: move norm
+        changed: any_changed
+        label: move primary_label
+        backend: tree.backend
+    }
+}
+
+/// Jump cursor(s) to the start of the next (`forward == true`) or previous (`forward == false`)
+/// function / struct / enum / trait / impl / class definition in the AST.
+pub fn ast_jump_definition(tree: AstTree, sels: typo.core.Selections, forward: bool) -> AstOpResult {
+    let out: Vec<typo.core.Selection> = []
+    let any_changed = false
+    let primary_label = ""
+    let idx: u64 = 0
+    for sel in sels.items {
+        let pos = sel.head
+        let target: Option<u64> = .None
+        if forward {
+            let i: u64 = 0
+            while i < tree.nodes.len() {
+                let n = tree.nodes[i]
+                if n.role == .Definition && n.start > pos {
+                    target = .Some(i)
+                    break
+                }
+                i = i + 1
+            }
+        } else {
+            let i = tree.nodes.len()
+            while i > 0 {
+                i = i - 1
+                let n = tree.nodes[i]
+                if n.role == .Definition && n.start < pos {
+                    target = .Some(i)
+                    break
+                }
+            }
+        }
+        match target {
+            .Some(ni) => {
+                let node = tree.nodes[ni]
+                let next_sel = if sel.active {
+                    typo.core.Selection { anchor: sel.anchor, head: node.start, active: true, sticky_col: 0 }
+                } else {
+                    typo.core.Selection.caret(node.start)
+                }
+                if next_sel.head != sel.head {
+                    any_changed = true
+                }
+                if idx == sels.primary {
+                    primary_label = node.kind.clone()
+                }
+                out.push(next_sel)
+            }
+            .None => {
+                out.push(sel)
+            }
+        }
+        idx = idx + 1
+    }
+    let norm = typo.core.Selections.normalize(move out, sels.primary)
+    AstOpResult {
+        selections: move norm
+        changed: any_changed
+        label: move primary_label
+        backend: tree.backend
+    }
+}
+
+/// Move or select the next (`forward == true`) or previous (`forward == false`) sibling AST node.
+pub fn ast_jump_sibling(tree: AstTree, sels: typo.core.Selections, forward: bool) -> AstOpResult {
+    let out: Vec<typo.core.Selection> = []
+    let any_changed = false
+    let primary_label = ""
+    let idx: u64 = 0
+    for sel in sels.items {
+        let lo = if sel.active { sel.start() } else { sel.head }
+        let hi = if sel.active { sel.end() } else { sel.head }
+        let target: Option<u64> = .None
+
+        if find_node_for_range(tree, lo, hi) is .Some(start_cur) {
+            let cur = start_cur
+            // Walk up to the nearest ancestor that has a sibling in the requested direction
+            loop {
+                let parent_opt = tree.nodes[cur].parent
+                if parent_opt is .Some(pid) {
+                    let sib: Option<u64> = .None
+                    if forward {
+                        let i = cur + 1
+                        while i < tree.nodes.len() {
+                            if tree.nodes[i].parent == .Some(pid) && tree.nodes[i].start >= tree.nodes[cur].end {
+                                sib = .Some(i)
+                                break
+                            }
+                            i = i + 1
+                        }
+                    } else {
+                        let i = cur
+                        while i > 0 {
+                            i = i - 1
+                            if tree.nodes[i].parent == .Some(pid) && tree.nodes[i].end <= tree.nodes[cur].start {
+                                sib = .Some(i)
+                                break
+                            }
+                        }
+                    }
+                    if sib.is_some() {
+                        target = sib
+                        break
+                    }
+                    cur = pid
+                } else {
+                    break
+                }
+            }
+        }
+
+        match target {
+            .Some(ni) => {
+                let node = tree.nodes[ni]
+                let next_sel = if sel.active {
+                    typo.core.Selection { anchor: node.start, head: node.end, active: node.end > node.start, sticky_col: 0 }
+                } else {
+                    typo.core.Selection.caret(node.start)
+                }
+                if next_sel.anchor != sel.anchor || next_sel.head != sel.head || next_sel.active != sel.active {
+                    any_changed = true
+                }
+                if idx == sels.primary {
+                    primary_label = node.kind.clone()
+                }
+                out.push(next_sel)
+            }
+            .None => {
+                out.push(sel)
+            }
+        }
+        idx = idx + 1
+    }
+    let norm = typo.core.Selections.normalize(move out, sels.primary)
+    AstOpResult {
+        selections: move norm
+        changed: any_changed
+        label: move primary_label
+        backend: tree.backend
+    }
+}
+
+priv fn ast_backend_tag(b: AstBackend) -> str {
+    match b {
+        AstBackend.TreeSitter => "tree-sitter"
+        AstBackend.Structural => "AST"
+    }
+}

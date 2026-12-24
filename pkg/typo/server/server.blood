@@ -52,6 +52,8 @@ pub struct ClientViewState {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv picker_req_id: u64
+    priv picker_loading: bool
     priv completion: Option<CompletionState>
     priv pending_comp_req: Option<PendingCompReq>
     priv code_actions: Vec<LspCodeAction>
@@ -59,6 +61,7 @@ pub struct ClientViewState {
     priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
     priv jump_stack: Vec<JumpMark>
+    priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     priv confirm_exit_pending: bool
     priv confirm_kill_pending: bool
     priv theme_before_picker: Option<str>
@@ -81,12 +84,20 @@ pub struct Session {
     pub daemon_mode: bool
     pub shutdown_requested: bool
     pub workspace_root: str
+    pub watch_root: str
     pub user_config_path: str
     pub git_ctx: GitContext
+    pub ast_ctx: AstContext
     pub diagnostics: Map<str, Vec<Diagnostic>>
     pub lsp_active_lang: str
     pub lsp_outbox: Vec<LspDocSync>
     pub debounce_enabled: bool = false
+    pub async_picker_enabled: bool = false
+    pub picker_req_id: u64
+    pub picker_loading: bool
+    pub cached_workspace_files: Option<Vec<str>>
+    pub picker_outbox: Vec<PickerSearchReq>
+    priv next_picker_req_id: u64
     priv lsp_dirty_buffers: Set<u64>
     priv lsp_diag_dirty_buffers: Set<u64>
     priv git_diff_dirty: bool
@@ -101,8 +112,12 @@ pub struct Session {
     priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
     priv jump_stack: Vec<JumpMark>
+    priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     priv saved_views: Map<u64, SavedView>
     priv disk_meta: Map<u64, (u64, i64)>
+    priv disk_base: Map<u64, Vec<u8>>
+    priv external_warned_meta: Map<u64, (u64, i64)>
+    priv config_disk_meta: Map<str, (u64, i64)>
     priv confirm_exit_pending: bool
     priv confirm_kill_pending: bool
     priv confirm_overwrite_pending: bool
@@ -136,12 +151,20 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         daemon_mode: false
         shutdown_requested: false
         workspace_root: "."
+        watch_root: ""
         user_config_path: ""
         git_ctx: GitContext.new()
+        ast_ctx: AstContext.new()
         diagnostics: Map.new<str, Vec<Diagnostic>>()
         lsp_active_lang: ""
         lsp_outbox: []
         debounce_enabled: false
+        async_picker_enabled: false
+        picker_req_id: 0
+        picker_loading: false
+        cached_workspace_files: .None
+        picker_outbox: []
+        next_picker_req_id: 0
         lsp_dirty_buffers: Set.new<u64>()
         lsp_diag_dirty_buffers: Set.new<u64>()
         git_diff_dirty: false
@@ -156,8 +179,12 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         hover: .None
         prompt: .None
         jump_stack: []
+        ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         saved_views: Map.new<u64, SavedView>()
         disk_meta: Map.new<u64, (u64, i64)>()
+        disk_base: Map.new<u64, Vec<u8>>()
+        external_warned_meta: Map.new<u64, (u64, i64)>()
+        config_disk_meta: Map.new<str, (u64, i64)>()
         confirm_exit_pending: false
         confirm_kill_pending: false
         confirm_overwrite_pending: false
@@ -194,6 +221,8 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         search: .None
         last_search_query: ""
         picker: .None
+        picker_req_id: 0
+        picker_loading: false
         completion: .None
         pending_comp_req: .None
         code_actions: []
@@ -201,6 +230,7 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         hover: .None
         prompt: .None
         jump_stack: []
+        ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         confirm_exit_pending: false
         confirm_kill_pending: false
         theme_before_picker: .None
@@ -242,6 +272,14 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     let tmp_picker = std.mem.take(mut s.picker)
     s.picker = std.mem.replace(mut view.picker, move tmp_picker)
 
+    let tmp_prid = s.picker_req_id
+    s.picker_req_id = view.picker_req_id
+    view.picker_req_id = tmp_prid
+
+    let tmp_pload = s.picker_loading
+    s.picker_loading = view.picker_loading
+    view.picker_loading = tmp_pload
+
     let tmp_comp = std.mem.take(mut s.completion)
     s.completion = std.mem.replace(mut view.completion, move tmp_comp)
 
@@ -262,6 +300,9 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
 
     let tmp_jumps = std.mem.take(mut s.jump_stack)
     s.jump_stack = std.mem.replace(mut view.jump_stack, move tmp_jumps)
+
+    let tmp_ast_stacks = std.mem.replace(mut s.ast_selection_stacks, Map.new<u64, Vec<typo.core.Selections>>())
+    s.ast_selection_stacks = std.mem.replace(mut view.ast_selection_stacks, move tmp_ast_stacks)
 
     let tmp_ce = s.confirm_exit_pending
     s.confirm_exit_pending = view.confirm_exit_pending
@@ -299,7 +340,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         typo.proto.LineNumbers.Absolute => 521
         typo.proto.LineNumbers.Relative => 1031
     }
-    acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 })
+    acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 }) + (if s.config.soft_wrap { 4099 } else { 0 })
     acc
 }
 
@@ -370,11 +411,39 @@ priv fn save_pane_view_state(mut s: Session, pidx: u64) {
     s.saved_views.insert(bid.raw, move view)
 }
 
+priv fn clear_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId) {
+    let _ = s.ast_selection_stacks.remove(pane_id.raw)
+}
+
+priv fn push_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId, move sels: typo.core.Selections) {
+    let stack = match s.ast_selection_stacks.remove(pane_id.raw) {
+        .Some(existing) => move existing
+        .None => []
+    }
+    if stack.len() >= 64 {
+        let _ = stack.remove(0) ?? typo.core.Selections.single(0)
+    }
+    stack.push(move sels)
+    s.ast_selection_stacks.insert(pane_id.raw, move stack)
+}
+
+priv fn pop_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId) -> Option<typo.core.Selections> {
+    if s.ast_selection_stacks.remove(pane_id.raw) is .Some(stack) {
+        let popped: Option<typo.core.Selections> = try { .Some(stack.pop()?) } catch { NotFound => .None }
+        if !stack.is_empty() {
+            s.ast_selection_stacks.insert(pane_id.raw, move stack)
+        }
+        return popped
+    }
+    .None
+}
+
 priv fn switch_active_pane_to_buffer(mut s: Session, target_id: typo.core.BufferId) {
     let pidx = s.layout.active_index()
     if s.layout.panes[pidx].buffer_id == target_id {
         return
     }
+    clear_pane_ast_stack(mut s, s.layout.panes[pidx].id)
     save_pane_view_state(mut s, pidx)
     s.layout.panes[pidx].buffer_id = target_id
     if s.saved_views.get_view(target_id.raw) is .Some(sv) {
@@ -411,6 +480,7 @@ priv fn clamp_pane_selections(mut s: Session, pidx: u64) {
     }
     let prim = s.layout.panes[pidx].selections.primary
     s.layout.panes[pidx].selections = typo.core.Selections.normalize(move fixed, prim)
+    clear_pane_ast_stack(mut s, s.layout.panes[pidx].id)
 }
 
 priv fn clamp_sibling_panes(mut s: Session, buffer_id: typo.core.BufferId, active_pane: typo.core.PaneId) {
@@ -439,6 +509,14 @@ priv fn record_disk_meta(mut s: Session, bid: typo.core.BufferId, path: str) nee
     }
 }
 
+priv fn record_disk_base(mut s: Session, bid: typo.core.BufferId, text: str) {
+    if text.len() <= MAX_GIT_DIFF_BYTES {
+        s.disk_base.insert(bid.raw, std.bytes.of_str(text))
+    } else {
+        let _ = s.disk_base.remove(bid.raw)
+    }
+}
+
 /// Open `path` into an existing or newly created buffer and focus it in the active pane.
 pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let norm_path = normalize_file_path(path)
@@ -463,9 +541,11 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
             let buf = if std.sys.Fs.exists(norm_path)? {
                 let text = std.sys.Fs.read_text(norm_path)?
                 record_disk_meta(mut s, new_id, norm_path)
+                record_disk_base(mut s, new_id, text)
                 log_message(mut s, "Opened ${norm_path}")
                 typo.core.Buffer.from_file(new_id, norm_path, text)
             } else {
+                record_disk_base(mut s, new_id, "")
                 log_message(mut s, "New file ${norm_path}")
                 typo.core.Buffer.from_file(new_id, norm_path, "")
             }
@@ -477,7 +557,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     switch_active_pane_to_buffer(mut s, target_id)
     s.pending_keys.clear()
     s.search = .None
-    s.picker = .None
+    close_picker_and_cancel(mut s)
     restore_picker_preview_if_cancelled(mut s)
     s.prompt = .None
     s.confirm_exit_pending = false
@@ -530,7 +610,7 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
             if cur_st is .Some(st) {
                 if st.len != prev_meta.0 || st.modified.ns != prev_meta.1 {
                     s.confirm_overwrite_pending = true
-                    log_message(mut s, "${target} changed on disk — press C-x C-s again to overwrite, or M-x revert-buffer")
+                    log_message(mut s, "${target} changed on disk — press C-x C-s again to overwrite, M-x merge-external (C-x v m), or M-x revert-buffer")
                     return false
                 }
             }
@@ -550,12 +630,19 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
     if ok {
         s.buffers[bidx].mark_saved()
         record_disk_meta(mut s, bid, target)
+        let _ = s.external_warned_meta.remove(bid.raw)
+        if raw_bytes.len() <= MAX_GIT_DIFF_BYTES {
+            s.disk_base.insert(bid.raw, move raw_bytes)
+        } else {
+            let _ = s.disk_base.remove(bid.raw)
+        }
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
         let lang = buffer_language(s.buffers[bidx]).mode_name
         if s.config.lsp_for_lang(lang).is_some() {
             s.lsp_outbox.push(LspDocSync.DidSave { lang: move lang, path: target.clone() })
         }
         if is_active_config_file(s, target) {
+            record_config_disk_meta(mut s, target)
             let reload_msg = reload_config_live(mut s)
             log_message(mut s, "Wrote ${target} — ${reload_msg}")
         } else {
@@ -584,14 +671,23 @@ priv fn is_active_config_file(s: Session, saved_path: str) -> bool {
 }
 
 priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
+    record_active_config_disk_metas(mut s)
     let res = load_layered_config(s.user_config_path, s.workspace_root)
     match move res.warning {
         .Some(warn) => warn
         .None => {
             s.config = move res.config
+            if s.config.soft_wrap {
+                let pi: u64 = 0
+                while pi < s.layout.panes.len() {
+                    s.layout.panes[pi].scroll_col = 0
+                    pi = pi + 1
+                }
+            }
             let km = typo.core.default_emacs_keymap()
             apply_key_overrides(mut km, s.config)
             s.keymap = move km
+            s.ast_ctx.reset_probed_grammars()
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
             refresh_visible_git_diffs(mut s)
