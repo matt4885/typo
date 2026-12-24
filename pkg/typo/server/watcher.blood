@@ -431,7 +431,7 @@ priv fn matching_active_config_path(s: Session, paths: [str]) -> Option<str> {
 }
 
 priv fn clamp_saved_view_for_buffer(mut s: Session, bidx: u64, bid: typo.core.BufferId) {
-    let sv_opt = s.saved_views.remove(bid.raw)
+    let sv_opt = s.ui.saved_views.remove(bid.raw)
     if sv_opt is .Some(sv) {
         let max_len = s.buffers[bidx].rope.byte_len()
         let fixed: Vec<typo.core.Selection> = []
@@ -454,7 +454,7 @@ priv fn clamp_saved_view_for_buffer(mut s: Session, bidx: u64, bid: typo.core.Bu
         let lc = s.buffers[bidx].rope.line_count()
         let max_scroll = if lc > 0 { lc - 1 } else { 0 }
         let clamped_scroll = if sv.scroll_line > max_scroll { max_scroll } else { sv.scroll_line }
-        s.saved_views.insert(bid.raw, SavedView {
+        s.ui.saved_views.insert(bid.raw, SavedView {
             selections: typo.core.Selections.normalize(move fixed, sv.selections.primary)
             scroll_line: clamped_scroll
             scroll_col: sv.scroll_col
@@ -543,7 +543,7 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
                                         s.disk_meta.insert(bid.raw, (st.len, st.modified.ns))
                                         record_disk_base(mut s, bid, content)
                                         let _ = s.external_warned_meta.remove(bid.raw)
-                                        s.confirm_overwrite_pending = false
+                                        s.ui.confirm_overwrite_pending = false
 
                                         let lc = s.buffers[bidx].rope.line_count()
                                         let max_scroll = if lc > 0 { lc - 1 } else { 0 }

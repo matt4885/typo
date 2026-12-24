@@ -205,11 +205,11 @@ priv fn collect_pane_jump_candidates(
 priv fn start_jump_mode(mut s: Session, add_cursor: bool) {
     sync_pane_dimensions(mut s)
     s.pending_keys.clear()
-    s.completion = .None
-    s.hover = .None
-    s.search = .None
-    s.prompt = .None
-    s.query_replace = .None
+    s.ui.completion = .None
+    s.ui.hover = .None
+    s.ui.search = .None
+    s.ui.prompt = .None
+    s.ui.query_replace = .None
     close_picker_and_cancel(mut s)
     restore_picker_preview_if_cancelled(mut s)
 
@@ -234,12 +234,12 @@ priv fn start_jump_mode(mut s: Session, add_cursor: bool) {
 
     let targets = typo.core.assign_jump_labels(move candidates, s.config.jump_label_alphabet)
     if targets.is_empty() {
-        s.jump = .None
+        s.ui.jump = .None
         s.message = "No jump targets in view"
         return
     }
     let count = targets.len()
-    s.jump = .Some(JumpState {
+    s.ui.jump = .Some(JumpState {
         targets: move targets
         typed: ""
         add_cursor: add_cursor
@@ -305,12 +305,12 @@ priv fn execute_jump_target(
 
 priv fn handle_jump_key(mut s: Session, key: typo.core.KeyEvent) {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
-        s.jump = .None
+        s.ui.jump = .None
         s.message = "Jump cancelled"
         return
     }
     if key == typo.core.KeyEvent.plain(.Backspace) {
-        if std.mem.take(mut s.jump) is .Some(js) {
+        if std.mem.take(mut s.ui.jump) is .Some(js) {
             if js.typed.is_empty() {
                 s.message = "Jump cancelled"
                 return
@@ -331,14 +331,14 @@ priv fn handle_jump_key(mut s: Session, key: typo.core.KeyEvent) {
             } else {
                 "Jump: ${js.typed}_ (${count} left)"
             }
-            s.jump = .Some(move js)
+            s.ui.jump = .Some(move js)
         }
         return
     }
     if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
         if key.code is typo.core.KeyCode.Char(c) {
             if typo.core.normalize_jump_char(c) is .Some(norm) {
-                if std.mem.take(mut s.jump) is .Some(js) {
+                if std.mem.take(mut s.ui.jump) is .Some(js) {
                     let next_typed = js.typed.clone()
                     std.text.push_scalar(mut next_typed, norm)
 
@@ -365,7 +365,7 @@ priv fn handle_jump_key(mut s: Session, key: typo.core.KeyEvent) {
                     if remaining > 0 {
                         js.typed = move next_typed
                         s.message = "Jump: ${js.typed}_ (${remaining} left)"
-                        s.jump = .Some(move js)
+                        s.ui.jump = .Some(move js)
                         return
                     }
                     s.message = "No jump target for '${next_typed}'"
@@ -374,6 +374,6 @@ priv fn handle_jump_key(mut s: Session, key: typo.core.KeyEvent) {
             }
         }
     }
-    s.jump = .None
+    s.ui.jump = .None
     s.message = ""
 }

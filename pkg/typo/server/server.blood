@@ -44,6 +44,11 @@ priv struct PromptState {
     label: str
     input: str
     cursor: u64 = 0
+    compile_cwd: str = ""
+    history_idx: Option<u64> = .None
+    draft: str = ""
+    qr_pattern: str = ""
+    qr_regex: bool = false
 }
 
 priv struct SavedView {
@@ -52,15 +57,75 @@ priv struct SavedView {
     scroll_col: u64
 }
 
-priv struct LanguageBeforePicker {
-    buffer_id: typo.core.BufferId
-    prev: Option<str>
+pub struct LanguageBeforePicker {
+    pub buffer_id: typo.core.BufferId
+    pub prev: Option<str>
 }
 
 @derive(Copy)
 priv struct ExtPickerEntry {
     id: u64
     cb: fn(move str, mut typo.std.CmdCtx) -> ()
+}
+
+/// Client-local modal, overlay, macro, navigation, and confirmation state embedded in both
+/// `Session` and `ClientViewState` so `swap_client_view` swaps all per-client state atomically.
+priv struct ClientUiState {
+    search: Option<SearchState>
+    last_search_query: str
+    picker: Option<PickerState>
+    active_ext_picker_id: Option<u64>
+    completion: Option<CompletionState>
+    pending_comp_req: Option<PendingCompReq>
+    code_actions: Vec<LspCodeAction>
+    code_actions_lang: str
+    hover: Option<typo.proto.HoverOverlay>
+    ext_overlay: Option<typo.proto.HoverOverlay>
+    prompt: Option<PromptState>
+    query_replace: Option<QueryReplaceState>
+    jump: Option<JumpState>
+    macro_recording: bool
+    macro_buffer: Vec<typo.core.KeyEvent>
+    last_macro: Vec<typo.core.KeyEvent>
+    macro_playing: bool
+    macro_repeat_e_armed: bool
+    jump_stack: Vec<JumpMark>
+    ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
+    saved_views: Map<u64, SavedView>
+    confirm_exit_pending: bool
+    confirm_kill_pending: bool
+    confirm_overwrite_pending: bool
+    pending_clipboard: Option<str>
+}
+
+priv fn ClientUiState.new() -> ClientUiState {
+    ClientUiState {
+        search: .None
+        last_search_query: ""
+        picker: .None
+        active_ext_picker_id: .None
+        completion: .None
+        pending_comp_req: .None
+        code_actions: []
+        code_actions_lang: ""
+        hover: .None
+        ext_overlay: .None
+        prompt: .None
+        query_replace: .None
+        jump: .None
+        macro_recording: false
+        macro_buffer: []
+        last_macro: []
+        macro_playing: false
+        macro_repeat_e_armed: false
+        jump_stack: []
+        ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
+        saved_views: Map.new<u64, SavedView>()
+        confirm_exit_pending: false
+        confirm_kill_pending: false
+        confirm_overwrite_pending: false
+        pending_clipboard: .None
+    }
 }
 
 pub struct ClientViewState {
@@ -70,37 +135,9 @@ pub struct ClientViewState {
     pub rows: u32
     pub message: str
     pub closed: bool
-    priv search: Option<SearchState>
-    priv last_search_query: str
-    priv picker: Option<PickerState>
-    priv active_ext_picker_id: Option<u64>
     priv picker_req_id: u64
     priv picker_loading: bool
-    priv completion: Option<CompletionState>
-    priv pending_comp_req: Option<PendingCompReq>
-    priv code_actions: Vec<LspCodeAction>
-    priv code_actions_lang: str
-    priv hover: Option<typo.proto.HoverOverlay>
-    priv prompt: Option<PromptState>
-    priv pending_compile_cwd: str
-    priv prompt_history_idx: Option<u64>
-    priv prompt_draft: str
-    priv query_replace: Option<QueryReplaceState>
-    priv pending_qr_pattern: str
-    priv pending_qr_regex: bool
-    priv jump: Option<JumpState>
-    priv macro_recording: bool
-    priv macro_buffer: Vec<typo.core.KeyEvent>
-    priv last_macro: Vec<typo.core.KeyEvent>
-    priv macro_playing: bool
-    priv macro_repeat_e_armed: bool
-    priv jump_stack: Vec<JumpMark>
-    priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
-    priv confirm_exit_pending: bool
-    priv confirm_kill_pending: bool
-    priv theme_before_picker: Option<str>
-    priv language_before_picker: Option<LanguageBeforePicker>
-    priv pending_clipboard: Option<str>
+    priv ui: ClientUiState
 }
 
 pub struct Session {
@@ -156,46 +193,16 @@ pub struct Session {
     priv lsp_diag_dirty_buffers: Set<u64>
     priv git_diff_dirty: bool
     priv next_buffer_id: u64
-    priv search: Option<SearchState>
-    priv last_search_query: str
-    priv picker: Option<PickerState>
-    priv active_ext_picker_id: Option<u64>
     priv ext_picker_cbs: Vec<ExtPickerEntry>
     priv next_ext_picker_id: u64
     priv ext_depth: u64
     priv in_ext_hook: bool
-    priv completion: Option<CompletionState>
-    priv pending_comp_req: Option<PendingCompReq>
-    priv code_actions: Vec<LspCodeAction>
-    priv code_actions_lang: str
-    priv hover: Option<typo.proto.HoverOverlay>
-    priv prompt: Option<PromptState>
-    priv pending_compile_cwd: str
-    priv prompt_history_idx: Option<u64>
-    priv prompt_draft: str
-    priv query_replace: Option<QueryReplaceState>
-    priv pending_qr_pattern: str
-    priv pending_qr_regex: bool
-    priv jump: Option<JumpState>
-    priv macro_recording: bool
-    priv macro_buffer: Vec<typo.core.KeyEvent>
-    priv last_macro: Vec<typo.core.KeyEvent>
-    priv macro_playing: bool
-    priv macro_repeat_e_armed: bool
-    priv jump_stack: Vec<JumpMark>
-    priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
-    priv saved_views: Map<u64, SavedView>
     priv disk_meta: Map<u64, (u64, i64)>
     priv disk_base: Map<u64, Vec<u8>>
     priv external_warned_meta: Map<u64, (u64, i64)>
     priv config_disk_meta: Map<str, (u64, i64)>
     priv recovery_revs: Map<u64, u64>
-    priv confirm_exit_pending: bool
-    priv confirm_kill_pending: bool
-    priv confirm_overwrite_pending: bool
-    priv theme_before_picker: Option<str>
-    priv language_before_picker: Option<LanguageBeforePicker>
-    priv pending_clipboard: Option<str>
+    priv ui: ClientUiState
 }
 
 pub fn Session.new_with_config(move config: EditorConfig) -> Session {
@@ -271,46 +278,16 @@ pub fn Session.new_with_config_and_extensions(
         lsp_diag_dirty_buffers: Set.new<u64>()
         git_diff_dirty: false
         next_buffer_id: 3
-        search: .None
-        last_search_query: ""
-        picker: .None
-        active_ext_picker_id: .None
         ext_picker_cbs: []
         next_ext_picker_id: 0
         ext_depth: 0
         in_ext_hook: false
-        completion: .None
-        pending_comp_req: .None
-        code_actions: []
-        code_actions_lang: ""
-        hover: .None
-        prompt: .None
-        pending_compile_cwd: ""
-        prompt_history_idx: .None
-        prompt_draft: ""
-        query_replace: .None
-        pending_qr_pattern: ""
-        pending_qr_regex: false
-        jump: .None
-        macro_recording: false
-        macro_buffer: []
-        last_macro: []
-        macro_playing: false
-        macro_repeat_e_armed: false
-        jump_stack: []
-        ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
-        saved_views: Map.new<u64, SavedView>()
         disk_meta: Map.new<u64, (u64, i64)>()
         disk_base: Map.new<u64, Vec<u8>>()
         external_warned_meta: Map.new<u64, (u64, i64)>()
         config_disk_meta: Map.new<str, (u64, i64)>()
         recovery_revs: Map.new<u64, u64>()
-        confirm_exit_pending: false
-        confirm_kill_pending: false
-        confirm_overwrite_pending: false
-        theme_before_picker: .None
-        language_before_picker: .None
-        pending_clipboard: .None
+        ui: ClientUiState.new()
     }
     sync_pane_dimensions(mut s)
     s
@@ -338,38 +315,26 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         rows: 24
         message: "Attached to typo daemon  |  C-x C-c detaches"
         closed: false
-        search: .None
-        last_search_query: ""
-        picker: .None
-        active_ext_picker_id: .None
         picker_req_id: 0
         picker_loading: false
-        completion: .None
-        pending_comp_req: .None
-        code_actions: []
-        code_actions_lang: ""
-        hover: .None
-        prompt: .None
-        pending_compile_cwd: ""
-        prompt_history_idx: .None
-        prompt_draft: ""
-        query_replace: .None
-        pending_qr_pattern: ""
-        pending_qr_regex: false
-        jump: .None
-        macro_recording: false
-        macro_buffer: []
-        last_macro: []
-        macro_playing: false
-        macro_repeat_e_armed: false
-        jump_stack: []
-        ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
-        confirm_exit_pending: false
-        confirm_kill_pending: false
-        theme_before_picker: .None
-        language_before_picker: .None
-        pending_clipboard: .None
+        ui: ClientUiState.new()
     }
+}
+
+/// Clear all transient client-local modals, overlays, prompts, and pending confirmations.
+priv fn dismiss_transient_modes(mut s: Session) {
+    s.pending_keys.clear()
+    s.ui.search = .None
+    s.ui.query_replace = .None
+    close_picker_and_cancel(mut s)
+    s.ui.completion = .None
+    s.ui.hover = .None
+    s.ui.ext_overlay = .None
+    s.ui.prompt = .None
+    s.ui.jump = .None
+    s.ui.confirm_exit_pending = false
+    s.ui.confirm_kill_pending = false
+    s.ui.confirm_overwrite_pending = false
 }
 
 /// Swap a client's per-client view state into/out of `s` in O(1) so multiple attached clients
@@ -396,19 +361,6 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     s.closed = view.closed
     view.closed = tmp_closed
 
-    let tmp_search = std.mem.take(mut s.search)
-    s.search = std.mem.replace(mut view.search, move tmp_search)
-
-    let tmp_lsq = std.mem.replace(mut s.last_search_query, "")
-    s.last_search_query = std.mem.replace(mut view.last_search_query, move tmp_lsq)
-
-    let tmp_picker = std.mem.take(mut s.picker)
-    s.picker = std.mem.replace(mut view.picker, move tmp_picker)
-
-    let tmp_ext_id = s.active_ext_picker_id
-    s.active_ext_picker_id = view.active_ext_picker_id
-    view.active_ext_picker_id = tmp_ext_id
-
     let tmp_prid = s.picker_req_id
     s.picker_req_id = view.picker_req_id
     view.picker_req_id = tmp_prid
@@ -417,86 +369,8 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     s.picker_loading = view.picker_loading
     view.picker_loading = tmp_pload
 
-    let tmp_comp = std.mem.take(mut s.completion)
-    s.completion = std.mem.replace(mut view.completion, move tmp_comp)
-
-    let tmp_pcreq = std.mem.take(mut s.pending_comp_req)
-    s.pending_comp_req = std.mem.replace(mut view.pending_comp_req, move tmp_pcreq)
-
-    let tmp_ca = std.mem.take(mut s.code_actions)
-    s.code_actions = std.mem.replace(mut view.code_actions, move tmp_ca)
-
-    let tmp_cal = std.mem.replace(mut s.code_actions_lang, "")
-    s.code_actions_lang = std.mem.replace(mut view.code_actions_lang, move tmp_cal)
-
-    let tmp_hover = std.mem.take(mut s.hover)
-    s.hover = std.mem.replace(mut view.hover, move tmp_hover)
-
-    let tmp_prompt = std.mem.take(mut s.prompt)
-    s.prompt = std.mem.replace(mut view.prompt, move tmp_prompt)
-
-    let tmp_pcc = std.mem.replace(mut s.pending_compile_cwd, "")
-    s.pending_compile_cwd = std.mem.replace(mut view.pending_compile_cwd, move tmp_pcc)
-
-    let tmp_phi = std.mem.take(mut s.prompt_history_idx)
-    s.prompt_history_idx = std.mem.replace(mut view.prompt_history_idx, move tmp_phi)
-
-    let tmp_pd = std.mem.replace(mut s.prompt_draft, "")
-    s.prompt_draft = std.mem.replace(mut view.prompt_draft, move tmp_pd)
-
-    let tmp_qr = std.mem.take(mut s.query_replace)
-    s.query_replace = std.mem.replace(mut view.query_replace, move tmp_qr)
-
-    let tmp_qrp = std.mem.replace(mut s.pending_qr_pattern, "")
-    s.pending_qr_pattern = std.mem.replace(mut view.pending_qr_pattern, move tmp_qrp)
-
-    let tmp_qrr = s.pending_qr_regex
-    s.pending_qr_regex = view.pending_qr_regex
-    view.pending_qr_regex = tmp_qrr
-
-    let tmp_jump = std.mem.take(mut s.jump)
-    s.jump = std.mem.replace(mut view.jump, move tmp_jump)
-
-    let tmp_mrec = s.macro_recording
-    s.macro_recording = view.macro_recording
-    view.macro_recording = tmp_mrec
-
-    let tmp_mbuf = std.mem.take(mut s.macro_buffer)
-    s.macro_buffer = std.mem.replace(mut view.macro_buffer, move tmp_mbuf)
-
-    let tmp_mlast = std.mem.take(mut s.last_macro)
-    s.last_macro = std.mem.replace(mut view.last_macro, move tmp_mlast)
-
-    let tmp_mplay = s.macro_playing
-    s.macro_playing = view.macro_playing
-    view.macro_playing = tmp_mplay
-
-    let tmp_mrep = s.macro_repeat_e_armed
-    s.macro_repeat_e_armed = view.macro_repeat_e_armed
-    view.macro_repeat_e_armed = tmp_mrep
-
-    let tmp_jumps = std.mem.take(mut s.jump_stack)
-    s.jump_stack = std.mem.replace(mut view.jump_stack, move tmp_jumps)
-
-    let tmp_ast_stacks = std.mem.replace(mut s.ast_selection_stacks, Map.new<u64, Vec<typo.core.Selections>>())
-    s.ast_selection_stacks = std.mem.replace(mut view.ast_selection_stacks, move tmp_ast_stacks)
-
-    let tmp_ce = s.confirm_exit_pending
-    s.confirm_exit_pending = view.confirm_exit_pending
-    view.confirm_exit_pending = tmp_ce
-
-    let tmp_ck = s.confirm_kill_pending
-    s.confirm_kill_pending = view.confirm_kill_pending
-    view.confirm_kill_pending = tmp_ck
-
-    let tmp_tbp = std.mem.take(mut s.theme_before_picker)
-    s.theme_before_picker = std.mem.replace(mut view.theme_before_picker, move tmp_tbp)
-
-    let tmp_lbp = std.mem.take(mut s.language_before_picker)
-    s.language_before_picker = std.mem.replace(mut view.language_before_picker, move tmp_lbp)
-
-    let tmp_clip = std.mem.take(mut s.pending_clipboard)
-    s.pending_clipboard = std.mem.replace(mut view.pending_clipboard, move tmp_clip)
+    let tmp_ui = std.mem.replace(mut s.ui, ClientUiState.new())
+    s.ui = std.mem.replace(mut view.ui, move tmp_ui)
 }
 
 /// Fingerprint of shared workspace state (buffers, buffer revisions, dirty state, and theme)
@@ -527,7 +401,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
 /// Re-validate all panes in the currently active client view after another client edited or
 /// killed a shared buffer.
 pub fn Session.reconcile_active_view(mut s: Session) {
-    s.jump = .None
+    s.ui.jump = .None
     let fallback_id = s.buffers[0].id
     let i: u64 = 0
     while i < s.layout.panes.len() {
@@ -589,16 +463,16 @@ priv fn save_pane_view_state(mut s: Session, pidx: u64) {
         scroll_line: s.layout.panes[pidx].scroll_line
         scroll_col: s.layout.panes[pidx].scroll_col
     }
-    s.saved_views.insert(bid.raw, move view)
+    s.ui.saved_views.insert(bid.raw, move view)
     record_pane_cursor_memory(mut s, pidx)
 }
 
 priv fn clear_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId) {
-    let _ = s.ast_selection_stacks.remove(pane_id.raw)
+    let _ = s.ui.ast_selection_stacks.remove(pane_id.raw)
 }
 
 priv fn push_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId, move sels: typo.core.Selections) {
-    let stack = match s.ast_selection_stacks.remove(pane_id.raw) {
+    let stack = match s.ui.ast_selection_stacks.remove(pane_id.raw) {
         .Some(existing) => move existing
         .None => []
     }
@@ -606,14 +480,14 @@ priv fn push_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId, move sels
         let _ = stack.remove(0) ?? typo.core.Selections.single(0)
     }
     stack.push(move sels)
-    s.ast_selection_stacks.insert(pane_id.raw, move stack)
+    s.ui.ast_selection_stacks.insert(pane_id.raw, move stack)
 }
 
 priv fn pop_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId) -> Option<typo.core.Selections> {
-    if s.ast_selection_stacks.remove(pane_id.raw) is .Some(stack) {
+    if s.ui.ast_selection_stacks.remove(pane_id.raw) is .Some(stack) {
         let popped: Option<typo.core.Selections> = try { .Some(stack.pop()?) } catch { NotFound => .None }
         if !stack.is_empty() {
-            s.ast_selection_stacks.insert(pane_id.raw, move stack)
+            s.ui.ast_selection_stacks.insert(pane_id.raw, move stack)
         }
         return popped
     }
@@ -628,7 +502,7 @@ priv fn switch_active_pane_to_buffer(mut s: Session, target_id: typo.core.Buffer
     clear_pane_ast_stack(mut s, s.layout.panes[pidx].id)
     save_pane_view_state(mut s, pidx)
     s.layout.panes[pidx].buffer_id = target_id
-    if s.saved_views.get_view(target_id.raw) is .Some(sv) {
+    if s.ui.saved_views.get_view(target_id.raw) is .Some(sv) {
         s.layout.panes[pidx].selections = sv.selections.clone_sels()
         s.layout.panes[pidx].scroll_line = sv.scroll_line
         s.layout.panes[pidx].scroll_col = sv.scroll_col
@@ -745,7 +619,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
             }
             s.buffers.push(move buf)
             if s.memory.cursor_for(s.workspace_root, norm_path) is .Some(cm) {
-                s.saved_views.insert(new_id.raw, SavedView {
+                s.ui.saved_views.insert(new_id.raw, SavedView {
                     selections: typo.core.Selections.single(cm.offset)
                     scroll_line: cm.scroll_line
                     scroll_col: cm.scroll_col
@@ -758,13 +632,13 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     s.memory.record_file(s.workspace_root, norm_path)
     switch_active_pane_to_buffer(mut s, target_id)
     s.pending_keys.clear()
-    s.search = .None
+    s.ui.search = .None
     close_picker_and_cancel(mut s)
     restore_picker_preview_if_cancelled(mut s)
-    s.prompt = .None
-    s.confirm_exit_pending = false
-    s.confirm_kill_pending = false
-    s.confirm_overwrite_pending = false
+    s.ui.prompt = .None
+    s.ui.confirm_exit_pending = false
+    s.ui.confirm_kill_pending = false
+    s.ui.confirm_overwrite_pending = false
     sync_pane_dimensions(mut s)
     ensure_cursor_visible(mut s)
     refresh_visible_git_diffs(mut s)
@@ -801,25 +675,25 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
                 log_message(mut s, "Buffer ${s.buffers[bidx].name} is read-only")
                 return false
             }
-            s.prompt = .Some(PromptState { kind: .SaveAs, label: "Save as: ", input: "" })
+            s.ui.prompt = .Some(PromptState { kind: .SaveAs, label: "Save as: ", input: "" })
             return false
         }
     }
     let bid = s.buffers[bidx].id
     // Guard against silently clobbering changes written externally on disk
-    if !s.confirm_overwrite_pending {
+    if !s.ui.confirm_overwrite_pending {
         if s.disk_meta.get_view(bid.raw) is .Some(prev_meta) {
             let cur_st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(target)?) } catch { std.sys.IoError { .. } => .None }
             if cur_st is .Some(st) {
                 if st.len != prev_meta.0 || st.modified.ns != prev_meta.1 {
-                    s.confirm_overwrite_pending = true
+                    s.ui.confirm_overwrite_pending = true
                     log_message(mut s, "${target} changed on disk — press C-x C-s again to overwrite, M-x merge-external (C-x v m), or M-x revert-buffer")
                     return false
                 }
             }
         }
     }
-    s.confirm_overwrite_pending = false
+    s.ui.confirm_overwrite_pending = false
     fire_extension_hooks(mut s, .OnBeforeSave, bidx)
 
     let text = s.buffers[bidx].rope.to_str()

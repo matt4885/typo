@@ -52,7 +52,7 @@ test "goto.word (M-j): 1-char jump, width preservation, region extension, jump-b
 
         // Cursor is at byte 0 ("alpha"). Press M-j -> 5 targets ("beta", "gamma", "delta", "epsilon", "zeta")
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
-        assert session.jump.is_some()
+        assert session.ui.jump.is_some()
 
         // Verify JumpLabel + JumpDim spans and exact column width preservation
         match session.snapshot().layout {
@@ -71,7 +71,7 @@ test "goto.word (M-j): 1-char jump, width preservation, region extension, jump-b
 
         // Cancel with Escape restores normal view
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
-        assert session.jump.is_none()
+        assert session.ui.jump.is_none()
         match session.snapshot().layout {
             typo.proto.LayoutView.Leaf(pv) => {
                 assert !pane_has_kind(pv, .JumpLabel)
@@ -83,7 +83,7 @@ test "goto.word (M-j): 1-char jump, width preservation, region extension, jump-b
         // Trigger M-j again and jump to "beta" ('j')
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // 'j'
-        assert session.jump.is_none()
+        assert session.ui.jump.is_none()
         assert session.layout.panes[0].selections.primary_sel().head == 6 // "beta" starts at byte 6
 
         // M-, jumps back to byte 0
@@ -124,7 +124,7 @@ test "goto.word: fixed 2-char labels, progressive 1st-char filtering, Backspace 
 
         // Trigger M-j
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
-        assert session.jump.is_some()
+        assert session.ui.jump.is_some()
         match session.snapshot().layout {
             typo.proto.LayoutView.Leaf(pv) => {
                 assert line_display_width(pv.lines[0]) == orig_w0
@@ -138,7 +138,7 @@ test "goto.word: fixed 2-char labels, progressive 1st-char filtering, Backspace 
 
         // Type first char 'a' -> narrows to 4 targets ("a", "s", "d", "f") displaying 1-char suffixes
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97))) // 'a'
-        assert session.jump.is_some()
+        assert session.ui.jump.is_some()
         match session.snapshot().layout {
             typo.proto.LayoutView.Leaf(pv) => {
                 assert line_display_width(pv.lines[0]) == orig_w0
@@ -152,7 +152,7 @@ test "goto.word: fixed 2-char labels, progressive 1st-char filtering, Backspace 
 
         // Backspace undoes the first char and restores all 9 2-char labels
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace)))
-        assert session.jump.is_some()
+        assert session.ui.jump.is_some()
         match session.snapshot().layout {
             typo.proto.LayoutView.Leaf(pv) => {
                 let labels = collect_jump_label_texts(pv.lines)
@@ -165,7 +165,7 @@ test "goto.word: fixed 2-char labels, progressive 1st-char filtering, Backspace 
         // Type 'a' then 's' -> jumps to 2nd closest word ("two_w" at byte 13)
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97))) // 'a'
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(115))) // 's'
-        assert session.jump.is_none()
+        assert session.ui.jump.is_none()
         let head = session.layout.panes[0].selections.primary_sel().head
         assert head == 13
         let word_slice = session.buffers[session.active_buffer_index()].rope.slice(head, head + 5) ?? ""
@@ -200,7 +200,7 @@ test "goto.word across all visible split panes (M-g j) switches focus and M-, re
         // Trigger goto.word via M-g j
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103))) // M-g
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // j
-        assert session.jump.is_some()
+        assert session.ui.jump.is_some()
 
         // Both split panes receive jump labels; active pane's "second_a" gets 'j', sibling pane's "target_b" gets 'f'
         match session.snapshot().layout {
@@ -229,7 +229,7 @@ test "goto.word across all visible split panes (M-g j) switches focus and M-, re
 
         // Type 'k' -> jumps directly to "other_b" (byte 9) in pane B and focuses pane B!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(107))) // 'k'
-        assert session.jump.is_none()
+        assert session.ui.jump.is_none()
         assert session.layout.active == pane_b_id
         let pb_idx = session.layout.active_index()
         assert session.layout.panes[pb_idx].buffer_id == buf_b_id
@@ -267,7 +267,7 @@ test "goto.word-add-cursor (M-s j), soft-wrap continuation jump, and daemon Clie
         // M-s j (goto.word-add-cursor) scopes labels to the active pane only!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(115))) // M-s
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // j
-        assert session.jump.is_some()
+        assert session.ui.jump.is_some()
         match session.snapshot().layout {
             typo.proto.LayoutView.Split { axis: _, children } => {
                 match children[0] {
@@ -289,7 +289,7 @@ test "goto.word-add-cursor (M-s j), soft-wrap continuation jump, and daemon Clie
 
         // Type 'f' -> adds a second cursor on "gamma" (byte 11) while keeping primary at byte 0!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102))) // 'f'
-        assert session.jump.is_none()
+        assert session.ui.jump.is_none()
         let p1_idx = session.layout.active_index()
         assert session.layout.panes[p1_idx].selections.len() == 2
         assert session.layout.panes[p1_idx].selections.items[0].head == 0
@@ -320,11 +320,11 @@ test "goto.word-add-cursor (M-s j), soft-wrap continuation jump, and daemon Clie
 
         // Daemon multi-client isolation: swapping ClientViewState keeps jump mode per-client
         let _ = ws.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106))) // activate jump on client A
-        assert ws.jump.is_some()
+        assert ws.ui.jump.is_some()
         let client_b = ws.new_client_view()
         ws.swap_client_view(mut client_b)
-        assert ws.jump.is_none()
+        assert ws.ui.jump.is_none()
         ws.swap_client_view(mut client_b)
-        assert ws.jump.is_some()
+        assert ws.ui.jump.is_some()
     }
 }

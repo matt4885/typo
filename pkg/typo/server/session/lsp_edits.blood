@@ -39,7 +39,7 @@ priv fn all_ident_bytes(text: str) -> bool {
 /// Automatically queue a silent LSP completion request after typing trigger characters
 /// (`.`, `::`, `->`) or `>= auto_complete_min_chars` identifier characters, when enabled in config.
 priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inserted_scalar: u32) {
-    if !s.config.auto_complete || s.completion.is_some() {
+    if !s.config.auto_complete || s.ui.completion.is_some() {
         return
     }
     if s.layout.panes[pidx].selections.len() != 1 {
@@ -104,7 +104,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
     flush_lsp_dirty_for_buffer(mut s, bidx, false)
     let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
     let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
-    s.pending_comp_req = .Some(PendingCompReq {
+    s.ui.pending_comp_req = .Some(PendingCompReq {
         buffer_id: s.buffers[bidx].id
         line: u16_pos.line
         prefix_start_byte: pstart
@@ -227,7 +227,7 @@ priv fn move_completion_selection(mut comp: CompletionState, delta: i64) {
 }
 
 priv fn request_resolve_for_selected_completion(mut s: Session) {
-    if std.mem.take(mut s.completion) is .Some(comp) {
+    if std.mem.take(mut s.ui.completion) is .Some(comp) {
         if comp.selected < comp.filtered.len() {
             let idx = comp.filtered[comp.selected].index
             if !comp.items[idx].resolved && !comp.items[idx].raw_json.is_empty() {
@@ -238,7 +238,7 @@ priv fn request_resolve_for_selected_completion(mut s: Session) {
                 })
             }
         }
-        s.completion = .Some(move comp)
+        s.ui.completion = .Some(move comp)
     }
 }
 
@@ -451,7 +451,7 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
 
 /// Apply the currently highlighted completion item to the active buffer as one atomic undo step.
 priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
-    let comp = match std.mem.take(mut s.completion) {
+    let comp = match std.mem.take(mut s.ui.completion) {
         .Some(c) => c
         .None => return
     }
@@ -503,7 +503,7 @@ priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
 /// Returns `true` if the key was consumed, or `false` if completion was dismissed and key should proceed normally.
 priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
-        s.completion = .None
+        s.ui.completion = .None
         s.message = ""
         return true
     }
@@ -512,19 +512,19 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
         return true
     }
     if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
-        if std.mem.take(mut s.completion) is .Some(comp) {
+        if std.mem.take(mut s.ui.completion) is .Some(comp) {
             comp.user_navigated = true
             move_completion_selection(mut comp, 1)
-            s.completion = .Some(move comp)
+            s.ui.completion = .Some(move comp)
             request_resolve_for_selected_completion(mut s)
         }
         return true
     }
     if key == typo.core.KeyEvent.ctrl(112) || key == typo.core.KeyEvent.plain(.Up) {
-        if std.mem.take(mut s.completion) is .Some(comp) {
+        if std.mem.take(mut s.ui.completion) is .Some(comp) {
             comp.user_navigated = true
             move_completion_selection(mut comp, -1)
-            s.completion = .Some(move comp)
+            s.ui.completion = .Some(move comp)
             request_resolve_for_selected_completion(mut s)
         }
         return true
@@ -540,12 +540,12 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
         mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
 
-        if std.mem.take(mut s.completion) is .Some(comp) {
+        if std.mem.take(mut s.ui.completion) is .Some(comp) {
             let new_head = s.layout.panes[pidx].selections.primary_sel().head
             if new_head >= comp.prefix_start_byte && active_bid == comp.buffer_id {
                 let prefix = current_completion_prefix(s, comp)
                 refilter_completion(mut comp, prefix)
-                s.completion = .Some(move comp)
+                s.ui.completion = .Some(move comp)
                 request_resolve_for_selected_completion(mut s)
             }
         }
@@ -566,10 +566,10 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
                 queue_lsp_sync_for_buffer(mut s, bidx, false)
                 ensure_cursor_visible(mut s)
 
-                if std.mem.take(mut s.completion) is .Some(comp) {
+                if std.mem.take(mut s.ui.completion) is .Some(comp) {
                     let prefix = current_completion_prefix(s, comp)
                     refilter_completion(mut comp, prefix)
-                    s.completion = .Some(move comp)
+                    s.ui.completion = .Some(move comp)
                     request_resolve_for_selected_completion(mut s)
                 }
                 return true
@@ -577,7 +577,7 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
         }
     }
     // Non-identifier key or chord: dismiss completion and let normal editing process the key
-    s.completion = .None
+    s.ui.completion = .None
     false
 }
 
@@ -797,8 +797,8 @@ priv fn open_code_actions_picker(mut s: Session, move lang: str, move actions: V
         })
         i = i + 1
     }
-    s.code_actions = move actions
-    s.code_actions_lang = move lang
+    s.ui.code_actions = move actions
+    s.ui.code_actions_lang = move lang
     let p = PickerState {
         kind: .CodeActions
         title: "Code Actions (C-c a) — preview.md"
@@ -809,12 +809,12 @@ priv fn open_code_actions_picker(mut s: Session, move lang: str, move actions: V
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn apply_code_action_at(mut s: Session, idx: u64) needs { std.sys.Fs } {
-    let actions = std.mem.take(mut s.code_actions)
-    let lang = s.code_actions_lang.clone()
+    let actions = std.mem.take(mut s.ui.code_actions)
+    let lang = s.ui.code_actions_lang.clone()
     if idx >= actions.len() {
         return
     }

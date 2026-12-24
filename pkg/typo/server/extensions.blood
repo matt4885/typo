@@ -70,7 +70,7 @@ priv fn clear_ext_picker_entry(mut s: Session, id: u64) {
 
 priv fn open_extension_picker(mut s: Session, move spec: typo.std.CustomPickerSpec) {
     cancel_active_picker_search(mut s, false)
-    if s.active_ext_picker_id is .Some(prev_id) {
+    if s.ui.active_ext_picker_id is .Some(prev_id) {
         clear_ext_picker_entry(mut s, prev_id)
     }
     let cands: Vec<PickerCandidate> = []
@@ -91,7 +91,7 @@ priv fn open_extension_picker(mut s: Session, move spec: typo.std.CustomPickerSp
     s.next_ext_picker_id = s.next_ext_picker_id + 1
     let pid = s.next_ext_picker_id
     s.ext_picker_cbs.push(ExtPickerEntry { id: pid, cb: move spec.on_select })
-    s.active_ext_picker_id = .Some(pid)
+    s.ui.active_ext_picker_id = .Some(pid)
     let p = PickerState {
         kind: .Extension
         title: move spec.title
@@ -102,7 +102,7 @@ priv fn open_extension_picker(mut s: Session, move spec: typo.std.CustomPickerSp
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn apply_extension_effects(mut s: Session, move effects: Vec<typo.std.CmdEffect>) needs { std.sys.Fs } {
@@ -112,7 +112,7 @@ priv fn apply_extension_effects(mut s: Session, move effects: Vec<typo.std.CmdEf
                 s.message = move msg
             }
             typo.std.CmdEffect.ShowOverlay(spec) => {
-                s.hover = .Some(build_extension_overlay(spec))
+                s.ui.ext_overlay = .Some(build_extension_overlay(spec))
             }
             typo.std.CmdEffect.OpenPicker(spec) => {
                 open_extension_picker(mut s, move spec)

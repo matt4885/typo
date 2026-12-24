@@ -218,14 +218,12 @@ priv fn open_shell_pipe_prompt(mut s: Session, insert_only: bool) {
         s.message = "Buffer is read-only"
         return
     }
-    s.prompt_history_idx = .None
-    s.prompt_draft = ""
     let (kind, label) = if insert_only {
         (PromptKind.ShellInsert, "Shell command (insert output): ")
     } else {
         (PromptKind.ShellPipe, "Shell command on region (pipe): ")
     }
-    s.prompt = .Some(PromptState {
+    s.ui.prompt = .Some(PromptState {
         kind: kind
         label: label
         input: ""

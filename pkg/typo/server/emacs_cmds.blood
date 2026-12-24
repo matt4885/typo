@@ -899,7 +899,7 @@ priv fn open_query_replace_prompt(mut s: Session, is_regex: bool) {
     }
     let lbl = if is_regex { "Query replace regexp: " } else { "Query replace: " }
     let kind = if is_regex { PromptKind.QueryReplaceRegexPattern } else { PromptKind.QueryReplacePattern }
-    s.prompt = .Some(PromptState { kind: kind, label: lbl, input: "", cursor: 0 })
+    s.ui.prompt = .Some(PromptState { kind: kind, label: lbl, input: "", cursor: 0 })
 }
 
 priv fn advance_query_replace_to_replacement_prompt(mut s: Session, pattern: str, is_regex: bool) {
@@ -919,14 +919,14 @@ priv fn advance_query_replace_to_replacement_prompt(mut s: Session, pattern: str
             return
         }
     }
-    s.pending_qr_pattern = pattern.clone()
-    s.pending_qr_regex = is_regex
     let prefix = if is_regex { "Replace regexp" } else { "Replace" }
-    s.prompt = .Some(PromptState {
+    s.ui.prompt = .Some(PromptState {
         kind: .QueryReplaceReplacement
         label: "${prefix} '${pattern}' with: "
         input: ""
         cursor: 0
+        qr_pattern: pattern.clone()
+        qr_regex: is_regex
     })
 }
 
@@ -972,7 +972,7 @@ priv fn qr_prompt_message(qr: QueryReplaceState) -> str {
     "${kind_lbl} '${qr.pattern}' -> '${qr.replacement}' (y/Space replace, n skip, ! all, . once, q/Esc quit)"
 }
 
-priv fn begin_query_replace(mut s: Session, replacement: str) {
+priv fn begin_query_replace(mut s: Session, pat: str, is_rx: bool, replacement: str) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     let rope = s.buffers[bidx].rope
@@ -980,8 +980,6 @@ priv fn begin_query_replace(mut s: Session, replacement: str) {
     let scoped = prim.active && prim.start() < prim.end()
     let start_pos = if scoped { prim.start() } else { prim.head }
     let limit_end = if scoped { prim.end() } else { rope.byte_len() }
-    let pat = s.pending_qr_pattern.clone()
-    let is_rx = s.pending_qr_regex
 
     let first_hit = find_next_qr_match(rope, is_rx, pat, start_pos, scoped, limit_end)
     match first_hit {
@@ -997,7 +995,7 @@ priv fn begin_query_replace(mut s: Session, replacement: str) {
             ensure_cursor_visible(mut s)
             let qr = QueryReplaceState {
                 is_regex: is_rx
-                pattern: move pat
+                pattern: pat.clone()
                 replacement: replacement.clone()
                 scoped: scoped
                 limit_end: limit_end
@@ -1007,7 +1005,7 @@ priv fn begin_query_replace(mut s: Session, replacement: str) {
                 origin_sels: move origin
             }
             s.message = qr_prompt_message(qr)
-            s.query_replace = .Some(move qr)
+            s.ui.query_replace = .Some(move qr)
         }
     }
 }
@@ -1021,7 +1019,7 @@ priv fn advance_qr_state(mut s: Session, move qr: QueryReplaceState, next_from: 
         .None => {
             let cnt = qr.replaced_count
             s.layout.panes[pidx].selections.collapse_to_primary()
-            s.query_replace = .None
+            s.ui.query_replace = .None
             s.message = "Replaced ${cnt} occurrence(s)"
         }
         .Some((ms, me)) => {
@@ -1033,13 +1031,13 @@ priv fn advance_qr_state(mut s: Session, move qr: QueryReplaceState, next_from: 
             }
             ensure_cursor_visible(mut s)
             s.message = qr_prompt_message(qr)
-            s.query_replace = .Some(move qr)
+            s.ui.query_replace = .Some(move qr)
         }
     }
 }
 
 priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
-    let qr = match std.mem.take(mut s.query_replace) {
+    let qr = match std.mem.take(mut s.ui.query_replace) {
         .Some(q) => q
         .None => return
     }
@@ -1138,7 +1136,7 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
 
     // Unknown key: keep query-replace active and remind the user of valid keys
     s.message = qr_prompt_message(qr)
-    s.query_replace = .Some(move qr)
+    s.ui.query_replace = .Some(move qr)
 }
 
 // --- 6. Keyboard Macros (C-x (, C-x ), C-x e) ---
@@ -1146,68 +1144,68 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
 priv const MAX_MACRO_KEYS: u64 = 4096
 
 priv fn start_macro_recording(mut s: Session) {
-    if s.macro_recording {
+    if s.ui.macro_recording {
         s.message = "Already recording keyboard macro (C-x ) to finish)"
         return
     }
-    s.macro_recording = true
-    s.macro_buffer.clear()
-    s.macro_repeat_e_armed = false
+    s.ui.macro_recording = true
+    s.ui.macro_buffer.clear()
+    s.ui.macro_repeat_e_armed = false
     s.message = "Defining keyboard macro... (C-x ) to end)"
 }
 
 priv fn stop_macro_recording(mut s: Session) {
-    if !s.macro_recording {
+    if !s.ui.macro_recording {
         s.message = "Not currently defining a keyboard macro"
         return
     }
-    s.macro_recording = false
+    s.ui.macro_recording = false
     // Strip the trailing `C-x )` chord that triggered `macro.stop`
-    if s.macro_buffer.len() >= 2 {
-        let n = s.macro_buffer.len()
-        if s.macro_buffer[n - 2] == typo.core.KeyEvent.ctrl_ch("x")
-            && s.macro_buffer[n - 1] == typo.core.KeyEvent.ch(")")
+    if s.ui.macro_buffer.len() >= 2 {
+        let n = s.ui.macro_buffer.len()
+        if s.ui.macro_buffer[n - 2] == typo.core.KeyEvent.ctrl_ch("x")
+            && s.ui.macro_buffer[n - 1] == typo.core.KeyEvent.ch(")")
         {
-            let _ = s.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
-            let _ = s.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
+            let _ = s.ui.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
+            let _ = s.ui.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
         }
     }
     let saved: Vec<typo.core.KeyEvent> = []
-    for k in s.macro_buffer {
+    for k in s.ui.macro_buffer {
         saved.push(k)
     }
     let count = saved.len()
-    s.last_macro = move saved
-    s.macro_buffer.clear()
+    s.ui.last_macro = move saved
+    s.ui.macro_buffer.clear()
     s.message = "Keyboard macro defined (${count} key(s) — press C-x e to play)"
 }
 
 priv fn play_last_macro(mut s: Session) needs { std.sys.Fs } {
-    if s.macro_playing {
+    if s.ui.macro_playing {
         s.message = "Cannot recursively invoke keyboard macro"
         return
     }
-    if s.macro_recording {
+    if s.ui.macro_recording {
         s.message = "Finish recording macro first (C-x )) before playing"
         return
     }
-    if s.last_macro.is_empty() {
+    if s.ui.last_macro.is_empty() {
         s.message = "No keyboard macro defined yet (record with C-x ( ... C-x ))"
         return
     }
     let keys_copy: Vec<typo.core.KeyEvent> = []
-    for k in s.last_macro {
+    for k in s.ui.last_macro {
         keys_copy.push(k)
     }
-    s.macro_playing = true
+    s.ui.macro_playing = true
     for k in keys_copy {
         if s.closed {
             break
         }
         handle_key(mut s, k)
     }
-    s.macro_playing = false
-    s.macro_repeat_e_armed = true
+    s.ui.macro_playing = false
+    s.ui.macro_repeat_e_armed = true
     s.message = "Macro executed (press e to repeat)"
 }
 

@@ -15,7 +15,7 @@ priv fn root_layout_area(s: Session) -> (u64, u64) {
     if has_tab_bar(s) {
         reserved = reserved + 1
     }
-    if s.search.is_some() || s.prompt.is_some() {
+    if s.ui.search.is_some() || s.ui.prompt.is_some() {
         reserved = reserved + 1
     }
     let r = s.rows.to_u64()
@@ -1235,7 +1235,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         w_line = w_line + 1
     }
 
-    let jump_active = match s.jump {
+    let jump_active = match s.ui.jump {
         .Some(js) => !js.add_cursor || is_active
         .None => false
     }
@@ -1260,7 +1260,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         }
         let inline_msg = if show_inline { move diag_msg } else { "" }
         let line_jump_labels = if jump_active {
-            collect_line_jump_labels(s.jump, pane_id, line_idx)
+            collect_line_jump_labels(s.ui.jump, pane_id, line_idx)
         } else {
             []
         }
@@ -1284,7 +1284,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                         pane,
                         is_active,
                         is_cur_line,
-                        s.search,
+                        s.ui.search,
                         bracket_pair,
                         jump_active,
                         line_jump_labels,
@@ -1313,7 +1313,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                     pane,
                     is_active,
                     is_cur_line,
-                    s.search,
+                    s.ui.search,
                     bracket_pair,
                     jump_active,
                     line_jump_labels,
@@ -1401,7 +1401,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 pane,
                 is_active,
                 is_cur_line,
-                s.search,
+                s.ui.search,
                 bracket_pair,
                 jump_active,
                 line_jump_labels,
@@ -1551,7 +1551,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None
     }
 
-    let picker_overlay: Option<typo.proto.PickerOverlay> = match s.picker {
+    let picker_overlay: Option<typo.proto.PickerOverlay> = match s.ui.picker {
         .Some(p) => {
             let vis = picker_visible_rows(s.rows)
             .Some(build_picker_overlay(p, s.buffers, vis, s.config.tab_width))
@@ -1559,12 +1559,17 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
-    let completion_overlay: Option<typo.proto.CompletionOverlay> = match s.completion {
+    let completion_overlay: Option<typo.proto.CompletionOverlay> = match s.ui.completion {
         .Some(comp) => .Some(build_completion_overlay(s, comp))
         .None => .None
     }
 
-    let hover_overlay: Option<typo.proto.HoverOverlay> = match s.hover {
+    let hover_source: Option<typo.proto.HoverOverlay> = if s.ui.ext_overlay.is_some() {
+        s.ui.ext_overlay
+    } else {
+        s.ui.hover
+    }
+    let hover_overlay: Option<typo.proto.HoverOverlay> = match hover_source {
         .Some(h) => {
             let lines_copy: Vec<typo.proto.PreviewLine> = []
             for pl in h.lines {
@@ -1579,12 +1584,12 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
-    let prompt_overlay: Option<typo.proto.PromptOverlay> = match s.prompt {
+    let prompt_overlay: Option<typo.proto.PromptOverlay> = match s.ui.prompt {
         .Some(pr) => .Some(typo.proto.PromptOverlay { label: pr.label.clone(), input: pr.input.clone(), cursor: pr.cursor })
         .None => .None
     }
 
-    let search_prompt: Option<typo.proto.SearchPrompt> = match s.search {
+    let search_prompt: Option<typo.proto.SearchPrompt> = match s.ui.search {
         .Some(st) => .Some(typo.proto.SearchPrompt {
             forward: st.forward
             query: st.query.clone()
@@ -1617,7 +1622,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
     } else {
         "${mode_label} [${std.text.join(mode_badges, ",")}]"
     }
-    let final_mode_label = if s.macro_recording { "${mode_with_badges} [REC]" } else { move mode_with_badges }
+    let final_mode_label = if s.ui.macro_recording { "${mode_with_badges} [REC]" } else { move mode_with_badges }
 
     typo.proto.ViewFrame {
         rev: s.rev
@@ -1645,7 +1650,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         hover: move hover_overlay
         prompt: move prompt_overlay
         search_prompt: move search_prompt
-        clipboard_copy: match s.pending_clipboard {
+        clipboard_copy: match s.ui.pending_clipboard {
             .Some(c) => .Some(c.clone())
             .None => .None
         }
@@ -1656,7 +1661,7 @@ priv fn queue_clipboard_from_kill_ring(mut s: Session) {
     if s.kill_ring.latest() is .Some(entry) {
         let joined = std.text.join(entry.slots, "\n")
         if !joined.is_empty() {
-            s.pending_clipboard = .Some(move joined)
+            s.ui.pending_clipboard = .Some(move joined)
         }
     }
 }

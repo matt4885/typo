@@ -351,7 +351,7 @@ pub fn Session.write_recovery_snapshots(mut s: Session) -> u64 needs { std.sys.F
                     if !already {
                         let cursor_off = if bid == active_bid {
                             s.layout.panes[active_pidx].selections.primary_sel().head
-                        } else if s.saved_views.get_view(bid.raw) is .Some(sv) {
+                        } else if s.ui.saved_views.get_view(bid.raw) is .Some(sv) {
                             sv.selections.primary_sel().head
                         } else {
                             0u64

@@ -41,7 +41,7 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
             record_disk_base(mut s, bid, content)
             let _ = s.external_warned_meta.remove(bid.raw)
             remove_recovery_snapshot_for_path(mut s, bid, path)
-            s.confirm_overwrite_pending = false
+            s.ui.confirm_overwrite_pending = false
             let pidx = s.layout.active_index()
             clamp_pane_selections(mut s, pidx)
             clamp_sibling_panes(mut s, bid, s.layout.active)
@@ -96,7 +96,7 @@ priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
     let disk_bytes = std.bytes.of_str(disk_text)
     if std.bytes.eq(base_bytes.view_of(), disk_bytes.view_of()) {
         record_disk_meta(mut s, bid, path)
-        s.confirm_overwrite_pending = false
+        s.ui.confirm_overwrite_pending = false
         log_message(mut s, "No external changes on disk for ${path}")
         return
     }
@@ -136,7 +136,7 @@ priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
     record_disk_meta(mut s, bid, path)
     s.disk_base.insert(bid.raw, move disk_bytes)
     let _ = s.external_warned_meta.remove(bid.raw)
-    s.confirm_overwrite_pending = false
+    s.ui.confirm_overwrite_pending = false
     refresh_visible_git_diffs(mut s)
     queue_lsp_sync_for_buffer(mut s, bidx, false)
 

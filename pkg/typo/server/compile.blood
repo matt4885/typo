@@ -948,23 +948,20 @@ priv fn open_compile_prompt(mut s: Session, cwd: str) needs { std.sys.Fs } {
     }
     let dir_lbl = display_dir_label(target_cwd, s.workspace_root)
     let cur_len = initial_cmd.len()
-    s.pending_compile_cwd = move target_cwd
-    s.prompt_history_idx = .None
-    s.prompt_draft = initial_cmd.clone()
-    s.prompt = .Some(PromptState {
+    s.ui.prompt = .Some(PromptState {
         kind: .CompileCommand
         label: "Compile [${dir_lbl}]: "
-        input: move initial_cmd
+        input: initial_cmd.clone()
         cursor: cur_len
+        compile_cwd: move target_cwd
+        draft: move initial_cmd
     })
 }
 
 priv fn open_compile_dir_prompt(mut s: Session) {
     let default_dir = active_buffer_dir(s)
     let cur_len = default_dir.len()
-    s.prompt_history_idx = .None
-    s.prompt_draft = ""
-    s.prompt = .Some(PromptState {
+    s.ui.prompt = .Some(PromptState {
         kind: .CompileDir
         label: "Compile directory: "
         input: move default_dir
@@ -1483,5 +1480,5 @@ priv fn open_compile_errors_picker(mut s: Session) {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }

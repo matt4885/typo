@@ -127,14 +127,14 @@ priv fn push_jump_mark(mut s: Session) {
     let bid = s.layout.panes[pidx].buffer_id
     let off = s.layout.panes[pidx].selections.primary_sel().head
     let sc = s.layout.panes[pidx].scroll_line
-    if s.jump_stack.len() >= 64 {
-        let _ = s.jump_stack.remove(0) ?? JumpMark { pane_id: .None, buffer_id: bid, offset: 0, scroll_line: 0 }
+    if s.ui.jump_stack.len() >= 64 {
+        let _ = s.ui.jump_stack.remove(0) ?? JumpMark { pane_id: .None, buffer_id: bid, offset: 0, scroll_line: 0 }
     }
-    s.jump_stack.push(JumpMark { pane_id: .Some(pid), buffer_id: bid, offset: off, scroll_line: sc })
+    s.ui.jump_stack.push(JumpMark { pane_id: .Some(pid), buffer_id: bid, offset: off, scroll_line: sc })
 }
 
 priv fn jump_back(mut s: Session) {
-    let mark_opt: Option<JumpMark> = try { .Some(s.jump_stack.pop()?) } catch { NotFound => .None }
+    let mark_opt: Option<JumpMark> = try { .Some(s.ui.jump_stack.pop()?) } catch { NotFound => .None }
     match mark_opt {
         .None => s.message = "Jump stack is empty"
         .Some(mark) => {
@@ -163,7 +163,7 @@ priv fn jump_back(mut s: Session) {
                 s.layout.panes[pidx].scroll_line = mark.scroll_line
                 clamp_pane_selections(mut s, pidx)
                 ensure_cursor_visible(mut s)
-                s.message = "Jumped back (${s.jump_stack.len()} left)"
+                s.message = "Jumped back (${s.ui.jump_stack.len()} left)"
             } else {
                 s.message = "Previous buffer was closed"
             }
@@ -216,7 +216,7 @@ priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLoca
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>) {
@@ -246,7 +246,7 @@ priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>)
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn jump_diagnostic(mut s: Session, forward: bool) {
@@ -333,11 +333,11 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             match move markdown {
                 .Some(md) => {
                     let max_h = if s.rows > 8 { (s.rows - 6).to_u64() } else { 12 }
-                    s.hover = .Some(build_markdown_hover_overlay("Hover (${lang})", md, max_h, s.config.tab_width))
+                    s.ui.hover = .Some(build_markdown_hover_overlay("Hover (${lang})", md, max_h, s.config.tab_width))
                     s.message = ""
                 }
                 .None => {
-                    s.hover = .None
+                    s.ui.hover = .None
                     s.message = "No hover info at cursor"
                 }
             }
@@ -383,13 +383,13 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             true
         }
         LspEvent.CompletionResult { lang, items } => {
-            let req = std.mem.take(mut s.pending_comp_req)
+            let req = std.mem.take(mut s.ui.pending_comp_req)
             let is_auto = match req {
                 .Some(r) => r.is_auto
                 .None => false
             }
             if items.is_empty() {
-                s.completion = .None
+                s.ui.completion = .None
                 if !is_auto {
                     s.message = "No completions at cursor"
                 }
@@ -404,7 +404,7 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                 let stale_auto = false
                 let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
                 if is_auto {
-                    if s.picker.is_some() || s.prompt.is_some() || s.search.is_some() || s.hover.is_some() {
+                    if s.ui.picker.is_some() || s.ui.prompt.is_some() || s.ui.search.is_some() || s.ui.hover.is_some() {
                         stale_auto = true
                     } else if req is .Some(r) {
                         if r.buffer_id != bid || r.line != cur_line || head < r.prefix_start_byte {
@@ -438,13 +438,13 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                     }
                     refilter_completion(mut comp, prefix)
                     if comp.filtered.is_empty() {
-                        s.completion = .None
+                        s.ui.completion = .None
                         if !is_auto {
                             s.message = "No matching completions for '${prefix}'"
                         }
                     } else {
-                        s.hover = .None
-                        s.completion = .Some(move comp)
+                        s.ui.hover = .None
+                        s.ui.completion = .Some(move comp)
                         request_resolve_for_selected_completion(mut s)
                         if !is_auto {
                             s.message = ""
@@ -457,7 +457,7 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
         }
         LspEvent.CompletionResolved { lang: _, label, detail, documentation } => {
             let updated = false
-            if std.mem.take(mut s.completion) is .Some(comp) {
+            if std.mem.take(mut s.ui.completion) is .Some(comp) {
                 let i: u64 = 0
                 while i < comp.items.len() {
                     if comp.items[i].label == label {
@@ -473,7 +473,7 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                     }
                     i = i + 1
                 }
-                s.completion = .Some(move comp)
+                s.ui.completion = .Some(move comp)
             }
             if updated {
                 s.rev = typo.core.Revision.next(s.rev)

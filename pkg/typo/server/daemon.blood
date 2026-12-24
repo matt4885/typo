@@ -240,26 +240,11 @@ pub fn DaemonHub.apply_picker_event(
     deliveries
 }
 
-/// Apply an asynchronous `WatchEvent` to shared session state and broadcast fresh `ViewFrame`s
-/// to every authenticated attached client when shared buffers, Git status, or config changed.
-pub fn DaemonHub.apply_watch_event(
+priv fn DaemonHub.broadcast_to_authed(
     mut hub: DaemonHub,
-    move ev: WatchEvent,
+    msg_opt: Option<str>,
 ) -> Vec<ClientDelivery> needs { std.sys.Fs } {
     let deliveries: Vec<ClientDelivery> = []
-    if hub.stopped {
-        return deliveries
-    }
-    let prev_msg = hub.session.message.clone()
-    let changed = hub.session.apply_watch_event(move ev)
-    if !changed {
-        return deliveries
-    }
-    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
-        .Some(hub.session.message.clone())
-    } else {
-        .None
-    }
     let cids: Vec<u64> = []
     hub.clients.for_each { cid, _ =>
         if hub.authed.contains(cid) {
@@ -270,8 +255,8 @@ pub fn DaemonHub.apply_watch_event(
         if hub.clients.remove(cid) is .Some(view) {
             hub.session.swap_client_view(mut view)
             hub.session.reconcile_active_view()
-            if new_msg_opt is .Some(wmsg) {
-                hub.session.message = wmsg.clone()
+            if msg_opt is .Some(msg) {
+                hub.session.message = msg.clone()
             }
             let fresh = hub.session.snapshot()
             hub.session.swap_client_view(mut view)
@@ -283,6 +268,31 @@ pub fn DaemonHub.apply_watch_event(
         }
     }
     deliveries
+}
+
+priv fn changed_session_message(prev_msg: str, cur_msg: str) -> Option<str> {
+    if cur_msg != prev_msg && !cur_msg.is_empty() {
+        .Some(cur_msg.clone())
+    } else {
+        .None
+    }
+}
+
+/// Apply an asynchronous `WatchEvent` to shared session state and broadcast fresh `ViewFrame`s
+/// to every authenticated attached client when shared buffers, Git status, or config changed.
+pub fn DaemonHub.apply_watch_event(
+    mut hub: DaemonHub,
+    move ev: WatchEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    if hub.stopped {
+        return []
+    }
+    let prev_msg = hub.session.message.clone()
+    if !hub.session.apply_watch_event(move ev) {
+        return []
+    }
+    let msg_opt = changed_session_message(prev_msg, hub.session.message)
+    hub.broadcast_to_authed(msg_opt)
 }
 
 /// Apply an asynchronous `CompileEvent` to shared session state and broadcast fresh `ViewFrame`s
@@ -291,43 +301,15 @@ pub fn DaemonHub.apply_compile_event(
     mut hub: DaemonHub,
     move ev: CompileEvent,
 ) -> Vec<ClientDelivery> needs { std.sys.Fs } {
-    let deliveries: Vec<ClientDelivery> = []
     if hub.stopped {
-        return deliveries
+        return []
     }
     let prev_msg = hub.session.message.clone()
-    let changed = hub.session.apply_compile_event(move ev)
-    if !changed {
-        return deliveries
+    if !hub.session.apply_compile_event(move ev) {
+        return []
     }
-    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
-        .Some(hub.session.message.clone())
-    } else {
-        .None
-    }
-    let cids: Vec<u64> = []
-    hub.clients.for_each { cid, _ =>
-        if hub.authed.contains(cid) {
-            cids.push(cid)
-        }
-    }
-    for cid in cids {
-        if hub.clients.remove(cid) is .Some(view) {
-            hub.session.swap_client_view(mut view)
-            hub.session.reconcile_active_view()
-            if new_msg_opt is .Some(cmsg) {
-                hub.session.message = cmsg.clone()
-            }
-            let fresh = hub.session.snapshot()
-            hub.session.swap_client_view(mut view)
-            hub.clients.insert(cid, move view)
-            deliveries.push(ClientDelivery {
-                client_id: cid
-                msg: typo.proto.ServerMsg.Frame(move fresh)
-            })
-        }
-    }
-    deliveries
+    let msg_opt = changed_session_message(prev_msg, hub.session.message)
+    hub.broadcast_to_authed(msg_opt)
 }
 
 /// Apply an asynchronous `TermEvent` to shared terminal state and broadcast fresh `ViewFrame`s
@@ -336,43 +318,15 @@ pub fn DaemonHub.apply_term_event(
     mut hub: DaemonHub,
     move ev: TermEvent,
 ) -> Vec<ClientDelivery> needs { std.sys.Fs } {
-    let deliveries: Vec<ClientDelivery> = []
     if hub.stopped {
-        return deliveries
+        return []
     }
     let prev_msg = hub.session.message.clone()
-    let changed = hub.session.apply_term_event(move ev)
-    if !changed {
-        return deliveries
+    if !hub.session.apply_term_event(move ev) {
+        return []
     }
-    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
-        .Some(hub.session.message.clone())
-    } else {
-        .None
-    }
-    let cids: Vec<u64> = []
-    hub.clients.for_each { cid, _ =>
-        if hub.authed.contains(cid) {
-            cids.push(cid)
-        }
-    }
-    for cid in cids {
-        if hub.clients.remove(cid) is .Some(view) {
-            hub.session.swap_client_view(mut view)
-            hub.session.reconcile_active_view()
-            if new_msg_opt is .Some(tmsg) {
-                hub.session.message = tmsg.clone()
-            }
-            let fresh = hub.session.snapshot()
-            hub.session.swap_client_view(mut view)
-            hub.clients.insert(cid, move view)
-            deliveries.push(ClientDelivery {
-                client_id: cid
-                msg: typo.proto.ServerMsg.Frame(move fresh)
-            })
-        }
-    }
-    deliveries
+    let msg_opt = changed_session_message(prev_msg, hub.session.message)
+    hub.broadcast_to_authed(msg_opt)
 }
 
 /// Apply an asynchronous `LspEvent` in daemon mode:
@@ -451,67 +405,20 @@ pub fn DaemonHub.apply_lsp_event(
     if !changed {
         return deliveries
     }
-    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
-        .Some(hub.session.message.clone())
-    } else {
-        .None
-    }
-    let cids: Vec<u64> = []
-    hub.clients.for_each { cid, _ =>
-        if hub.authed.contains(cid) {
-            cids.push(cid)
-        }
-    }
-    for cid in cids {
-        if hub.clients.remove(cid) is .Some(view) {
-            hub.session.swap_client_view(mut view)
-            hub.session.reconcile_active_view()
-            if new_msg_opt is .Some(lmsg) {
-                hub.session.message = lmsg.clone()
-            }
-            let fresh = hub.session.snapshot()
-            hub.session.swap_client_view(mut view)
-            hub.clients.insert(cid, move view)
-            deliveries.push(ClientDelivery {
-                client_id: cid
-                msg: typo.proto.ServerMsg.Frame(move fresh)
-            })
-        }
-    }
-    deliveries
+    let msg_opt = changed_session_message(prev_msg, hub.session.message)
+    hub.broadcast_to_authed(msg_opt)
 }
 
 /// Flush debounced LSP didChange/diagnostics, Git gutter diffs, `kv` workspace memory, and
 /// crash-recovery snapshots in daemon mode, broadcasting fresh frames when visible state changed.
 pub fn DaemonHub.flush_debounced_sync(mut hub: DaemonHub) -> Vec<ClientDelivery> needs { std.sys.Fs } {
-    let deliveries: Vec<ClientDelivery> = []
     if hub.stopped {
-        return deliveries
+        return []
     }
-    let changed = hub.session.flush_debounced_sync()
-    if !changed {
-        return deliveries
+    if !hub.session.flush_debounced_sync() {
+        return []
     }
-    let cids: Vec<u64> = []
-    hub.clients.for_each { cid, _ =>
-        if hub.authed.contains(cid) {
-            cids.push(cid)
-        }
-    }
-    for cid in cids {
-        if hub.clients.remove(cid) is .Some(view) {
-            hub.session.swap_client_view(mut view)
-            hub.session.reconcile_active_view()
-            let fresh = hub.session.snapshot()
-            hub.session.swap_client_view(mut view)
-            hub.clients.insert(cid, move view)
-            deliveries.push(ClientDelivery {
-                client_id: cid
-                msg: typo.proto.ServerMsg.Frame(move fresh)
-            })
-        }
-    }
-    deliveries
+    hub.broadcast_to_authed(.None)
 }
 
 // --- Session endpoint file & auth token helpers ---
@@ -831,6 +738,30 @@ priv fn run_client_connection(
             }
         }
         defer std.tasks.Task.join_ok(move reader_task)
+    }
+}
+
+priv fn deliver_to_client_sinks(
+    mut client_sinks: Vec<ClientSinkSlot>,
+    move deliveries: Vec<ClientDelivery>,
+) {
+    for del in move deliveries {
+        let is_end = match del.msg {
+            typo.proto.ServerMsg.Shutdown => true
+            typo.proto.ServerMsg.AuthDenied { .. } => true
+            _ => false
+        }
+        let i: u64 = 0
+        while i < client_sinks.len() {
+            if client_sinks[i].client_id == del.client_id {
+                let _ = client_sinks[i].sink.try_send(move del.msg)
+                break
+            }
+            i = i + 1
+        }
+        if is_end {
+            remove_client_sink(mut client_sinks, del.client_id)
+        }
     }
 }
 
@@ -1291,46 +1222,17 @@ pub fn run_tcp_daemon_with_options(
                     remove_client_sink(mut client_sinks, client_id)
                 }
                 HubCommand.PickerResult { ev } => {
-                    let deliveries = hub.apply_picker_event(move ev)
-                    for del in move deliveries {
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, hub.apply_picker_event(move ev))
                 }
                 HubCommand.WatchChanged { ev } => {
                     let deliveries = hub.apply_watch_event(move ev)
                     if lsp_enabled {
                         forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
                     }
-                    for del in move deliveries {
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, move deliveries)
                 }
                 HubCommand.CompileResult { ev } => {
-                    let deliveries = hub.apply_compile_event(move ev)
-                    for del in move deliveries {
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, hub.apply_compile_event(move ev))
                 }
                 HubCommand.TermResult { ev } => {
                     let deliveries = hub.apply_term_event(move ev)
@@ -1338,48 +1240,21 @@ pub fn run_tcp_daemon_with_options(
                     for treq in move term_reqs {
                         let _ = to_term_tx.try_send(move treq)
                     }
-                    for del in move deliveries {
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, move deliveries)
                 }
                 HubCommand.LspResult { ev } => {
                     let deliveries = hub.apply_lsp_event(move ev)
                     if lsp_enabled {
                         forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
                     }
-                    for del in move deliveries {
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, move deliveries)
                 }
                 HubCommand.FlushDebounce => {
                     let deliveries = hub.flush_debounced_sync()
                     if lsp_enabled {
                         forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
                     }
-                    for del in move deliveries {
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, move deliveries)
                 }
                 HubCommand.Event { client_id, ev } => {
                     let deliveries = hub.handle_event(client_id, move ev)
@@ -1403,24 +1278,7 @@ pub fn run_tcp_daemon_with_options(
                     if hub.session.has_pending_debounce() {
                         let _ = debounce_arm_tx.try_send(1u8)
                     }
-                    for del in move deliveries {
-                        let is_end = match del.msg {
-                            typo.proto.ServerMsg.Shutdown => true
-                            typo.proto.ServerMsg.AuthDenied { .. } => true
-                            _ => false
-                        }
-                        let i: u64 = 0
-                        while i < client_sinks.len() {
-                            if client_sinks[i].client_id == del.client_id {
-                                let _ = client_sinks[i].sink.try_send(move del.msg)
-                                break
-                            }
-                            i = i + 1
-                        }
-                        if is_end {
-                            remove_client_sink(mut client_sinks, del.client_id)
-                        }
-                    }
+                    deliver_to_client_sinks(mut client_sinks, move deliveries)
                     if hub.stopped {
                         let _ = hub.session.flush_workspace_memory()
                         let _ = hub.session.write_recovery_snapshots()

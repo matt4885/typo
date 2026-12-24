@@ -50,13 +50,23 @@ priv fn cancel_active_picker_search(mut s: Session, force_cancel: bool) {
 }
 
 priv fn close_picker_and_cancel(mut s: Session) {
-    let was_async = match std.mem.take(mut s.picker) {
-        .Some(p) => is_async_picker_kind(p.kind)
+    let was_async = match std.mem.take(mut s.ui.picker) {
+        .Some(p) => {
+            if p.prev_theme is .Some(prev_theme) {
+                s.config.theme = move prev_theme
+            }
+            if p.prev_language is .Some(lbp) {
+                if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
+                    s.buffers[bidx].language_override = move lbp.prev
+                }
+            }
+            is_async_picker_kind(p.kind)
+        }
         .None => false
     }
-    if s.active_ext_picker_id is .Some(prev_id) {
+    if s.ui.active_ext_picker_id is .Some(prev_id) {
         clear_ext_picker_entry(mut s, prev_id)
-        s.active_ext_picker_id = .None
+        s.ui.active_ext_picker_id = .None
     }
     cancel_active_picker_search(mut s, was_async)
 }
@@ -102,7 +112,7 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
             }
             s.cached_workspace_files = .Some(clone_vec_str(files))
             s.picker_loading = false
-            if std.mem.take(mut s.picker) is .Some(p) {
+            if std.mem.take(mut s.ui.picker) is .Some(p) {
                 if p.kind == .ProjectFiles || p.kind == .FindFile {
                     let base_title = if p.kind == .ProjectFiles {
                         "Project Files (C-x p f)"
@@ -115,11 +125,11 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                         apply_file_frecency_to_candidates(mut p.candidates, s.memory, s.workspace_root)
                         p.refilter()
                     }
-                    s.picker = .Some(move p)
+                    s.ui.picker = .Some(move p)
                     s.rev = typo.core.Revision.next(s.rev)
                     return true
                 }
-                s.picker = .Some(move p)
+                s.ui.picker = .Some(move p)
             }
             false
         }
@@ -128,7 +138,7 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                 return false
             }
             s.picker_loading = false
-            if std.mem.take(mut s.picker) is .Some(p) {
+            if std.mem.take(mut s.ui.picker) is .Some(p) {
                 if p.kind == .ProjectGrep {
                     p.title = "Project Grep (M-s g)"
                     p.candidates = move candidates
@@ -140,11 +150,11 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                     }
                     p.selected = 0
                     p.scroll_offset = 0
-                    s.picker = .Some(move p)
+                    s.ui.picker = .Some(move p)
                     s.rev = typo.core.Revision.next(s.rev)
                     return true
                 }
-                s.picker = .Some(move p)
+                s.ui.picker = .Some(move p)
             }
             false
         }
@@ -182,7 +192,7 @@ priv fn open_command_palette(mut s: Session) {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_buffer_picker(mut s: Session) {
@@ -208,7 +218,7 @@ priv fn open_buffer_picker(mut s: Session) {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { std.sys.Fs } {
@@ -246,7 +256,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
             scroll_offset: 0
         }
         p.refilter()
-        s.picker = .Some(move p)
+        s.ui.picker = .Some(move p)
         return
     }
     let files = walk_workspace_files(s.workspace_root)
@@ -262,7 +272,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_project_grep_picker(mut s: Session) {
@@ -276,7 +286,7 @@ priv fn open_project_grep_picker(mut s: Session) {
         selected: 0
         scroll_offset: 0
     }
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv const MAX_OCCUR_LINES: u64 = 50000
@@ -317,7 +327,7 @@ priv fn open_occur_picker(mut s: Session) {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_kill_ring_picker(mut s: Session) {
@@ -348,7 +358,7 @@ priv fn open_kill_ring_picker(mut s: Session) {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn severity_badge(sev: typo.proto.DiagSeverity) -> str {
@@ -395,7 +405,7 @@ priv fn open_diagnostics_picker(mut s: Session) {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
@@ -428,7 +438,7 @@ priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
@@ -466,7 +476,7 @@ priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
         scroll_offset: 0
     }
     p.refilter()
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_theme_picker(mut s: Session) {
@@ -482,7 +492,7 @@ pub fn greet(name: str) -> str {
 }
 "#
 
-    s.theme_before_picker = .Some(s.config.theme.clone())
+    let prev_theme = s.config.theme.clone()
     let cands: Vec<PickerCandidate> = []
     let active_idx: u64 = 0
     let i: u64 = 0
@@ -509,13 +519,14 @@ pub fn greet(name: str) -> str {
         filtered: []
         selected: 0
         scroll_offset: 0
+        prev_theme: .Some(move prev_theme)
     }
     p.refilter()
     if active_idx > 0 {
         let vis = picker_visible_rows(s.rows)
         p.move_selection(active_idx.to_i64(), vis)
     }
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn open_language_picker(mut s: Session) {
@@ -529,10 +540,10 @@ priv fn open_language_picker(mut s: Session) {
         .Some(ov) => .Some(ov.clone())
         .None => .None
     }
-    s.language_before_picker = .Some(LanguageBeforePicker {
+    let saved_lang = LanguageBeforePicker {
         buffer_id: bid
         prev: move prev_override
-    })
+    }
 
     let detected = detect_language(s.buffers[bidx].name)
     let cur_override_mode: Option<str> = match s.buffers[bidx].language_override {
@@ -594,17 +605,18 @@ priv fn open_language_picker(mut s: Session) {
         filtered: []
         selected: 0
         scroll_offset: 0
+        prev_language: .Some(move saved_lang)
     }
     p.refilter()
     if active_idx > 0 {
         let vis = picker_visible_rows(s.rows)
         p.move_selection(active_idx.to_i64(), vis)
     }
-    s.picker = .Some(move p)
+    s.ui.picker = .Some(move p)
 }
 
 priv fn apply_live_theme_preview(mut s: Session) {
-    if s.picker is .Some(p) {
+    if s.ui.picker is .Some(p) {
         if p.kind == .Themes {
             if p.selected_candidate_index() is .Some(cidx) {
                 if p.candidates[cidx].target is PickerTarget.Theme(th) {
@@ -617,11 +629,11 @@ priv fn apply_live_theme_preview(mut s: Session) {
 
 priv fn apply_live_picker_preview(mut s: Session) {
     apply_live_theme_preview(mut s)
-    if s.picker is .Some(p) {
+    if s.ui.picker is .Some(p) {
         if p.kind == .Languages {
             if p.selected_candidate_index() is .Some(cidx) {
                 if p.candidates[cidx].target is PickerTarget.Language { name: lang, buffer_id: _, line: _ } {
-                    if s.language_before_picker is .Some(lbp) {
+                    if p.prev_language is .Some(lbp) {
                         if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
                             if lang.is_empty() {
                                 s.buffers[bidx].language_override = .None
@@ -636,23 +648,13 @@ priv fn apply_live_picker_preview(mut s: Session) {
     }
 }
 
-priv fn restore_theme_if_cancelled(mut s: Session) {
-    if std.mem.take(mut s.theme_before_picker) is .Some(prev_theme) {
-        s.config.theme = move prev_theme
-    }
-}
-
 priv fn restore_picker_preview_if_cancelled(mut s: Session) {
-    restore_theme_if_cancelled(mut s)
-    if std.mem.take(mut s.language_before_picker) is .Some(lbp) {
-        if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
-            s.buffers[bidx].language_override = move lbp.prev
-        }
-    }
+    // Rollback is now handled automatically inside `close_picker_and_cancel` from `PickerState`.
+    let _ = s.rev
 }
 
 priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
-    let p = match std.mem.take(mut s.picker) {
+    let p = match std.mem.take(mut s.ui.picker) {
         .Some(v) => v
         .None => return
     }
@@ -661,8 +663,8 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
         let cand = p.candidates[cidx]
         match cand.target {
             PickerTarget.Extension(item_id) => {
-                let pid_opt = s.active_ext_picker_id
-                s.active_ext_picker_id = .None
+                let pid_opt = s.ui.active_ext_picker_id
+                s.ui.active_ext_picker_id = .None
                 let item_owned = item_id.clone()
                 if pid_opt is .Some(pid) {
                     run_extension_picker_by_id(mut s, pid, move item_owned)
@@ -673,11 +675,10 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             }
             PickerTarget.Theme(th) => {
                 s.config.theme = th.clone()
-                s.theme_before_picker = .None
                 log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")
             }
             PickerTarget.Language { name: lang, buffer_id: _, line: _ } => {
-                let target_bidx = match std.mem.take(mut s.language_before_picker) {
+                let target_bidx = match p.prev_language {
                     .Some(lbp) => s.find_buffer_index(lbp.buffer_id) ?? s.active_buffer_index()
                     .None => s.active_buffer_index()
                 }
@@ -764,7 +765,14 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             }
         }
     } else {
-        restore_picker_preview_if_cancelled(mut s)
+        if p.prev_theme is .Some(prev_theme) {
+            s.config.theme = move prev_theme
+        }
+        if p.prev_language is .Some(lbp) {
+            if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
+                s.buffers[bidx].language_override = move lbp.prev
+            }
+        }
     }
 }
 

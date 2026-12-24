@@ -107,6 +107,8 @@ pub struct PickerState {
     pub filtered: Vec<RankedCandidate>
     pub selected: u64
     pub scroll_offset: u64
+    pub prev_theme: Option<str> = .None
+    pub prev_language: Option<LanguageBeforePicker> = .None
 }
 
 priv fn should_skip_dir_default(name: str) -> bool {
