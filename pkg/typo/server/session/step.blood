@@ -58,6 +58,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 insert_at_cursor(mut p.query, mut p.query_cursor, first_line_only(text))
                 if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
                 s.picker = .Some(move p)
+                apply_live_picker_preview(mut s)
             } else if std.mem.take(mut s.prompt) is .Some(pr) {
                 insert_at_cursor(mut pr.input, mut pr.cursor, first_line_only(text))
                 s.prompt = .Some(move pr)
@@ -85,6 +86,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 switch_active_pane_to_buffer(mut s, buffer_id)
                 s.pending_keys.clear()
                 s.picker = .None
+                restore_picker_preview_if_cancelled(mut s)
                 s.completion = .None
                 s.prompt = .None
                 s.search = .None
@@ -203,7 +205,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
                 p.move_selection(step, vis)
                 s.picker = .Some(move p)
-                apply_live_theme_preview(mut s)
+                apply_live_picker_preview(mut s)
             } else if std.mem.take(mut s.completion) is .Some(comp) {
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
                 move_completion_selection(mut comp, step)
@@ -246,7 +248,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             if should_confirm {
                 confirm_picker(mut s)
             } else {
-                apply_live_theme_preview(mut s)
+                apply_live_picker_preview(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
@@ -296,7 +298,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.hover = .None
             s.prompt = .None
             s.pending_keys.clear()
-            restore_theme_if_cancelled(mut s)
+            restore_picker_preview_if_cancelled(mut s)
             s.confirm_exit_pending = false
             s.confirm_kill_pending = false
             s.message = ""

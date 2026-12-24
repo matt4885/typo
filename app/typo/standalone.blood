@@ -222,8 +222,8 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let workspace_abs = std.sys.Env.var("PWD") ?? "."
     // Launch Blood LSP automatically when inside a Blood workspace or editing a `.blood` file
     let start_lsp_lang = for b in session.buffers {
-        if b.path is .Some(p) {
-            let m = typo.server.detect_language(p).mode_name
+        if b.path.is_some() {
+            let m = typo.server.buffer_language(b).mode_name
             if session.config.lsp_for_lang(m).is_some() {
                 break m
             }

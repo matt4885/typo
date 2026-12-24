@@ -37,6 +37,11 @@ priv struct SavedView {
     scroll_col: u64
 }
 
+priv struct LanguageBeforePicker {
+    buffer_id: typo.core.BufferId
+    prev: Option<str>
+}
+
 pub struct ClientViewState {
     pub layout: typo.core.PaneLayout
     pub pending_keys: Vec<typo.core.KeyEvent>
@@ -57,6 +62,7 @@ pub struct ClientViewState {
     priv confirm_exit_pending: bool
     priv confirm_kill_pending: bool
     priv theme_before_picker: Option<str>
+    priv language_before_picker: Option<LanguageBeforePicker>
     priv pending_clipboard: Option<str>
 }
 
@@ -101,6 +107,7 @@ pub struct Session {
     priv confirm_kill_pending: bool
     priv confirm_overwrite_pending: bool
     priv theme_before_picker: Option<str>
+    priv language_before_picker: Option<LanguageBeforePicker>
     priv pending_clipboard: Option<str>
 }
 
@@ -155,6 +162,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         confirm_kill_pending: false
         confirm_overwrite_pending: false
         theme_before_picker: .None
+        language_before_picker: .None
         pending_clipboard: .None
     }
     sync_pane_dimensions(mut s)
@@ -196,6 +204,7 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         confirm_exit_pending: false
         confirm_kill_pending: false
         theme_before_picker: .None
+        language_before_picker: .None
         pending_clipboard: .None
     }
 }
@@ -265,6 +274,9 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     let tmp_tbp = std.mem.take(mut s.theme_before_picker)
     s.theme_before_picker = std.mem.replace(mut view.theme_before_picker, move tmp_tbp)
 
+    let tmp_lbp = std.mem.take(mut s.language_before_picker)
+    s.language_before_picker = std.mem.replace(mut view.language_before_picker, move tmp_lbp)
+
     let tmp_clip = std.mem.take(mut s.pending_clipboard)
     s.pending_clipboard = std.mem.replace(mut view.pending_clipboard, move tmp_clip)
 }
@@ -276,6 +288,9 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
     for b in s.buffers {
         if b.name != "*messages*" {
             acc = acc + b.id.raw * 31 + b.rev.value * 97 + (if b.is_dirty() { 13 } else { 0 })
+            if b.language_override is .Some(ov) {
+                acc = acc + ov.len() * 19 + (if !ov.is_empty() { ov.byte(0).to_u64() * 131 } else { 0 })
+            }
         }
     }
     acc = acc + s.config.theme.len() * 7 + (if !s.config.theme.is_empty() { s.config.theme.byte(0).to_u64() * 257 } else { 0 })
@@ -463,6 +478,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     s.pending_keys.clear()
     s.search = .None
     s.picker = .None
+    restore_picker_preview_if_cancelled(mut s)
     s.prompt = .None
     s.confirm_exit_pending = false
     s.confirm_kill_pending = false
@@ -535,7 +551,7 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
         s.buffers[bidx].mark_saved()
         record_disk_meta(mut s, bid, target)
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
-        let lang = detect_language(target).mode_name
+        let lang = buffer_language(s.buffers[bidx]).mode_name
         if s.config.lsp_for_lang(lang).is_some() {
             s.lsp_outbox.push(LspDocSync.DidSave { lang: move lang, path: target.clone() })
         }

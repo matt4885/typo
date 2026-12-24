@@ -26,6 +26,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
 
     // Buffers
     out.push(CommandInfo { name: "buffer.switch", title: "Switch buffer", doc: "Fuzzy-switch open buffers with live preview", category: "Buffer" })
+    out.push(CommandInfo { name: "buffer.set-language", title: "Set language", doc: "Override syntax highlighting & language mode for the current buffer", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.revert", title: "Revert buffer", doc: "Reload the active buffer from disk, discarding unsaved edits", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.kill", title: "Kill buffer", doc: "Close the current buffer", category: "Buffer" })
 

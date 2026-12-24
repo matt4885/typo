@@ -377,7 +377,12 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
     match move disk_opt {
         .None => log_message(mut s, "Failed to reload ${path}")
         .Some(content) => {
+            let prev_lang: Option<str> = match s.buffers[bidx].language_override {
+                .Some(ov) => .Some(ov.clone())
+                .None => .None
+            }
             s.buffers[bidx] = typo.core.Buffer.from_file(bid, path, content)
+            s.buffers[bidx].language_override = move prev_lang
             record_disk_meta(mut s, bid, path)
             s.confirm_overwrite_pending = false
             let pidx = s.layout.active_index()
@@ -575,6 +580,99 @@ pub fn greet(name: str) -> str {
     s.picker = .Some(move p)
 }
 
+priv fn open_language_picker(mut s: Session) {
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let pidx = s.layout.active_index()
+    let cur_head = s.layout.panes[pidx].selections.primary_sel().head
+    let cur_line1 = (s.buffers[bidx].rope.byte_to_line(cur_head) ?? 0) + 1
+
+    let prev_override: Option<str> = match s.buffers[bidx].language_override {
+        .Some(ov) => .Some(ov.clone())
+        .None => .None
+    }
+    s.language_before_picker = .Some(LanguageBeforePicker {
+        buffer_id: bid
+        prev: move prev_override
+    })
+
+    let detected = detect_language(s.buffers[bidx].name)
+    let cur_override_mode: Option<str> = match s.buffers[bidx].language_override {
+        .Some(ov) => {
+            let t = ov.trim()
+            if t.is_empty() || ascii_lower(t) == "auto" {
+                .None
+            } else {
+                .Some(language_from_mode_name(t).mode_name)
+            }
+        }
+        .None => .None
+    }
+
+    let langs = builtin_languages()
+    let cands: Vec<PickerCandidate> = []
+    let active_idx: u64 = 0
+    let i: u64 = 0
+    for opt in langs {
+        let is_auto = opt.mode_name == "auto"
+        let is_cur = match cur_override_mode {
+            .None => is_auto
+            .Some(m) => !is_auto && opt.mode_name == m
+        }
+        if is_cur {
+            active_idx = i
+        }
+        let label = if is_auto {
+            "Auto-detect (${detected.mode_name})"
+        } else {
+            opt.label.clone()
+        }
+        let detail = if is_auto {
+            opt.detail.clone()
+        } else {
+            "${opt.mode_name}  ${opt.detail}"
+        }
+        let target_val = if is_auto { "" } else { opt.mode_name.clone() }
+        let search_text = if is_auto {
+            "auto auto-detect reset default ${detected.mode_name}"
+        } else {
+            "${opt.mode_name} ${opt.label} ${opt.detail}"
+        }
+        cands.push(PickerCandidate {
+            label: move label
+            detail: move detail
+            badge: if is_cur { "[active]" } else { "" }
+            search_text: move search_text
+            target_path: .None
+            target_buffer: .Some(bid)
+            target_line: cur_line1
+            target_col_u16: 0
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+            target_language: .Some(move target_val)
+        })
+        i = i + 1
+    }
+
+    let p = PickerState {
+        kind: .Languages
+        title: "Set Language (${s.buffers[bidx].name})"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    if active_idx > 0 {
+        let vis = picker_visible_rows(s.rows)
+        p.move_selection(active_idx.to_i64(), vis)
+    }
+    s.picker = .Some(move p)
+}
+
 priv fn apply_live_theme_preview(mut s: Session) {
     if s.picker is .Some(p) {
         if p.kind == .Themes {
@@ -587,9 +685,39 @@ priv fn apply_live_theme_preview(mut s: Session) {
     }
 }
 
+priv fn apply_live_picker_preview(mut s: Session) {
+    apply_live_theme_preview(mut s)
+    if s.picker is .Some(p) {
+        if p.kind == .Languages {
+            if p.selected_candidate_index() is .Some(cidx) {
+                if p.candidates[cidx].target_language is .Some(lang) {
+                    if s.language_before_picker is .Some(lbp) {
+                        if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
+                            if lang.is_empty() {
+                                s.buffers[bidx].language_override = .None
+                            } else {
+                                s.buffers[bidx].language_override = .Some(lang.clone())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn restore_theme_if_cancelled(mut s: Session) {
     if std.mem.take(mut s.theme_before_picker) is .Some(prev_theme) {
         s.config.theme = move prev_theme
+    }
+}
+
+priv fn restore_picker_preview_if_cancelled(mut s: Session) {
+    restore_theme_if_cancelled(mut s)
+    if std.mem.take(mut s.language_before_picker) is .Some(lbp) {
+        if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
+            s.buffers[bidx].language_override = move lbp.prev
+        }
     }
 }
 
@@ -608,6 +736,25 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             s.config.theme = th.clone()
             s.theme_before_picker = .None
             log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")
+            return
+        }
+        if cand.target_language is .Some(lang) {
+            let target_bidx = match std.mem.take(mut s.language_before_picker) {
+                .Some(lbp) => s.find_buffer_index(lbp.buffer_id) ?? s.active_buffer_index()
+                .None => s.active_buffer_index()
+            }
+            if lang.is_empty() {
+                s.buffers[target_bidx].language_override = .None
+                let detected = detect_language(s.buffers[target_bidx].name).mode_name
+                queue_lsp_sync_for_buffer(mut s, target_bidx, true)
+                log_message(mut s, "Language reset to auto-detect (${detected})")
+            } else {
+                let info = language_from_mode_name(lang)
+                let mode = info.mode_name.clone()
+                s.buffers[target_bidx].language_override = .Some(mode.clone())
+                queue_lsp_sync_for_buffer(mut s, target_bidx, true)
+                log_message(mut s, "Language set to ${mode}")
+            }
             return
         }
         if cand.target_command is .Some(cmd_name) {
@@ -680,6 +827,8 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
                 false
             }
         }
+    } else {
+        restore_picker_preview_if_cancelled(mut s)
     }
 }
 

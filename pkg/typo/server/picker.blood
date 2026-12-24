@@ -59,6 +59,7 @@ pub enum PickerKind {
     BufferOccur
     KillRing
     Themes
+    Languages
     GitStatus
     GitLog
     Diagnostics
@@ -81,6 +82,7 @@ pub struct PickerCandidate {
     pub kill_index: Option<u64>
     pub preview_text: Option<str>
     pub action_index: Option<u64> = .None
+    pub target_language: Option<str> = .None
 }
 
 @derive(Copy, Eq)
@@ -409,13 +411,12 @@ priv fn build_highlighted_preview_spans(
 }
 
 /// Build a bounded picker preview directly from a `Rope` without materializing the full buffer.
-priv fn build_rope_preview(title: str, rope: typo.core.Rope, target_line: u64, max_lines: u64, tab_width: u64) -> typo.proto.PickerPreview {
+priv fn build_rope_preview_with_lang(title: str, rope: typo.core.Rope, lang_info: LangInfo, target_line: u64, max_lines: u64, tab_width: u64) -> typo.proto.PickerPreview {
     let total = rope.line_count()
     let focus = if target_line > 0 { target_line - 1 } else { 0 }
     let half = max_lines / 2
     let start = if focus > half { focus - half } else { 0 }
 
-    let lang_info = detect_language(title)
     let hl = LineHighlighter.new(lang_info)
     let tones: Vec<ToneSpan> = []
     let warmup_from = if start > 500 { start - 500 } else { 0 }
@@ -589,7 +590,18 @@ pub fn build_picker_overlay(
                 .None
             }
             match found_idx {
-                .Some(bidx) => .Some(build_rope_preview(buffers[bidx].name, buffers[bidx].rope, cand.target_line, vis, tab_width))
+                .Some(bidx) => {
+                    let preview_lang = match cand.target_language {
+                        .Some(tl) => if tl.is_empty() { detect_language(buffers[bidx].name) } else { language_from_mode_name(tl) }
+                        .None => buffer_language(buffers[bidx])
+                    }
+                    let preview_title = if cand.target_language.is_some() {
+                        "${buffers[bidx].name} (${preview_lang.mode_name})"
+                    } else {
+                        buffers[bidx].name.clone()
+                    }
+                    .Some(build_rope_preview_with_lang(preview_title, buffers[bidx].rope, preview_lang, cand.target_line, vis, tab_width))
+                }
                 .None => .None
             }
         } else if cand.target_path is .Some(path) {
@@ -604,7 +616,7 @@ pub fn build_picker_overlay(
                 .None
             }
             match open_idx {
-                .Some(bidx) => .Some(build_rope_preview(path, buffers[bidx].rope, cand.target_line, vis, tab_width))
+                .Some(bidx) => .Some(build_rope_preview_with_lang(path, buffers[bidx].rope, buffer_language(buffers[bidx]), cand.target_line, vis, tab_width))
                 .None => {
                     match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
                         SafeFileRead.Text(content) => .Some(build_text_preview(path, content, cand.target_line, vis, tab_width))

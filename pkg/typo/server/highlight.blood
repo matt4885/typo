@@ -6,6 +6,7 @@ pub enum HighlightLang {
     Code(syntax.Lang)
     Markdown
     Toml
+    Yaml
 }
 
 @derive(Copy, Eq)
@@ -21,6 +22,28 @@ pub struct LangInfo {
     pub syntax_key: str
 }
 
+pub struct LanguageOption {
+    pub mode_name: str
+    pub label: str
+    pub detail: str
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let n = s.len()
+    let buf = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            buf.push_byte(b + 32u8)
+        } else {
+            buf.push_byte(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
 priv fn file_extension(path: str) -> str {
     let parts = path.split("/")
     let base = if parts.is_empty() { path } else { parts[parts.len() - 1] }
@@ -28,7 +51,84 @@ priv fn file_extension(path: str) -> str {
     if dots.len() <= 1 {
         return ""
     }
-    dots[dots.len() - 1].clone()
+    ascii_lower(dots[dots.len() - 1])
+}
+
+/// Curated list of built-in selectable languages (including `"auto"` to reset to filename auto-detection).
+pub fn builtin_languages() -> Vec<LanguageOption> {
+    let out: Vec<LanguageOption> = []
+    out.push(LanguageOption { mode_name: "auto", label: "Auto-detect", detail: "Detect from filename" })
+    out.push(LanguageOption { mode_name: "yaml", label: "YAML", detail: ".yml, .yaml" })
+    out.push(LanguageOption { mode_name: "json", label: "JSON", detail: ".json, .jsonc, .json5" })
+    out.push(LanguageOption { mode_name: "toml", label: "TOML", detail: ".toml" })
+    out.push(LanguageOption { mode_name: "markdown", label: "Markdown", detail: ".md, .markdown" })
+    out.push(LanguageOption { mode_name: "blood", label: "Blood", detail: ".blood" })
+    out.push(LanguageOption { mode_name: "rust", label: "Rust", detail: ".rs" })
+    out.push(LanguageOption { mode_name: "typescript", label: "TypeScript", detail: ".ts, .tsx, .mts, .cts" })
+    out.push(LanguageOption { mode_name: "javascript", label: "JavaScript", detail: ".js, .jsx, .mjs, .cjs" })
+    out.push(LanguageOption { mode_name: "python", label: "Python", detail: ".py, .pyi" })
+    out.push(LanguageOption { mode_name: "shell", label: "Shell", detail: ".sh, .bash, .zsh, .fish" })
+    out.push(LanguageOption { mode_name: "c/c++", label: "C / C++", detail: ".c, .h, .cpp, .hpp, .cc" })
+    out.push(LanguageOption { mode_name: "sql", label: "SQL", detail: ".sql" })
+    out.push(LanguageOption { mode_name: "swift", label: "Swift", detail: ".swift" })
+    out.push(LanguageOption { mode_name: "diff", label: "Diff / Patch", detail: ".diff, .patch" })
+    out.push(LanguageOption { mode_name: "fundamental", label: "Plain Text", detail: "No syntax highlighting" })
+    out
+}
+
+/// Resolve a canonical mode name or common alias (case-insensitive) to a `LangInfo`.
+pub fn language_from_mode_name(name: str) -> LangInfo {
+    let key = ascii_lower(name.trim())
+    if key.is_empty() || key == "auto" || key == "fundamental" || key == "plain" || key == "text" || key == "txt" {
+        return LangInfo { mode_name: "fundamental", lang: .Plain, syntax_key: "" }
+    }
+    if key == "blood" {
+        return LangInfo { mode_name: "blood", lang: .Code(.Blood), syntax_key: "blood" }
+    }
+    if key == "rust" || key == "rs" {
+        return LangInfo { mode_name: "rust", lang: .Code(.Rust), syntax_key: "rust" }
+    }
+    if key == "swift" {
+        return LangInfo { mode_name: "swift", lang: .Code(.Swift), syntax_key: "swift" }
+    }
+    if key == "typescript" || key == "ts" || key == "tsx" || key == "mts" || key == "cts" {
+        return LangInfo { mode_name: "typescript", lang: .Code(.WebScript), syntax_key: "ts" }
+    }
+    if key == "javascript" || key == "js" || key == "jsx" || key == "mjs" || key == "cjs" {
+        return LangInfo { mode_name: "javascript", lang: .Code(.WebScript), syntax_key: "js" }
+    }
+    if key == "python" || key == "py" || key == "pyi" || key == "py3" || key == "python3" {
+        return LangInfo { mode_name: "python", lang: .Code(.Python), syntax_key: "python" }
+    }
+    if key == "shell" || key == "sh" || key == "bash" || key == "zsh" || key == "fish" || key == "ksh" {
+        return LangInfo { mode_name: "shell", lang: .Code(.Shell), syntax_key: "sh" }
+    }
+    if key == "json" || key == "jsonc" || key == "json5" {
+        return LangInfo { mode_name: "json", lang: .Code(.Json), syntax_key: "json" }
+    }
+    if key == "yaml" || key == "yml" {
+        return LangInfo { mode_name: "yaml", lang: .Yaml, syntax_key: "" }
+    }
+    if key == "toml" {
+        return LangInfo { mode_name: "toml", lang: .Toml, syntax_key: "" }
+    }
+    if key == "markdown" || key == "md" {
+        return LangInfo { mode_name: "markdown", lang: .Markdown, syntax_key: "" }
+    }
+    if key == "c/c++" || key == "c" || key == "h" || key == "cpp" || key == "c++" || key == "cc" || key == "cxx" || key == "hpp" || key == "hxx" || key == "m" || key == "mm" || key == "objc" || key == "objective-c" {
+        return LangInfo { mode_name: "c/c++", lang: .Code(.C), syntax_key: "c" }
+    }
+    if key == "sql" || key == "mysql" || key == "postgres" || key == "postgresql" || key == "sqlite" || key == "sqlite3" || key == "tsql" || key == "plsql" {
+        return LangInfo { mode_name: "sql", lang: .Code(.Sql), syntax_key: "sql" }
+    }
+    if key == "diff" || key == "patch" || key == "udiff" {
+        return LangInfo { mode_name: "diff", lang: .Code(.Diff), syntax_key: "diff" }
+    }
+    let syn_lang = syntax.lang_from_name(key)
+    if syn_lang != .Plain {
+        return LangInfo { mode_name: key.clone(), lang: .Code(syn_lang), syntax_key: key }
+    }
+    LangInfo { mode_name: "fundamental", lang: .Plain, syntax_key: "" }
 }
 
 /// Detect major-mode name and syntax highlighter from a file path or buffer name.
@@ -37,6 +137,9 @@ pub fn detect_language(path: str) -> LangInfo {
         return LangInfo { mode_name: "diff", lang: .Code(.Diff), syntax_key: "diff" }
     }
     let ext = file_extension(path)
+    if ext == "yml" || ext == "yaml" {
+        return LangInfo { mode_name: "yaml", lang: .Yaml, syntax_key: "" }
+    }
     if ext == "md" || ext == "markdown" {
         return LangInfo { mode_name: "markdown", lang: .Markdown, syntax_key: "" }
     }
@@ -48,6 +151,9 @@ pub fn detect_language(path: str) -> LangInfo {
     }
     if ext == "rs" {
         return LangInfo { mode_name: "rust", lang: .Code(.Rust), syntax_key: "rust" }
+    }
+    if ext == "swift" {
+        return LangInfo { mode_name: "swift", lang: .Code(.Swift), syntax_key: "swift" }
     }
     if ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts" {
         return LangInfo { mode_name: "typescript", lang: .Code(.WebScript), syntax_key: "ts" }
@@ -78,6 +184,17 @@ pub fn detect_language(path: str) -> LangInfo {
         return LangInfo { mode_name: ext.clone(), lang: .Code(syn_lang), syntax_key: ext }
     }
     LangInfo { mode_name: "fundamental", lang: .Plain, syntax_key: "" }
+}
+
+/// Resolve the effective language for `buf`, honoring any explicit per-buffer override first.
+pub fn buffer_language(buf: typo.core.Buffer) -> LangInfo {
+    if buf.language_override is .Some(ov) {
+        let trimmed = ov.trim()
+        if !trimmed.is_empty() && ascii_lower(trimmed) != "auto" {
+            return language_from_mode_name(trimmed)
+        }
+    }
+    detect_language(buf.name)
 }
 
 priv fn map_syntax_tone(t: syntax.Tone) -> typo.proto.SyntaxTone {
@@ -203,6 +320,371 @@ priv fn lex_toml_line(line: str, mut out: Vec<ToneSpan>) {
     }
 }
 
+priv fn is_yaml_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+priv fn is_yaml_flow_delim(b: u8) -> bool {
+    b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8 || b == 44u8
+}
+
+priv fn is_yaml_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn scan_yaml_quoted(line: str, start: u64) -> u64 {
+    let n = line.len()
+    let q = line.byte(start)
+    let p = start + 1
+    while p < n {
+        let c = line.byte(p)
+        if q == 34u8 && c == 92u8 && p + 1 < n {
+            p = p + 2
+        } else if q == 39u8 && c == 39u8 && p + 1 < n && line.byte(p + 1) == 39u8 {
+            p = p + 2
+        } else if c == q {
+            p = p + 1
+            break
+        } else {
+            p = p + 1
+        }
+    }
+    p
+}
+
+priv fn is_yaml_constant(word: str) -> bool {
+    word == "true"
+        || word == "false"
+        || word == "yes"
+        || word == "no"
+        || word == "null"
+        || word == "~"
+        || word == "True"
+        || word == "False"
+        || word == "TRUE"
+        || word == "FALSE"
+        || word == "Yes"
+        || word == "No"
+        || word == "YES"
+        || word == "NO"
+        || word == "Null"
+        || word == "NULL"
+}
+
+priv fn is_yaml_block_scalar(word: str) -> bool {
+    let n = word.len()
+    if n == 0 {
+        return false
+    }
+    let b0 = word.byte(0)
+    if b0 != 124u8 && b0 != 62u8 {
+        return false
+    }
+    let i: u64 = 1
+    while i < n {
+        let b = word.byte(i)
+        if b != 45u8 && b != 43u8 && !(b >= 49u8 && b <= 57u8) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn is_yaml_number(word: str) -> bool {
+    let n = word.len()
+    if n == 0 {
+        return false
+    }
+    if word == ".inf" || word == "+.inf" || word == "-.inf" || word == ".Inf" || word == ".INF" || word == ".nan" || word == ".NaN" || word == ".NAN" {
+        return true
+    }
+    let i: u64 = 0
+    let b0 = word.byte(0)
+    if b0 == 45u8 || b0 == 43u8 {
+        i = 1
+        if i >= n {
+            return false
+        }
+    }
+    // Hex `0x...` or octal `0o...`
+    if i + 2 <= n && word.byte(i) == 48u8 {
+        let kind = word.byte(i + 1)
+        if kind == 120u8 || kind == 88u8 {
+            let k = i + 2
+            let digits: u64 = 0
+            while k < n {
+                let c = word.byte(k)
+                if is_yaml_hex(c) {
+                    digits = digits + 1
+                } else if c != 95u8 {
+                    return false
+                }
+                k = k + 1
+            }
+            return digits > 0
+        }
+        if kind == 111u8 || kind == 79u8 {
+            let k = i + 2
+            let digits: u64 = 0
+            while k < n {
+                let c = word.byte(k)
+                if c >= 48u8 && c <= 55u8 {
+                    digits = digits + 1
+                } else if c != 95u8 {
+                    return false
+                }
+                k = k + 1
+            }
+            return digits > 0
+        }
+    }
+    // Decimal integer / float / scientific notation
+    let int_digits: u64 = 0
+    while i < n {
+        let c = word.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            int_digits = int_digits + 1
+            i = i + 1
+        } else if c == 95u8 && int_digits > 0 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if int_digits == 0 {
+        return false
+    }
+    if i < n && word.byte(i) == 46u8 {
+        i = i + 1
+        let frac_digits: u64 = 0
+        while i < n {
+            let c = word.byte(i)
+            if c >= 48u8 && c <= 57u8 {
+                frac_digits = frac_digits + 1
+                i = i + 1
+            } else if c == 95u8 && frac_digits > 0 {
+                i = i + 1
+            } else {
+                break
+            }
+        }
+        if frac_digits == 0 {
+            return false
+        }
+    }
+    if i < n && (word.byte(i) == 101u8 || word.byte(i) == 69u8) {
+        i = i + 1
+        if i < n && (word.byte(i) == 43u8 || word.byte(i) == 45u8) {
+            i = i + 1
+        }
+        let exp_digits: u64 = 0
+        while i < n && word.byte(i) >= 48u8 && word.byte(i) <= 57u8 {
+            exp_digits = exp_digits + 1
+            i = i + 1
+        }
+        if exp_digits == 0 {
+            return false
+        }
+    }
+    i == n
+}
+
+priv fn lex_yaml_line(line: str, mut out: Vec<ToneSpan>) {
+    let n = line.len()
+    let i: u64 = 0
+    while i < n && is_yaml_ws(line.byte(i)) {
+        i = i + 1
+    }
+    if i >= n {
+        return
+    }
+    // Whole-line comment
+    if line.byte(i) == 35u8 {
+        out.push(ToneSpan { start: i, end: n, tone: .Comment })
+        return
+    }
+    // Document start/end markers (`---`, `...`)
+    if i + 3 <= n {
+        let b0 = line.byte(i)
+        let b1 = line.byte(i + 1)
+        let b2 = line.byte(i + 2)
+        let is_doc_start = b0 == 45u8 && b1 == 45u8 && b2 == 45u8
+        let is_doc_end = b0 == 46u8 && b1 == 46u8 && b2 == 46u8
+        if (is_doc_start || is_doc_end) && (i + 3 == n || is_yaml_ws(line.byte(i + 3))) {
+            out.push(ToneSpan { start: i, end: i + 3, tone: .Punctuation })
+            i = i + 3
+            while i < n && is_yaml_ws(line.byte(i)) {
+                i = i + 1
+            }
+            if i >= n {
+                return
+            }
+            if line.byte(i) == 35u8 {
+                out.push(ToneSpan { start: i, end: n, tone: .Comment })
+                return
+            }
+        }
+    }
+    // YAML directives (`%YAML`, `%TAG`)
+    if i == 0 && line.byte(0) == 37u8 {
+        let d_end: u64 = 1
+        while d_end < n && !is_yaml_ws(line.byte(d_end)) {
+            d_end = d_end + 1
+        }
+        out.push(ToneSpan { start: 0, end: d_end, tone: .Keyword })
+        i = d_end
+        while i < n && is_yaml_ws(line.byte(i)) {
+            i = i + 1
+        }
+        if i >= n {
+            return
+        }
+    }
+
+    // Block sequence item dashes (`- ` or `-` at EOL, including nested `- - key: val`)
+    while i < n && line.byte(i) == 45u8 && (i + 1 == n || is_yaml_ws(line.byte(i + 1))) {
+        out.push(ToneSpan { start: i, end: i + 1, tone: .Punctuation })
+        i = i + 1
+        while i < n && is_yaml_ws(line.byte(i)) {
+            i = i + 1
+        }
+        if i >= n {
+            return
+        }
+        if line.byte(i) == 35u8 {
+            out.push(ToneSpan { start: i, end: n, tone: .Comment })
+            return
+        }
+    }
+
+    // Block mapping key detection (`key:` or `"key":` / `'key':` before `:` followed by whitespace or EOL)
+    let p = i
+    let first = line.byte(p)
+    if first == 34u8 || first == 39u8 {
+        let qend = scan_yaml_quoted(line, p)
+        let c = qend
+        while c < n && is_yaml_ws(line.byte(c)) {
+            c = c + 1
+        }
+        if c < n && line.byte(c) == 58u8 && (c + 1 == n || is_yaml_ws(line.byte(c + 1))) {
+            out.push(ToneSpan { start: p, end: qend, tone: .Property })
+            out.push(ToneSpan { start: c, end: c + 1, tone: .Operator })
+            p = c + 1
+        }
+    } else if !is_yaml_flow_delim(first) && first != 38u8 && first != 42u8 && first != 33u8 && first != 35u8 {
+        let colon_opt: Option<u64> = for k: u64 in p..n {
+            let b = line.byte(k)
+            if b == 35u8 && k > p && is_yaml_ws(line.byte(k - 1)) {
+                break .None
+            }
+            if is_yaml_flow_delim(b) || b == 34u8 || b == 39u8 {
+                break .None
+            }
+            if b == 58u8 && (k + 1 == n || is_yaml_ws(line.byte(k + 1))) {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        if colon_opt is .Some(colon) {
+            let key_end = colon
+            while key_end > p && is_yaml_ws(line.byte(key_end - 1)) {
+                key_end = key_end - 1
+            }
+            if key_end > p {
+                out.push(ToneSpan { start: p, end: key_end, tone: .Property })
+                out.push(ToneSpan { start: colon, end: colon + 1, tone: .Operator })
+                p = colon + 1
+            }
+        }
+    }
+
+    // Value & flow-collection lexing
+    let flow_brace_depth: u64 = 0
+    while p < n {
+        let b = line.byte(p)
+        if is_yaml_ws(b) {
+            p = p + 1
+        } else if b == 35u8 && (p == 0 || is_yaml_ws(line.byte(p - 1))) {
+            out.push(ToneSpan { start: p, end: n, tone: .Comment })
+            return
+        } else if b == 34u8 || b == 39u8 {
+            let qend = scan_yaml_quoted(line, p)
+            let is_flow_key = false
+            let c = qend
+            if flow_brace_depth > 0 {
+                while c < n && is_yaml_ws(line.byte(c)) {
+                    c = c + 1
+                }
+                if c < n && line.byte(c) == 58u8 && (c + 1 == n || is_yaml_ws(line.byte(c + 1)) || is_yaml_flow_delim(line.byte(c + 1))) {
+                    is_flow_key = true
+                }
+            }
+            if is_flow_key {
+                out.push(ToneSpan { start: p, end: qend, tone: .Property })
+                out.push(ToneSpan { start: c, end: c + 1, tone: .Operator })
+                p = c + 1
+            } else {
+                out.push(ToneSpan { start: p, end: qend, tone: .StringLit })
+                p = qend
+            }
+        } else if is_yaml_flow_delim(b) {
+            if b == 123u8 {
+                flow_brace_depth = flow_brace_depth + 1
+            } else if b == 125u8 && flow_brace_depth > 0 {
+                flow_brace_depth = flow_brace_depth - 1
+            }
+            out.push(ToneSpan { start: p, end: p + 1, tone: .Punctuation })
+            p = p + 1
+        } else if (b == 38u8 || b == 42u8) && p + 1 < n && !is_yaml_ws(line.byte(p + 1)) && !is_yaml_flow_delim(line.byte(p + 1)) {
+            let start = p
+            p = p + 1
+            while p < n && !is_yaml_ws(line.byte(p)) && !is_yaml_flow_delim(line.byte(p)) {
+                p = p + 1
+            }
+            out.push(ToneSpan { start: start, end: p, tone: .Type })
+        } else if b == 33u8 && (p == 0 || is_yaml_ws(line.byte(p - 1)) || is_yaml_flow_delim(line.byte(p - 1))) {
+            let start = p
+            p = p + 1
+            while p < n && !is_yaml_ws(line.byte(p)) && !is_yaml_flow_delim(line.byte(p)) {
+                p = p + 1
+            }
+            out.push(ToneSpan { start: start, end: p, tone: .Info })
+        } else {
+            let start = p
+            let hit_flow_colon = false
+            while p < n {
+                let c = line.byte(p)
+                if is_yaml_ws(c) || is_yaml_flow_delim(c) {
+                    break
+                }
+                if flow_brace_depth > 0 && c == 58u8 && (p + 1 == n || is_yaml_ws(line.byte(p + 1)) || is_yaml_flow_delim(line.byte(p + 1))) {
+                    hit_flow_colon = true
+                    break
+                }
+                p = p + 1
+            }
+            if hit_flow_colon {
+                if p > start {
+                    out.push(ToneSpan { start: start, end: p, tone: .Property })
+                }
+                out.push(ToneSpan { start: p, end: p + 1, tone: .Operator })
+                p = p + 1
+            } else {
+                let word: view str = line[start..p]
+                if is_yaml_constant(word) {
+                    out.push(ToneSpan { start: start, end: p, tone: .Constant })
+                } else if is_yaml_number(word) {
+                    out.push(ToneSpan { start: start, end: p, tone: .Number })
+                } else if is_yaml_block_scalar(word) {
+                    out.push(ToneSpan { start: start, end: p, tone: .Operator })
+                }
+            }
+        }
+    }
+}
+
 priv fn lex_markdown_inline(line: str, from: u64, mut out: Vec<ToneSpan>) {
     let n = line.len()
     let p = from
@@ -259,7 +741,7 @@ pub struct LineHighlighter {
     priv code_lexer: syntax.Lexer
     priv in_md_fence: bool
     priv md_fence_lexer: syntax.Lexer
-    priv md_fence_has_lang: bool
+    priv md_fence_lang: HighlightLang
 }
 
 pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
@@ -273,7 +755,7 @@ pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
         code_lexer: lex
         in_md_fence: false
         md_fence_lexer: syntax.start("")
-        md_fence_has_lang: false
+        md_fence_lang: .Plain
     }
 }
 
@@ -359,20 +841,28 @@ pub fn LineHighlighter.step_line(
                 lex_toml_line(line, mut out)
             }
         }
+        HighlightLang.Yaml => {
+            if emit {
+                lex_yaml_line(line, mut out)
+            }
+        }
         HighlightLang.Markdown => {
             let trimmed = line.trim()
             if trimmed.starts_with("```") {
                 if hl.in_md_fence {
                     hl.in_md_fence = false
-                    hl.md_fence_has_lang = false
+                    hl.md_fence_lang = .Plain
                 } else {
                     hl.in_md_fence = true
                     let fence_lang = (trimmed.strip_prefix("```") ?? "").trim()
-                    if !fence_lang.is_empty() && syntax.lang_from_name(fence_lang) != .Plain {
-                        hl.md_fence_lexer = syntax.start(fence_lang)
-                        hl.md_fence_has_lang = true
+                    if !fence_lang.is_empty() {
+                        let finfo = language_from_mode_name(fence_lang)
+                        hl.md_fence_lang = finfo.lang
+                        if !finfo.syntax_key.is_empty() {
+                            hl.md_fence_lexer = syntax.start(finfo.syntax_key)
+                        }
                     } else {
-                        hl.md_fence_has_lang = false
+                        hl.md_fence_lang = .Plain
                     }
                 }
                 if emit {
@@ -381,19 +871,34 @@ pub fn LineHighlighter.step_line(
                 return
             }
             if hl.in_md_fence {
-                if hl.md_fence_has_lang {
-                    let raw: Vec<syntax.Span> = []
-                    syntax.lex_line(mut hl.md_fence_lexer, line, mut raw)
-                    if emit {
-                        for sp in raw {
-                            let tone = map_syntax_tone(sp.tone)
-                            if tone != .Plain {
-                                out.push(ToneSpan { start: sp.start, end: sp.end, tone: tone })
+                match hl.md_fence_lang {
+                    HighlightLang.Code(_) => {
+                        let raw: Vec<syntax.Span> = []
+                        syntax.lex_line(mut hl.md_fence_lexer, line, mut raw)
+                        if emit {
+                            for sp in raw {
+                                let tone = map_syntax_tone(sp.tone)
+                                if tone != .Plain {
+                                    out.push(ToneSpan { start: sp.start, end: sp.end, tone: tone })
+                                }
                             }
                         }
                     }
-                } else if emit {
-                    out.push(ToneSpan { start: 0, end: line.len(), tone: .StringLit })
+                    HighlightLang.Toml => {
+                        if emit {
+                            lex_toml_line(line, mut out)
+                        }
+                    }
+                    HighlightLang.Yaml => {
+                        if emit {
+                            lex_yaml_line(line, mut out)
+                        }
+                    }
+                    HighlightLang.Plain | HighlightLang.Markdown => {
+                        if emit {
+                            out.push(ToneSpan { start: 0, end: line.len(), tone: .StringLit })
+                        }
+                    }
                 }
                 return
             }

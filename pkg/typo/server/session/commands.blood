@@ -83,7 +83,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.hover" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
             s.lsp_outbox.push(LspDocSync.RequestHover { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Requesting hover..."
@@ -94,7 +94,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.complete" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             let head = sels.primary_sel().head
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
             let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
@@ -123,7 +123,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.code-actions" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             let prim = sels.primary_sel()
             let lo = if prim.active { prim.start() } else { prim.head }
             let hi = if prim.active { prim.end() } else { prim.head }
@@ -151,7 +151,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
                 return
             }
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             s.lsp_outbox.push(LspDocSync.RequestFormatting {
                 lang: move lang
                 path: p.clone()
@@ -166,7 +166,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.definition" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
             s.lsp_outbox.push(LspDocSync.RequestDefinition { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Finding definition..."
@@ -180,7 +180,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.references" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
             s.lsp_outbox.push(LspDocSync.RequestReferences { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Finding references..."
@@ -191,7 +191,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.document-symbols" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = detect_language(p).mode_name
+            let lang = buffer_language(s.buffers[bidx]).mode_name
             s.lsp_outbox.push(LspDocSync.RequestDocumentSymbols { lang: move lang, path: p.clone() })
             s.message = "Loading document symbols..."
         } else {
@@ -211,7 +211,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         jump_diagnostic(mut s, false)
         return
     } else if name == "lsp.restart" {
-        let lang = detect_language(s.buffers[bidx].name).mode_name
+        let lang = buffer_language(s.buffers[bidx]).mode_name
         s.lsp_outbox.push(LspDocSync.RestartRequested { lang: lang.clone() })
         s.message = "Requested LSP start/restart (${lang})"
         return
@@ -244,6 +244,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "buffer.switch" {
         open_buffer_picker(mut s)
+        return
+    } else if name == "buffer.set-language" {
+        open_language_picker(mut s)
         return
     } else if name == "buffer.revert" {
         revert_active_buffer(mut s)
@@ -493,6 +496,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.pending_keys.clear()
         s.search = .None
         s.picker = .None
+        restore_picker_preview_if_cancelled(mut s)
         s.completion = .None
         s.hover = .None
         s.prompt = .None

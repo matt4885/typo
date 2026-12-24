@@ -8,6 +8,7 @@ pub struct Buffer {
     pub undo: UndoTree
     pub rev: Revision
     pub read_only: bool
+    pub language_override: Option<str> = .None
 }
 
 pub fn Buffer.new_scratch(id: BufferId) -> Buffer {

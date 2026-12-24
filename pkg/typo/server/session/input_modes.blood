@@ -276,7 +276,7 @@ priv fn apply_line_edit_key(
 priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         s.picker = .None
-        restore_theme_if_cancelled(mut s)
+        restore_picker_preview_if_cancelled(mut s)
         s.message = "Quit"
         return
     }
@@ -308,7 +308,7 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
             }
         }
         s.picker = .Some(move p)
-        apply_live_theme_preview(mut s)
+        apply_live_picker_preview(mut s)
     }
 }
 
@@ -422,7 +422,7 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     let lang = if !s.lsp_active_lang.is_empty() {
                         s.lsp_active_lang.clone()
                     } else {
-                        detect_language(s.buffers[s.active_buffer_index()].name).mode_name
+                        buffer_language(s.buffers[s.active_buffer_index()]).mode_name
                     }
                     s.lsp_outbox.push(LspDocSync.RequestWorkspaceSymbols {
                         lang: move lang
@@ -439,7 +439,7 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                         let bidx = s.active_buffer_index()
                         if s.buffers[bidx].path is .Some(p) {
                             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-                            let lang = detect_language(p).mode_name
+                            let lang = buffer_language(s.buffers[bidx]).mode_name
                             let head = s.layout.panes[pidx].selections.primary_sel().head
                             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
                             s.lsp_outbox.push(LspDocSync.RequestRename {

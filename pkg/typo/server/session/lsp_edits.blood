@@ -57,7 +57,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
         .Some(p) => p.clone()
         .None => return
     }
-    let lang = detect_language(path).mode_name
+    let lang = buffer_language(s.buffers[bidx]).mode_name
     if s.config.lsp_for_lang(lang).is_none() {
         return
     }

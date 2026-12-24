@@ -435,7 +435,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
     let tw = s.config.tab_width
 
-    let lang_info = detect_language(buf.name)
+    let lang_info = buffer_language(buf)
     let hl = LineHighlighter.new(lang_info)
     let tones: Vec<ToneSpan> = []
     let warmup_from = if pane.scroll_line > 800 { pane.scroll_line - 800 } else { 0 }
@@ -539,7 +539,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             let vis_view: view str = ctx_txt[vis_rel..ctx_txt.len()]
 
             // Use an isolated highlighter so partial-line lexing never corrupts multiline state for later lines
-            let local_hl = LineHighlighter.new(detect_language(buf.name))
+            let local_hl = LineHighlighter.new(buffer_language(buf))
             tones.clear()
             local_hl.step_line(lex_view, true, mut tones)
 
@@ -720,10 +720,12 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
-    let mode_label = if active_buf.read_only {
+    let mode_label = if active_buf.language_override is .Some(_) {
+        buffer_language(active_buf).mode_name
+    } else if active_buf.read_only {
         "read-only"
     } else {
-        detect_language(active_buf.name).mode_name
+        buffer_language(active_buf).mode_name
     }
 
     typo.proto.ViewFrame {

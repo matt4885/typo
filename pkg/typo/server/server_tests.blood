@@ -1065,3 +1065,276 @@ test "ultra-long minified single-line JSON renders visible slice at col 0 and EO
         }
     }
 }
+
+priv fn line_has_tone(line: typo.proto.VisibleLine, want: typo.proto.SyntaxTone) -> bool {
+    for sp in line.spans {
+        if sp.tone == want {
+            return true
+        }
+    }
+    false
+}
+
+priv fn line_has_span(line: typo.proto.VisibleLine, needle: str, want: typo.proto.SyntaxTone) -> bool {
+    let run = ""
+    for sp in line.spans {
+        if sp.tone == want {
+            run.push(sp.text)
+            if run.contains(needle) {
+                return true
+            }
+        } else {
+            run = ""
+        }
+    }
+    false
+}
+
+test "YAML syntax highlighting, .yml/.yaml auto-detection, and language_from_mode_name catalog" {
+    // Auto-detection for .yml / .yaml (case-insensitive)
+    assert detect_language("config.yml").mode_name == "yaml"
+    assert detect_language("config.yml").lang == .Yaml
+    assert detect_language("dir/docker-compose.yaml").mode_name == "yaml"
+    assert detect_language("CI.YAML").lang == .Yaml
+
+    // Canonical mode name lookups & aliases
+    assert language_from_mode_name("YAML").lang == .Yaml
+    assert language_from_mode_name("yml").mode_name == "yaml"
+    assert language_from_mode_name("fundamental").lang == .Plain
+    assert language_from_mode_name("plain").mode_name == "fundamental"
+    assert language_from_mode_name("blood").lang == .Code(.Blood)
+    assert language_from_mode_name("rust").lang == .Code(.Rust)
+    assert language_from_mode_name("swift").lang == .Code(.Swift)
+    assert language_from_mode_name("typescript").lang == .Code(.WebScript)
+    assert language_from_mode_name("tsx").mode_name == "typescript"
+    assert language_from_mode_name("jsx").mode_name == "javascript"
+    assert language_from_mode_name("python").lang == .Code(.Python)
+    assert language_from_mode_name("shell").lang == .Code(.Shell)
+    assert language_from_mode_name("json").lang == .Code(.Json)
+    assert language_from_mode_name("toml").lang == .Toml
+    assert language_from_mode_name("markdown").lang == .Markdown
+    assert language_from_mode_name("c/c++").lang == .Code(.C)
+    assert language_from_mode_name("sql").lang == .Code(.Sql)
+    assert language_from_mode_name("diff").lang == .Code(.Diff)
+
+    let catalog = builtin_languages()
+    assert catalog.len() >= 15
+    assert catalog[0].mode_name == "auto"
+
+    provide { std.sys.MemFs } {
+        let yaml_doc = "---\n# deployment config\nname: \"web-app\" # inline\n\"quoted:key\": 'it''s ok'\nenabled: true\nreplicas: -3\nratio: 1.5\nempty: ~\nmissing: null\ndefaults: &base_cfg\n<<: *base_cfg\ntag_val: !env PORT\nurl: https://example.com:8080/api\n  - item_one\nflow: [1, false, \"hi\", { nested: 42 }]\n...\n"
+        std.sys.write_text("deploy.yaml", yaml_doc)?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 100, rows: 30 })
+        session.open_file("deploy.yaml")?
+        let snap = session.snapshot()
+        assert snap.status.mode_name == "yaml"
+        match snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                // 0: ---
+                assert line_has_span(pv.lines[0], "---", .Punctuation)
+                // 1: # deployment config
+                assert line_has_span(pv.lines[1], "# deployment config", .Comment)
+                // 2: name: "web-app" # inline
+                assert line_has_span(pv.lines[2], "name", .Property)
+                assert line_has_span(pv.lines[2], "\"web-app\"", .StringLit)
+                assert line_has_span(pv.lines[2], "# inline", .Comment)
+                // 3: "quoted:key": 'it''s ok'
+                assert line_has_span(pv.lines[3], "\"quoted:key\"", .Property)
+                assert line_has_span(pv.lines[3], "'it''s ok'", .StringLit)
+                // 4: enabled: true
+                assert line_has_span(pv.lines[4], "enabled", .Property)
+                assert line_has_span(pv.lines[4], "true", .Constant)
+                // 5: replicas: -3
+                assert line_has_span(pv.lines[5], "-3", .Number)
+                // 6: ratio: 1.5
+                assert line_has_span(pv.lines[6], "1.5", .Number)
+                // 7 & 8: ~ and null
+                assert line_has_span(pv.lines[7], "~", .Constant)
+                assert line_has_span(pv.lines[8], "null", .Constant)
+                // 9 & 10: anchor & alias
+                assert line_has_span(pv.lines[9], "&base_cfg", .Type)
+                assert line_has_span(pv.lines[10], "*base_cfg", .Type)
+                // 11: !env tag
+                assert line_has_span(pv.lines[11], "!env", .Info)
+                // 12: url: https://example.com:8080/api (colon in URL is NOT a key!)
+                assert line_has_span(pv.lines[12], "url", .Property)
+                assert !line_has_span(pv.lines[12], "https", .Property)
+                // 13: list dash
+                assert line_has_span(pv.lines[13], "-", .Punctuation)
+                // 14: flow sequence + nested flow map
+                assert line_has_span(pv.lines[14], "[", .Punctuation)
+                assert line_has_span(pv.lines[14], "false", .Constant)
+                assert line_has_span(pv.lines[14], "\"hi\"", .StringLit)
+                assert line_has_span(pv.lines[14], "nested", .Property)
+                assert line_has_span(pv.lines[14], "42", .Number)
+                // 15: ...
+                assert line_has_span(pv.lines[15], "...", .Punctuation)
+            }
+            _ => assert false
+        }
+
+        // Markdown fenced YAML block also highlights YAML constructs
+        std.sys.write_text("notes.md", "# Doc\n```yaml\nservice: \"api\"\nreplicas: 2\n```\n")?
+        session.open_file("notes.md")?
+        let md_snap = session.snapshot()
+        match md_snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert line_has_span(pv.lines[2], "service", .Property)
+                assert line_has_span(pv.lines[2], "\"api\"", .StringLit)
+                assert line_has_span(pv.lines[3], "2", .Number)
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "M-x Set Language (buffer.set-language): live preview, cancel rollback, override, and auto reset" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("Jenkinsfile", "stage: \"build\"\nretries: 3\nenabled: true\n")?
+        std.sys.write_text("config.yml", "# yaml\nport: 8080\n")?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 100, rows: 24 })
+        session.open_file("Jenkinsfile")?
+
+        // Initially extensionless -> fundamental with plain spans
+        let snap0 = session.snapshot()
+        assert snap0.status.mode_name == "fundamental"
+        match snap0.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert !line_has_tone(pv.lines[0], .Property)
+                assert !line_has_tone(pv.lines[1], .Number)
+            }
+            _ => assert false
+        }
+
+        // Open M-x and run "Set language"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "set language")
+        if session.snapshot().picker is .Some(mx) {
+            assert mx.matched_count >= 1
+            assert mx.rows[0].label == "Set language"
+            assert mx.rows[0].detail == "buffer.set-language"
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        // Language picker is open, pre-selecting Auto-detect (fundamental)
+        if session.snapshot().picker is .Some(lp) {
+            assert lp.title.contains("Set Language")
+            assert lp.rows[0].label == "Auto-detect (fundamental)"
+            assert lp.rows[0].badge == "[active]"
+            assert lp.preview.is_some()
+        } else {
+            assert false
+        }
+
+        // Filter for "yaml" -> live preview immediately switches statusline & highlights background + preview!
+        type_chars(mut session, "yaml")
+        let live_snap = session.snapshot()
+        assert live_snap.status.mode_name == "yaml"
+        match live_snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert line_has_span(pv.lines[0], "stage", .Property)
+                assert line_has_span(pv.lines[0], "\"build\"", .StringLit)
+                assert line_has_span(pv.lines[1], "3", .Number)
+                assert line_has_span(pv.lines[2], "true", .Constant)
+            }
+            _ => assert false
+        }
+        if live_snap.picker is .Some(lp) {
+            if lp.preview is .Some(prev) {
+                assert prev.title.contains("(yaml)")
+                let prev_has_prop = for sp in prev.lines[0].spans {
+                    if sp.tone == .Property { break true }
+                } else {
+                    false
+                }
+                assert prev_has_prop
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        // Cancel with C-g -> rolls back cleanly to fundamental (.None override)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+        let after_cancel = session.snapshot()
+        assert after_cancel.picker.is_none()
+        assert after_cancel.status.mode_name == "fundamental"
+        assert session.buffers[session.active_buffer_index()].language_override.is_none()
+        match after_cancel.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert !line_has_tone(pv.lines[0], .Property)
+            }
+            _ => assert false
+        }
+
+        // Re-open M-x Set Language, choose "yaml", press Enter -> commits!
+        let fp_before = session.shared_fingerprint()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "set language")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        type_chars(mut session, "yaml")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        let committed = session.snapshot()
+        assert committed.picker.is_none()
+        assert committed.status.mode_name == "yaml"
+        assert committed.status.message == "Language set to yaml"
+        assert session.shared_fingerprint() != fp_before
+        match session.buffers[session.active_buffer_index()].language_override {
+            .Some(ov) => assert ov == "yaml"
+            .None => assert false
+        }
+        match committed.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert line_has_span(pv.lines[0], "stage", .Property)
+            }
+            _ => assert false
+        }
+
+        // Re-open M-x Set Language -> YAML is pre-selected; preview "json" then Esc restores "yaml"!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "set language")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        if session.snapshot().picker is .Some(lp2) {
+            assert lp2.rows[lp2.selected].label == "YAML"
+            assert lp2.rows[lp2.selected].badge == "[active]"
+        } else {
+            assert false
+        }
+        type_chars(mut session, "json")
+        assert session.snapshot().status.mode_name == "json"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+        assert session.snapshot().status.mode_name == "yaml"
+        match session.buffers[session.active_buffer_index()].language_override {
+            .Some(ov) => assert ov == "yaml"
+            .None => assert false
+        }
+
+        // Switch to config.yml (auto yaml), override to toml, then reset to auto-detect!
+        session.open_file("config.yml")?
+        assert session.snapshot().status.mode_name == "yaml"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "set language")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        type_chars(mut session, "toml")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.snapshot().status.mode_name == "toml"
+
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "set language")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        type_chars(mut session, "auto")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let reset_snap = session.snapshot()
+        assert reset_snap.status.mode_name == "yaml"
+        assert reset_snap.status.message == "Language reset to auto-detect (yaml)"
+        assert session.buffers[session.active_buffer_index()].language_override.is_none()
+    }
+}
