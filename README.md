@@ -1,0 +1,115 @@
+# Typo
+
+> **Emacs's Ergonomics, Helix's Glass — built from scratch in [Blood](https://github.com/anomalyco/blood).**
+
+`typo` is a fast, native, client/server terminal text editor that pairs pure Emacs keybindings and workflows with Helix-style discoverable floating UI: live-preview fuzzy pickers, auto-flowing 2-column prefix-hint cards, multi-cursor editing, multi-language LSP, native Git integration, an integrated PTY terminal, and a multi-client daemon.
+
+---
+
+## Highlights
+
+- **Pure Emacs Ergonomics + First-Class Multi-Cursor**: Full Emacs motions (`C-f/b/n/p`, `M-f/b/a/e`, `M-{/}`, `M-m`, `M-r`, `M-]`), unified point+mark & multi-cursor editing (`M-s n/m/l`), kill ring with live preview (`M-y`), interactive literal/regex query-replace (`M-%` / `C-M-%`), language-aware `M-;` comment DWIM, `M-q` paragraph/comment reflow, keyboard macros (`C-x (` / `)` / `e`), smart auto-indent, and region indentation (`Tab`, `C-c >/<`).
+- **Helix Glass TUI**: Floating two-pane fuzzy pickers with live syntax-highlighted previews (`M-x`, `C-x p f`, `C-x C-f`, `C-x b`, `M-s g`, `M-s o`, `C-x t`), clickable 2-column prefix-hint popups (`C-x`, `C-x p`, `C-x v`, `C-c`, `M-s`, `M-g`), binary split panes (`C-x 2/3/0/1/o`), soft wrap (`C-x w`), relative line numbers, and **223 built-in themes** with Oklab surface tinting and WCAG 2.1 AA contrast derivation.
+- **IDE Intelligence (LSP & AST)**: Lazy, multi-language async LSP supervisor (`blood lsp`, `tsc`, `rust-analyzer`, `pyright-langserver`, `clangd`, or custom `[lsp.<lang>]`) with wavy diagnostic undercurls, floating completion popup (`C-c c` / `M-/`), hover docs (`C-c h`), goto-definition & jump-back (`M-.` / `M-,`), symbols, references, code actions (`C-c a`), workspace rename (`C-c r`), formatting (`C-c f`), and `tree_sitter` AST structural motions (`C-c e/E`, `C-M-h/a/e/n/p`).
+- **Native Git, Live Watcher, Compile & Integrated Terminal**: Zero-shell-out Git status/diff/log/gutter (`C-x v`) + 3-way external-edit merge (`C-x v m`), live filesystem auto-reload watcher (`watch`), async `M-x compile` (`C-x p c/d/r`, `C-x \``), and full interactive PTY + VT terminal panes (`M-x term` / `C-x p t`) with Emacs copy/line mode (`C-x p m`).
+- **Daemon/Client & Data Safety**: Multi-client authenticated loopback TCP daemon (`typo --daemon` / `typo attach`) with full parity (shared buffers, live LSP, watcher, compile, PTY term, `kv` frecency/cursor memory), atomic saves, Zstd-compressed persistent undo trees, and crash-recovery snapshots (`M-x buffer.recover`).
+- **Large-File Performance**: O(log N) UTF-8 B-tree Rope, 64 KB streaming search, and local-window highlighting keep 100 MB minified/pretty JSON files responsive at sub-millisecond keystroke latency.
+
+---
+
+## Quick Start
+
+Requires the Blood toolchain (`v0.0.22+`) and Clang 16+.
+
+```sh
+# Type-check & run the full test suite (117 tests)
+blood check && blood test
+
+# Build an optimized native release binary
+blood build typo.main --release -o ./typo
+
+# Run standalone
+./typo [FILES...]
+
+# Check config, terminal capabilities, and LSP servers on PATH
+./typo --health
+
+# Start a multi-client background daemon & attach from another terminal
+./typo --daemon --session work
+./typo attach --session work [FILES...]
+./typo --stop --session work
+```
+
+---
+
+## Keybinding Cheat Sheet
+
+| Chord | Action |
+|---|---|
+| `M-x` | Floating fuzzy command palette (with live keybinding badges & docs) |
+| `C-x` | Global prefix (2-column discoverable popup) |
+| `C-x C-f` / `C-x p f` / `C-x b` | Path file finder / `.gitignore`-aware project files / buffer switcher |
+| `M-s g` / `M-s o` | Async parallel project grep / buffer Occur line filter |
+| `C-s` / `C-r` / `M-%` / `C-M-%` | Smart-case I-search & interactive literal/regex query-replace |
+| `M-s n` / `M-s m` / `M-s l` | Add cursor at next match / select regex matches / cursors per line |
+| `C-/` / `C-M-/` | Persistent Zstd undo / redo |
+| `M-;` / `M-q` / `M-^` / `M-]` | Comment DWIM / fill paragraph / join line / jump matching bracket |
+| `M-l` / `M-u` / `M-c` / `C-t` / `C-o` | Downcase / upcase / capitalize / transpose chars / open line |
+| `C-x (` / `C-x )` / `C-x e` | Record / stop / replay keyboard macro (press `e` to repeat) |
+| `C-x 2` / `3` / `0` / `1` / `o` | Horizontal split / vertical split / close / only / other pane |
+| `C-x p c` / `d` / `r` / `C-x \`` | `M-x compile` / compile in dir / recompile / next error (`C-c k` kills) |
+| `C-x p t` / `C-x p m` | Open integrated PTY terminal (`M-x term`) / toggle char & copy mode |
+| `C-x v s` / `d` / `l` / `m` / `]` / `[` | Git changed files / diff / commit log / 3-way merge / next & prev hunk |
+| `C-c c` / `h` / `d` / `a` / `f` / `r` / `l` | LSP complete / hover / diagnostics / code actions / format / rename / restart |
+| `M-.` / `M-,` / `M-g s` / `M-g w` / `M-g r` | Goto definition / jump back / doc symbols / workspace symbols / references |
+| `C-c e` / `C-c E` / `C-M-h` / `C-M-a/e/n/p` | AST expand/shrink selection, select function, definition/sibling jumps |
+| `C-x t` / `C-x w` / `C-x ,` | Live Theme Picker (223 themes) / toggle soft wrap / open `config.toml` |
+| `C-g` | Cancel popup, prompt, or macro / collapse multi-cursors |
+
+---
+
+## Configuration (`config.toml`)
+
+Press `C-x ,` inside `typo` to open `~/.config/typo/config.toml` (auto-created with a starter template), or add a workspace-local `.typo.toml` to override settings per project. Saving automatically reloads live.
+
+```toml
+[editor]
+theme = "tokyo-night"      # 223 built-in themes (C-x t to preview)
+tab_width = 4
+use_tabs = false
+line_numbers = "absolute"  # "absolute" | "relative" | "none"
+soft_wrap = false
+fill_column = 80
+git_gutter = true
+auto_complete = true
+persistent_undo = true
+crash_recovery = true
+# compile_command = "blood check"
+# shell = "/bin/bash"
+
+[keys]
+# "C-c s" = "file.save"
+
+# [lsp.rust]
+# command = ["rust-analyzer"]
+```
+
+---
+
+## Workspace Layout
+
+```text
+pkg/typo/core    Pure data structures (Rope, ChangeSet, UndoTree, Selections, KeymapTrie, 223 themes; caps: [])
+pkg/typo/proto   Versioned @derive(bind.Pack) ClientEvent / ServerMsg / ViewFrame wire protocol (caps: [])
+pkg/typo/std     Capability-sandboxed Blood extension SDK (Milestone 4.4; caps: [])
+pkg/typo/server  Authoritative Session, DaemonHub, lazy LSP supervisor, Git, watcher, compile, PTY/VT term, kv memory
+pkg/typo/tui     Full-screen terminal client on Blood's tui + terminal + color packages
+app/typo         Native CLI entrypoint (standalone, --daemon, attach, --stop, --health)
+```
+
+---
+
+## Documentation
+
+- [Design Docs Index](docs/README.md) — [Vision](docs/VISION.md), [Architecture](docs/ARCHITECTURE.md), [Data Structures](docs/DATA_STRUCTURES.md), and [Roadmap](docs/ROADMAP.md)
+- [Changelog](CHANGELOG.md) — Detailed history of changes under `[Unreleased]`
