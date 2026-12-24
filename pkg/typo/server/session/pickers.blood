@@ -509,15 +509,7 @@ priv fn jump_git_hunk(mut s: Session, forward: bool) needs { std.sys.Fs } {
 }
 
 priv fn open_theme_picker(mut s: Session) {
-    let themes = ["tokyo-night", "catppuccin-mocha", "gruvbox-dark", "rose-pine", "nord", "one-light"]
-    let descriptions = [
-        "Deep indigo dark palette with electric blue & violet accents"
-        "Warm pastel dark palette with mauve, peach & emerald accents"
-        "Retro warm dark palette with earthy reds, greens & gold"
-        "Muted pine, iris, gold & foam dark palette"
-        "Arctic frost blue & snowstorm dark palette"
-        "Crisp high-contrast light palette for bright environments"
-    ]
+    let themes = typo.core.builtin_themes()
     let sample_code = r#"namespace demo
 
 // Live theme preview
@@ -533,23 +525,22 @@ pub fn greet(name: str) -> str {
     let cands: Vec<PickerCandidate> = []
     let active_idx: u64 = 0
     let i: u64 = 0
-    while i < themes.len() {
-        let th = themes[i]
-        let is_cur = th == s.config.theme
+    for info in themes {
+        let is_cur = info.name == s.config.theme
         if is_cur {
             active_idx = i
         }
         cands.push(PickerCandidate {
-            label: th.clone()
-            detail: descriptions[i].clone()
+            label: info.name.clone()
+            detail: info.description.clone()
             badge: if is_cur { "[active]" } else { "" }
-            search_text: "${th} ${descriptions[i]}"
+            search_text: "${info.name} ${info.description}"
             target_path: .None
             target_buffer: .None
             target_line: 0
             target_col_u16: 0
             target_command: .None
-            target_theme: .Some(th.clone())
+            target_theme: .Some(info.name.clone())
             kill_index: .None
             preview_text: .Some(sample_code.clone())
         })
@@ -565,7 +556,10 @@ pub fn greet(name: str) -> str {
         scroll_offset: 0
     }
     p.refilter()
-    p.selected = active_idx
+    if active_idx > 0 {
+        let vis = picker_visible_rows(s.rows)
+        p.move_selection(active_idx.to_i64(), vis)
+    }
     s.picker = .Some(move p)
 }
 

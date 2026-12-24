@@ -93,6 +93,7 @@ pub struct PickerState {
     pub kind: PickerKind
     pub title: str
     pub query: str
+    pub query_cursor: u64 = 0
     pub candidates: Vec<PickerCandidate>
     pub filtered: Vec<RankedCandidate>
     pub selected: u64
@@ -565,6 +566,7 @@ pub fn build_picker_overlay(
     typo.proto.PickerOverlay {
         title: p.title.clone()
         query: p.query.clone()
+        query_cursor: p.query_cursor
         total_count: p.candidates.len()
         matched_count: p.filtered.len()
         selected: rel_selected

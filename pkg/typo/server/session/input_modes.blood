@@ -17,6 +17,262 @@ priv fn first_line_only(text: str) -> str {
     if lines.is_empty() { "" } else { lines[0].clone() }
 }
 
+priv fn clamp_line_cursor(s: str, cursor: u64) -> u64 {
+    let n = s.len()
+    let c = if cursor > n { n } else { cursor }
+    s.floor_char_boundary(c)
+}
+
+priv fn is_input_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+priv fn line_word_forward(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let p = clamp_line_cursor(s, pos)
+    while p < n && !is_input_word_byte(s.byte(p)) {
+        let next = std.text.next_grapheme(s, p)
+        if next <= p { break }
+        p = next
+    }
+    while p < n && is_input_word_byte(s.byte(p)) {
+        let next = std.text.next_grapheme(s, p)
+        if next <= p { break }
+        p = next
+    }
+    p
+}
+
+priv fn line_word_backward(s: str, pos: u64) -> u64 {
+    let p = clamp_line_cursor(s, pos)
+    while p > 0 {
+        let prev = std.text.prev_grapheme(s, p)
+        if prev >= p { break }
+        if is_input_word_byte(s.byte(prev)) {
+            break
+        }
+        p = prev
+    }
+    while p > 0 {
+        let prev = std.text.prev_grapheme(s, p)
+        if prev >= p { break }
+        if !is_input_word_byte(s.byte(prev)) {
+            break
+        }
+        p = prev
+    }
+    p
+}
+
+priv fn copy_str_range(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = if lo > n { n } else { lo }
+    let b = if hi > n { n } else if hi < a { a } else { hi }
+    if a >= b {
+        return ""
+    }
+    let v: view str = s[a..b]
+    let buf = std.bytes.Bytes.with_capacity(b - a)
+    buf.push_str(v)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn splice_str(s: str, lo: u64, hi: u64, inserted: str) -> str {
+    let n = s.len()
+    let a = if lo > n { n } else { lo }
+    let b = if hi > n { n } else if hi < a { a } else { hi }
+    let buf = std.bytes.Bytes.with_capacity(a + inserted.len() + (n - b))
+    if a > 0 {
+        let pre: view str = s[0..a]
+        buf.push_str(pre)
+    }
+    if !inserted.is_empty() {
+        buf.push_str(inserted)
+    }
+    if b < n {
+        let suf: view str = s[b..n]
+        buf.push_str(suf)
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn insert_at_cursor(mut text: str, mut cursor: u64, ins: str) {
+    if ins.is_empty() {
+        return
+    }
+    let cur = clamp_line_cursor(text, cursor)
+    text = splice_str(text, cur, cur, ins)
+    cursor = cur + ins.len()
+}
+
+@derive(Copy, Eq)
+priv enum LineEditOutcome {
+    Unhandled
+    Moved
+    Changed
+}
+
+/// Apply Emacs single-line movement and editing hotkeys to `(text, cursor)`.
+priv fn apply_line_edit_key(
+    mut text: str,
+    mut cursor: u64,
+    key: typo.core.KeyEvent,
+    mut kr: typo.core.KillRing,
+    push_kills: bool,
+) -> LineEditOutcome {
+    let n = text.len()
+    let cur = clamp_line_cursor(text, cursor)
+    cursor = cur
+
+    let ctrl_left = typo.core.KeyEvent { code: .Left, mods: typo.core.KeyMods { ctrl: true } }
+    let meta_left = typo.core.KeyEvent { code: .Left, mods: typo.core.KeyMods { meta: true } }
+    let ctrl_right = typo.core.KeyEvent { code: .Right, mods: typo.core.KeyMods { ctrl: true } }
+    let meta_right = typo.core.KeyEvent { code: .Right, mods: typo.core.KeyMods { meta: true } }
+    let meta_bksp = typo.core.KeyEvent { code: .Backspace, mods: typo.core.KeyMods { meta: true } }
+
+    // Cursor motion
+    if key == typo.core.KeyEvent.ctrl(97) || key == typo.core.KeyEvent.plain(.Home) {
+        if push_kills { kr.break_chain() }
+        cursor = 0
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.ctrl(101) || key == typo.core.KeyEvent.plain(.End) {
+        if push_kills { kr.break_chain() }
+        cursor = n
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.ctrl(98) || key == typo.core.KeyEvent.plain(.Left) {
+        if push_kills { kr.break_chain() }
+        cursor = if cur > 0 { std.text.prev_grapheme(text, cur) } else { 0 }
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.ctrl(102) || key == typo.core.KeyEvent.plain(.Right) {
+        if push_kills { kr.break_chain() }
+        cursor = if cur < n { std.text.next_grapheme(text, cur) } else { n }
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.meta(98) || key == ctrl_left || key == meta_left {
+        if push_kills { kr.break_chain() }
+        cursor = line_word_backward(text, cur)
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.meta(102) || key == ctrl_right || key == meta_right {
+        if push_kills { kr.break_chain() }
+        cursor = line_word_forward(text, cur)
+        return .Moved
+    }
+
+    // Single-grapheme deletions
+    if key == typo.core.KeyEvent.plain(.Backspace) {
+        if push_kills { kr.break_chain() }
+        if cur > 0 {
+            let prev = std.text.prev_grapheme(text, cur)
+            text = splice_str(text, prev, cur, "")
+            cursor = prev
+            return .Changed
+        }
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.plain(.Delete) || key == typo.core.KeyEvent.ctrl(100) {
+        if push_kills { kr.break_chain() }
+        if cur < n {
+            let next = std.text.next_grapheme(text, cur)
+            text = splice_str(text, cur, next, "")
+            return .Changed
+        }
+        return .Moved
+    }
+
+    // Kill commands (C-k, C-u, M-d, M-Backspace / C-w)
+    if key == typo.core.KeyEvent.ctrl(107) {
+        if cur < n {
+            let killed = copy_str_range(text, cur, n)
+            text = splice_str(text, cur, n, "")
+            if push_kills {
+                let slots: Vec<str> = []
+                slots.push(move killed)
+                kr.push_mode(move slots, .Append)
+            }
+            return .Changed
+        }
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.ctrl(117) {
+        if cur > 0 {
+            let killed = copy_str_range(text, 0, cur)
+            text = splice_str(text, 0, cur, "")
+            cursor = 0
+            if push_kills {
+                let slots: Vec<str> = []
+                slots.push(move killed)
+                kr.push_mode(move slots, .Prepend)
+            }
+            return .Changed
+        }
+        return .Moved
+    }
+    if key == typo.core.KeyEvent.meta(100) {
+        let end = line_word_forward(text, cur)
+        if end > cur {
+            let killed = copy_str_range(text, cur, end)
+            text = splice_str(text, cur, end, "")
+            if push_kills {
+                let slots: Vec<str> = []
+                slots.push(move killed)
+                kr.push_mode(move slots, .Append)
+            }
+            return .Changed
+        }
+        return .Moved
+    }
+    if key == meta_bksp || key == typo.core.KeyEvent.ctrl(119) {
+        let start = line_word_backward(text, cur)
+        if start < cur {
+            let killed = copy_str_range(text, start, cur)
+            text = splice_str(text, start, cur, "")
+            cursor = start
+            if push_kills {
+                let slots: Vec<str> = []
+                slots.push(move killed)
+                kr.push_mode(move slots, .Prepend)
+            }
+            return .Changed
+        }
+        return .Moved
+    }
+
+    // Yank (C-y)
+    if key == typo.core.KeyEvent.ctrl(121) {
+        if push_kills { kr.break_chain() }
+        if kr.latest() is .Some(entry) {
+            if !entry.slots.is_empty() {
+                let ins = first_line_only(entry.slots[0])
+                if !ins.is_empty() {
+                    insert_at_cursor(mut text, mut cursor, ins)
+                    return .Changed
+                }
+            }
+        }
+        return .Moved
+    }
+
+    // Printable character insertion at cursor
+    if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+        if key.code is typo.core.KeyCode.Char(c) {
+            if push_kills { kr.break_chain() }
+            let ch = std.text.from_scalar(c)
+            insert_at_cursor(mut text, mut cursor, ch)
+            return .Changed
+        }
+    }
+
+    .Unhandled
+}
+
 priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         s.picker = .None
@@ -29,6 +285,8 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
         return
     }
     let vis = picker_visible_rows(s.rows)
+    let ctrl_home = typo.core.KeyEvent { code: .Home, mods: typo.core.KeyMods { ctrl: true } }
+    let ctrl_end = typo.core.KeyEvent { code: .End, mods: typo.core.KeyMods { ctrl: true } }
     if std.mem.take(mut s.picker) is .Some(p) {
         if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
             p.move_selection(1, vis)
@@ -38,15 +296,14 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
             p.move_selection(vis.to_i64(), vis)
         } else if key == typo.core.KeyEvent.meta(118) || key == typo.core.KeyEvent.plain(.PageUp) {
             p.move_selection(-vis.to_i64(), vis)
-        } else if key == typo.core.KeyEvent.ctrl(117) {
-            p.query = ""
-            if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
-        } else if key == typo.core.KeyEvent.plain(.Backspace) {
-            p.query = trim_last_grapheme(p.query)
-            if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
-        } else if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
-            if key.code is typo.core.KeyCode.Char(c) {
-                std.text.push_scalar(mut p.query, c)
+        } else if key == typo.core.KeyEvent.meta(60) || key == ctrl_home {
+            p.move_selection(-p.filtered.len().to_i64(), vis)
+        } else if key == typo.core.KeyEvent.meta(62) || key == ctrl_end {
+            p.move_selection(p.filtered.len().to_i64(), vis)
+        } else {
+            let push_kills = p.kind != .KillRing
+            let outcome = apply_line_edit_key(mut p.query, mut p.query_cursor, key, mut s.kill_ring, push_kills)
+            if outcome == .Changed {
                 if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
             }
         }
@@ -203,15 +460,7 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
         return
     }
     if std.mem.take(mut s.prompt) is .Some(pr) {
-        if key == typo.core.KeyEvent.ctrl(117) {
-            pr.input = ""
-        } else if key == typo.core.KeyEvent.plain(.Backspace) {
-            pr.input = trim_last_grapheme(pr.input)
-        } else if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
-            if key.code is typo.core.KeyCode.Char(c) {
-                std.text.push_scalar(mut pr.input, c)
-            }
-        }
+        let _ = apply_line_edit_key(mut pr.input, mut pr.cursor, key, mut s.kill_ring, true)
         s.prompt = .Some(move pr)
     }
 }

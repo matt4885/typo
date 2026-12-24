@@ -37,3 +37,33 @@ test "property: selection bounds and swap invariants" {
             && s2.swap() == s
     }
 }
+
+test "built-in theme catalog includes all 220 Helix themes plus Typo defaults" {
+    let themes = builtin_themes()
+    assert themes.len() == 225
+    let seen = Set.new<str>()
+    for info in themes {
+        assert !info.name.is_empty()
+        assert !info.description.is_empty()
+        assert !seen.contains(info.name)
+        let _ = seen.insert(info.name.clone())
+        assert is_builtin_theme(info.name)
+        let pal = find_raw_theme_palette(info.name)
+        assert pal.is_some()
+        if pal is .Some(p) {
+            assert p.cursor_bg != p.cursor_fg
+            assert p.search_bg != p.search_fg
+            assert p.tab_active_bg != p.tab_active_fg
+        }
+    }
+    assert is_builtin_theme("tokyo-night")
+    assert is_builtin_theme("default")
+    assert is_builtin_theme("base16_default")
+    assert is_builtin_theme("dracula")
+    assert is_builtin_theme("kanagawa")
+    assert is_builtin_theme("catppuccin_latte")
+    assert is_builtin_theme("eldritch_transparent")
+    assert is_builtin_theme("omicron_dark")
+    assert is_builtin_theme("zenburn")
+    assert !is_builtin_theme("nonexistent-theme-xyz")
+}

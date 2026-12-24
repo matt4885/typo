@@ -28,6 +28,7 @@ priv struct PromptState {
     kind: PromptKind
     label: str
     input: str
+    cursor: u64 = 0
 }
 
 priv struct SavedView {
@@ -278,6 +279,12 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         }
     }
     acc = acc + s.config.theme.len() * 7 + (if !s.config.theme.is_empty() { s.config.theme.byte(0).to_u64() * 257 } else { 0 })
+    let ln_tag: u64 = match s.config.line_numbers {
+        typo.proto.LineNumbers.None => 0
+        typo.proto.LineNumbers.Absolute => 521
+        typo.proto.LineNumbers.Relative => 1031
+    }
+    acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 })
     acc
 }
 

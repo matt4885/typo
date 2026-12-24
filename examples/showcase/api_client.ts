@@ -21,7 +21,7 @@ export class ApiClient {
   async getJson<T>(endpoint: string, signal?: AbortSignal): Promise<FetchResult<T>> {
     const startedAt = performance.now();
     const url = `${this.baseUrl}/${endpoint.replace(/^\/+/, "")}`;
-
+    console.log(url.toString());
     try {
       const response = await fetch(url, {
         headers: { Accept: "application/json", "X-Client": "typo-showcase" },

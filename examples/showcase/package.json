@@ -20,6 +20,7 @@
     "default": "tokyo-night",
     "available": [
       "tokyo-night",
+      "some-other-theme",
       "catppuccin-mocha",
       "gruvbox-dark",
       "rose-pine",

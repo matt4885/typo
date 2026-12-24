@@ -20,16 +20,26 @@ priv fn type_chars(mut s: Session, text: str) needs { std.sys.Fs } {
 }
 
 test "config.toml parses editor options and custom key overrides" {
-    let raw = "[editor]\ntab_width = 2\nuse_tabs = false\nscrolloff = 5\nline_numbers = false\n\n[keys]\n\"C-c s\" = \"file.save\"\n"
+    let def = EditorConfig.default_config()
+    assert def.line_numbers == .Absolute
+
+    let raw = "[editor]\ntab_width = 2\nuse_tabs = false\nscrolloff = 5\nline_numbers = \"none\"\n\n[keys]\n\"C-c s\" = \"file.save\"\n"
     let cfg = parse_config_toml(raw)?
     assert cfg.tab_width == 2
     assert !cfg.use_tabs
     assert cfg.scrolloff == 5
-    assert !cfg.line_numbers
+    assert cfg.line_numbers == .None
     assert cfg.key_overrides.len() == 1
     assert cfg.tab_text() == "  "
 
+    let rel_cfg = parse_config_toml("[editor]\nline_numbers = \"relative\"\n")?
+    assert rel_cfg.line_numbers == .Relative
+
     let session = Session.new_with_config(move cfg)
+    provide { std.sys.MemFs } {
+        let snap = session.snapshot()
+        assert snap.line_numbers == .None
+    }
     let seq = typo.core.parse_chord_sequence("C-c s") ?? []
     match session.keymap.resolve(seq.view_of()) {
         typo.core.KeyLookup.Command { name, title: _ } => assert name == "file.save"
@@ -556,10 +566,10 @@ test "C-x , opens/creates config.toml template and C-x C-s auto-reloads settings
         assert session.snapshot().status.mode_name == "toml"
         assert active_text(session).contains("[editor]")
 
-        // Replace contents with custom theme, tab_width, scroll_lines, git_gutter, and [keys]
+        // Replace contents with custom theme, tab_width, scroll_lines, git_gutter, line_numbers, and [keys]
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
-        let _ = session.step(typo.proto.ClientEvent.Paste("[editor]\ntheme = \"nord\"\ntab_width = 2\nscroll_lines = 5\ngit_gutter = false\n\n[keys]\n\"C-c s\" = \"file.save\"\n"))
+        let _ = session.step(typo.proto.ClientEvent.Paste("[editor]\ntheme = \"nord\"\ntab_width = 2\nscroll_lines = 5\ngit_gutter = false\nline_numbers = \"relative\"\n\n[keys]\n\"C-c s\" = \"file.save\"\n"))
 
         // Save (C-x C-s) -> automatically reloads config live!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
@@ -568,7 +578,9 @@ test "C-x , opens/creates config.toml template and C-x C-s auto-reloads settings
         assert session.config.tab_width == 2
         assert session.config.scroll_lines == 5
         assert !session.config.git_gutter
+        assert session.config.line_numbers == .Relative
         assert !session.snapshot().show_git_gutter
+        assert session.snapshot().line_numbers == .Relative
         let seq = typo.core.parse_chord_sequence("C-c s") ?? []
         match session.keymap.resolve(seq.view_of()) {
             typo.core.KeyLookup.Command { name, title: _ } => assert name == "file.save"
@@ -609,10 +621,24 @@ test "config [lsp.<lang>] overrides and --health report" {
 
 test "stdlib polish: Did-you-mean config suggestions, binary-safe preview, and OSC 52 clipboard emission" {
     provide { std.sys.MemFs } {
-        // 1. Typo in theme name suggests closest match
+        // 1. Typo in theme name suggests closest match (including Helix themes)
         std.sys.write_text("bad_theme.toml", "[editor]\ntheme = \"tokyo-nigh\"\n")?
         let r1 = load_layered_config("bad_theme.toml", ".")
         assert r1.warning is .Some(w) && w.contains("tokyo-night")
+
+        std.sys.write_text("helix_theme.toml", "[editor]\ntheme = \"dracula\"\n")?
+        let r1_hx = load_layered_config("helix_theme.toml", ".")
+        assert r1_hx.warning.is_none()
+        assert r1_hx.config.theme == "dracula"
+
+        std.sys.write_text("bad_helix_theme.toml", "[editor]\ntheme = \"dracul\"\n")?
+        let r1_hx_bad = load_layered_config("bad_helix_theme.toml", ".")
+        assert r1_hx_bad.warning is .Some(w) && w.contains("dracula")
+
+        // 1b. Typo in line_numbers mode suggests closest match
+        std.sys.write_text("bad_ln.toml", "[editor]\nline_numbers = \"relativ\"\n")?
+        let r1b = load_layered_config("bad_ln.toml", ".")
+        assert r1b.warning is .Some(w) && w.contains("relative")
 
         // 2. Typo in [keys] command name suggests closest match
         std.sys.write_text("bad_cmd.toml", "[keys]\n\"C-c s\" = \"file.sav\"\n")?
@@ -804,5 +830,149 @@ test "Emacs Tier 1 motions: M-{ / M-}, M-m, M-r window-line cycle, M-g M-g, and 
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(114)))
         assert session.layout.panes[0].scroll_line == sc_after_cf
         assert session.snapshot().status.cursor.line == expected_center2 + 1
+    }
+}
+
+test "Emacs editing and movement hotkeys inside floating pickers (C-x p f) and prompts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("pkg/alpha")?
+        std.sys.write_text("pkg/alpha/one.blood", "pub fn one() {}\n")?
+        std.sys.write_text("pkg/alpha/two.blood", "pub fn two() {}\n")?
+        std.sys.write_text("pkg/alpha/three.blood", "pub fn three() {}\n")?
+
+        let session = Session.new()
+        session.open_file("pkg/alpha/one.blood")?
+
+        // Open Project Files picker (C-x p f)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+
+        // M-> jumps to last candidate, M-< jumps back to first candidate
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(62)))
+        if session.snapshot().picker is .Some(p) {
+            assert p.selected == p.matched_count - 1
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+        if session.snapshot().picker is .Some(p) {
+            assert p.selected == 0
+        } else {
+            assert false
+        }
+
+        // Type "two", C-a jumps to start, insert "alpha/", C-e jumps to end, append ".blood"
+        type_chars(mut session, "two")
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "two"
+            assert p.query_cursor == 3
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97))) // C-a
+        if session.snapshot().picker is .Some(p) {
+            assert p.query_cursor == 0
+        } else {
+            assert false
+        }
+        type_chars(mut session, "alpha/")
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "alpha/two"
+            assert p.query_cursor == 6
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101))) // C-e
+        if session.snapshot().picker is .Some(p) {
+            assert p.query_cursor == 9
+        } else {
+            assert false
+        }
+        type_chars(mut session, ".blood")
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "alpha/two.blood"
+            assert p.query_cursor == 15
+        } else {
+            assert false
+        }
+
+        // M-b moves back over "blood" -> cursor at 10, C-k kills "blood", C-a then C-y yanks "blood" at start, C-u kills it back
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(98))) // M-b
+        if session.snapshot().picker is .Some(p) {
+            assert p.query_cursor == 10
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107))) // C-k kills "blood"
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "alpha/two."
+            assert p.query_cursor == 10
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97))) // C-a
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(121))) // C-y yanks "blood"
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "bloodalpha/two."
+            assert p.query_cursor == 5
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(117))) // C-u kills "blood" to start
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "alpha/two."
+            assert p.query_cursor == 0
+        } else {
+            assert false
+        }
+
+        // C-f, C-b, C-d, M-d, M-Backspace, and Paste at mid-string cursor
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102))) // C-f -> 1
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102))) // C-f -> 2
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(98)))  // C-b -> 1
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(100))) // C-d deletes 'l'
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "apha/two."
+            assert p.query_cursor == 1
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Paste("l")) // insert 'l' at cursor 1
+        if session.snapshot().picker is .Some(p) {
+            assert p.query == "alpha/two."
+            assert p.query_cursor == 2
+        } else {
+            assert false
+        }
+        // Moving cursor with C-a / C-e does not reset list selection when multiple rows match!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101))) // C-e
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(117))) // C-u clear all
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110))) // C-n -> row 1
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))  // C-a
+        if session.snapshot().picker is .Some(p) {
+            assert p.selected == 1
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103))) // C-g cancel picker
+
+        // Prompts (M-g g Goto line) also support C-a, C-e, C-k, C-d, M-b, etc.
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(103)))
+        type_chars(mut session, "99")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))  // C-a -> 0
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(100))) // C-d deletes first '9'
+        type_chars(mut session, "1") // "19"
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101))) // C-e -> 2
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace))) // "1"
+        if session.snapshot().prompt is .Some(pr) {
+            assert pr.input == "1"
+            assert pr.cursor == 1
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.snapshot().status.cursor.line == 1
     }
 }

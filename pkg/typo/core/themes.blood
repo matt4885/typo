@@ -1,0 +1,1824 @@
+/// Built-in color theme catalog: Typo defaults + all 220 Helix editor themes.
+///
+/// Colors use the packed `tui.Color` / `ui.tokens` 32-bit wire format:
+/// - `0x0000_0000`: terminal default / transparent
+/// - `0x0100_00XX`: ANSI 16-color index (`0..=15`)
+/// - `0x0200_00XX`: xterm-256 palette index (`0..=255`)
+/// - `0x03RR_GGBB`: 24-bit truecolor sRGB
+namespace typo.core
+
+pub struct ThemeInfo {
+    pub name: str
+    pub description: str
+}
+
+@derive(Copy, Eq)
+pub struct RawThemePalette {
+    pub bg: u32
+    pub surface: u32
+    pub fg: u32
+    pub gutter_fg: u32
+    pub border: u32
+    pub status_bg: u32
+    pub status_fg: u32
+    pub tab_active_bg: u32
+    pub tab_active_fg: u32
+    pub selection_bg: u32
+    pub search_bg: u32
+    pub search_fg: u32
+    pub cursor_bg: u32
+    pub cursor_fg: u32
+    pub secondary_cursor_bg: u32
+    pub keyword: u32
+    pub string_lit: u32
+    pub comment: u32
+    pub number: u32
+    pub type_name: u32
+    pub function: u32
+    pub property: u32
+    pub parameter: u32
+    pub constant: u32
+    pub operator: u32
+    pub punctuation: u32
+    pub addition: u32
+    pub deletion: u32
+    pub info: u32
+    pub heading: u32
+    pub emphasis: u32
+}
+
+priv fn mk_palette(
+    bg: u32, surface: u32, fg: u32, gutter_fg: u32, border: u32,
+    status_bg: u32, status_fg: u32, tab_active_bg: u32, tab_active_fg: u32, selection_bg: u32,
+    search_bg: u32, search_fg: u32, cursor_bg: u32, cursor_fg: u32, secondary_cursor_bg: u32,
+    keyword: u32, string_lit: u32, comment: u32, number: u32, type_name: u32,
+    function: u32, property: u32, parameter: u32, constant: u32, operator: u32,
+    punctuation: u32, addition: u32, deletion: u32, info: u32, heading: u32,
+    emphasis: u32,
+) -> RawThemePalette {
+    RawThemePalette {
+        bg: bg, surface: surface, fg: fg, gutter_fg: gutter_fg, border: border,
+        status_bg: status_bg, status_fg: status_fg, tab_active_bg: tab_active_bg, tab_active_fg: tab_active_fg, selection_bg: selection_bg,
+        search_bg: search_bg, search_fg: search_fg, cursor_bg: cursor_bg, cursor_fg: cursor_fg, secondary_cursor_bg: secondary_cursor_bg,
+        keyword: keyword, string_lit: string_lit, comment: comment, number: number, type_name: type_name,
+        function: function, property: property, parameter: parameter, constant: constant, operator: operator,
+        punctuation: punctuation, addition: addition, deletion: deletion, info: info, heading: heading,
+        emphasis: emphasis,
+    }
+}
+
+priv fn push_theme_infos_0(mut out: Vec<ThemeInfo>) {
+    out.push(ThemeInfo { name: "tokyo-night", description: "Deep indigo dark palette with electric blue & violet accents" })
+    out.push(ThemeInfo { name: "catppuccin-mocha", description: "Warm pastel dark palette with mauve, peach & emerald accents" })
+    out.push(ThemeInfo { name: "gruvbox-dark", description: "Retro warm dark palette with earthy reds, greens & gold" })
+    out.push(ThemeInfo { name: "rose-pine", description: "Muted pine, iris, gold & foam dark palette" })
+    out.push(ThemeInfo { name: "nord", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "one-light", description: "Crisp high-contrast light palette for bright environments" })
+    out.push(ThemeInfo { name: "acid", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "acme", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "adwaita-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "adwaita-light", description: "Light · Helix theme (based on adwaita-dark)" })
+    out.push(ThemeInfo { name: "akari-dawn", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "akari-night", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "amberwood", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "andromeda", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "ao", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "ashen", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "ashokai", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "ashokai_brahn", description: "Dark · Helix theme (based on ashokai)" })
+    out.push(ThemeInfo { name: "ashokai_evermoor", description: "Dark · Helix theme (based on ashokai)" })
+    out.push(ThemeInfo { name: "ashokai_urple", description: "Dark · Helix theme (based on ashokai)" })
+    out.push(ThemeInfo { name: "ataraxia", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "atlas-ragnarok", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "aura-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "aura-dark-soft", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "aurara", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "autumn", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "autumn_night", description: "Dark · Helix theme (based on autumn)" })
+    out.push(ThemeInfo { name: "ayu_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "ayu_evolve", description: "Dark · Helix theme (based on ayu_dark)" })
+    out.push(ThemeInfo { name: "ayu_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "ayu_mirage", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "base16_default", description: "Helix built-in 16-color terminal ANSI default theme" })
+    out.push(ThemeInfo { name: "base16_default_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "base16_default_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "base16_terminal", description: "Terminal ANSI · Helix theme" })
+    out.push(ThemeInfo { name: "base16_transparent", description: "Terminal ANSI · Helix theme" })
+    out.push(ThemeInfo { name: "beans", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "bogster", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "bogster_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "boo_berry", description: "Dark · Helix theme" })
+}
+
+priv fn push_theme_infos_1(mut out: Vec<ThemeInfo>) {
+    out.push(ThemeInfo { name: "carbon", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "carbonfox", description: "Dark · Helix theme (based on nightfox)" })
+    out.push(ThemeInfo { name: "catppuccin_frappe", description: "Dark · Helix theme (based on catppuccin_mocha)" })
+    out.push(ThemeInfo { name: "catppuccin_latte", description: "Light · Helix theme (based on catppuccin_mocha)" })
+    out.push(ThemeInfo { name: "catppuccin_macchiato", description: "Dark · Helix theme (based on catppuccin_mocha)" })
+    out.push(ThemeInfo { name: "catppuccin_mocha", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "curzon", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "cyan_light", description: "Light · Helix theme (based on jetbrains_cyan_light)" })
+    out.push(ThemeInfo { name: "darcula", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "darcula-solid", description: "Dark · Helix theme (based on darcula)" })
+    out.push(ThemeInfo { name: "dark-synthwave", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "dark_high_contrast", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "dark_plus", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "default", description: "Helix built-in default deep plum & lavender palette" })
+    out.push(ThemeInfo { name: "doom-one", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "doom_acario_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "dracula", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "dracula_at_night", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "earl_grey", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "eiffel", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "eldritch", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "eldritch_transparent", description: "Transparent · Helix theme (based on eldritch)" })
+    out.push(ThemeInfo { name: "emacs", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "everblush", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "everforest_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "everforest_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "faded-prism", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "ferra", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "flatwhite", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "fleet_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "flexoki_dark", description: "Dark · Helix theme (based on flexoki_light)" })
+    out.push(ThemeInfo { name: "flexoki_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "flynt_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "flynt_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "focus_nova", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "github_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "github_dark_colorblind", description: "Dark · Helix theme (based on github_dark)" })
+    out.push(ThemeInfo { name: "github_dark_dimmed", description: "Dark · Helix theme (based on github_dark)" })
+    out.push(ThemeInfo { name: "github_dark_high_contrast", description: "Dark · Helix theme (based on github_dark)" })
+    out.push(ThemeInfo { name: "github_dark_tritanopia", description: "Dark · Helix theme (based on github_dark)" })
+}
+
+priv fn push_theme_infos_2(mut out: Vec<ThemeInfo>) {
+    out.push(ThemeInfo { name: "github_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "github_light_colorblind", description: "Light · Helix theme (based on github_light)" })
+    out.push(ThemeInfo { name: "github_light_high_contrast", description: "Light · Helix theme (based on github_light)" })
+    out.push(ThemeInfo { name: "github_light_tritanopia", description: "Light · Helix theme (based on github_light)" })
+    out.push(ThemeInfo { name: "gruber-darker", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "gruvbox", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "gruvbox-material", description: "Dark · Helix theme (based on gruvbox_material_dark_medium)" })
+    out.push(ThemeInfo { name: "gruvbox_dark_hard", description: "Dark · Helix theme (based on gruvbox)" })
+    out.push(ThemeInfo { name: "gruvbox_dark_soft", description: "Dark · Helix theme (based on gruvbox)" })
+    out.push(ThemeInfo { name: "gruvbox_light", description: "Light · Helix theme (based on gruvbox)" })
+    out.push(ThemeInfo { name: "gruvbox_light_hard", description: "Light · Helix theme (based on gruvbox_light)" })
+    out.push(ThemeInfo { name: "gruvbox_light_soft", description: "Light · Helix theme (based on gruvbox_light)" })
+    out.push(ThemeInfo { name: "gruvbox_material_dark_hard", description: "Dark · Helix theme (based on gruvbox_material_dark_medium)" })
+    out.push(ThemeInfo { name: "gruvbox_material_dark_medium", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "gruvbox_material_dark_soft", description: "Dark · Helix theme (based on gruvbox_material_dark_medium)" })
+    out.push(ThemeInfo { name: "gruvbox_material_light_hard", description: "Light · Helix theme (based on gruvbox_material_light_medium)" })
+    out.push(ThemeInfo { name: "gruvbox_material_light_medium", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "gruvbox_material_light_soft", description: "Light · Helix theme (based on gruvbox_material_light_medium)" })
+    out.push(ThemeInfo { name: "hazyland", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "heisenberg", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "hex_lavender", description: "Dark · Helix theme (based on hex_steel)" })
+    out.push(ThemeInfo { name: "hex_poison", description: "Dark · Helix theme (based on hex_steel)" })
+    out.push(ThemeInfo { name: "hex_steel", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "hex_toxic", description: "Dark · Helix theme (based on hex_steel)" })
+    out.push(ThemeInfo { name: "horizon-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "iceberg-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "iceberg-light", description: "Light · Helix theme (based on iceberg-dark)" })
+    out.push(ThemeInfo { name: "ingrid", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "iroaseta", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "jellybeans", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "jetbrains_cyan_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "jetbrains_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "kanagawa", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "kanagawa-dragon", description: "Dark · Helix theme (based on kanagawa)" })
+    out.push(ThemeInfo { name: "kanagawa-lotus", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "kaolin-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "kaolin-light", description: "Light · Helix theme (based on kaolin-dark)" })
+    out.push(ThemeInfo { name: "kaolin-valley-dark", description: "Dark · Helix theme (based on kaolin-dark)" })
+    out.push(ThemeInfo { name: "kinda_nvim", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "kinda_nvim_light", description: "Light · Helix theme (based on kinda_nvim)" })
+}
+
+priv fn push_theme_infos_3(mut out: Vec<ThemeInfo>) {
+    out.push(ThemeInfo { name: "lapis_aquamarine", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "material_darker", description: "Dark · Helix theme (based on material_deep_ocean)" })
+    out.push(ThemeInfo { name: "material_deep_ocean", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "material_oceanic", description: "Dark · Helix theme (based on material_deep_ocean)" })
+    out.push(ThemeInfo { name: "material_palenight", description: "Dark · Helix theme (based on material_deep_ocean)" })
+    out.push(ThemeInfo { name: "meliora", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "mellow", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "merionette", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "modus_operandi", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "modus_operandi_deuteranopia", description: "Light · Helix theme (based on modus_operandi)" })
+    out.push(ThemeInfo { name: "modus_operandi_tinted", description: "Light · Helix theme (based on modus_operandi)" })
+    out.push(ThemeInfo { name: "modus_operandi_tritanopia", description: "Light · Helix theme (based on modus_operandi)" })
+    out.push(ThemeInfo { name: "modus_vivendi", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "modus_vivendi_deuteranopia", description: "Dark · Helix theme (based on modus_vivendi)" })
+    out.push(ThemeInfo { name: "modus_vivendi_tinted", description: "Dark · Helix theme (based on modus_vivendi)" })
+    out.push(ThemeInfo { name: "modus_vivendi_tritanopia", description: "Dark · Helix theme (based on modus_vivendi)" })
+    out.push(ThemeInfo { name: "molokai", description: "Dark · Helix theme (based on monokai)" })
+    out.push(ThemeInfo { name: "monokai", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "monokai_aqua", description: "Dark · Helix theme (based on monokai)" })
+    out.push(ThemeInfo { name: "monokai_pro", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "monokai_pro_machine", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "monokai_pro_octagon", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "monokai_pro_ristretto", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "monokai_pro_spectrum", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "monokai_soda", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "naysayer", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "neonotte", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "neonotte84", description: "Dark · Helix theme (based on neonotte)" })
+    out.push(ThemeInfo { name: "new_moon", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "night_owl", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "night_rider", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "nightfox", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "noctis", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "noctis_bordo", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "nord-night", description: "Dark · Helix theme (based on nord)" })
+    out.push(ThemeInfo { name: "nord_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "nvchad_solarized_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "nvim-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "nyxvamp-obsidian", description: "Dark · Helix theme (based on nyxvamp-radiance)" })
+    out.push(ThemeInfo { name: "nyxvamp-radiance", description: "Light · Helix theme" })
+}
+
+priv fn push_theme_infos_4(mut out: Vec<ThemeInfo>) {
+    out.push(ThemeInfo { name: "nyxvamp-transparent", description: "Transparent · Helix theme (based on nyxvamp-veil)" })
+    out.push(ThemeInfo { name: "nyxvamp-veil", description: "Dark · Helix theme (based on nyxvamp-radiance)" })
+    out.push(ThemeInfo { name: "ocean-space", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "omicron_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "omicron_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "onedark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "onedark_vibrant", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "onedarker", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "onedarker_vibrant", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "onelight", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "papercolor-dark", description: "Dark · Helix theme (based on papercolor-light)" })
+    out.push(ThemeInfo { name: "papercolor-light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "peachpuff", description: "Terminal ANSI · Helix theme" })
+    out.push(ThemeInfo { name: "penumbra+", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "poimandres", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "poimandres_storm", description: "Dark · Helix theme (based on poimandres)" })
+    out.push(ThemeInfo { name: "pop-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "quiet_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "rasmus", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "rose_pine", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "rose_pine_dawn", description: "Light · Helix theme (based on rose_pine)" })
+    out.push(ThemeInfo { name: "rose_pine_moon", description: "Dark · Helix theme (based on rose_pine)" })
+    out.push(ThemeInfo { name: "seoul256-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "seoul256-dark-hard", description: "Dark · Helix theme (based on seoul256-dark)" })
+    out.push(ThemeInfo { name: "seoul256-dark-soft", description: "Dark · Helix theme (based on seoul256-dark)" })
+    out.push(ThemeInfo { name: "seoul256-light", description: "Light · Helix theme (based on seoul256-dark)" })
+    out.push(ThemeInfo { name: "seoul256-light-hard", description: "Light · Helix theme (based on seoul256-light)" })
+    out.push(ThemeInfo { name: "seoul256-light-soft", description: "Light · Helix theme (based on seoul256-light)" })
+    out.push(ThemeInfo { name: "serika-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "serika-light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "sidra", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "snazzy", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "solarized_dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "solarized_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "sonokai", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "spacebones_light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "starlight", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "sunset", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "term16_dark", description: "Terminal ANSI · Helix theme" })
+    out.push(ThemeInfo { name: "term16_light", description: "Terminal ANSI · Helix theme (based on term16_dark)" })
+}
+
+priv fn push_theme_infos_5(mut out: Vec<ThemeInfo>) {
+    out.push(ThemeInfo { name: "tokyonight", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "tokyonight_day", description: "Light · Helix theme (based on tokyonight)" })
+    out.push(ThemeInfo { name: "tokyonight_moon", description: "Dark · Helix theme (based on tokyonight)" })
+    out.push(ThemeInfo { name: "tokyonight_storm", description: "Dark · Helix theme (based on tokyonight)" })
+    out.push(ThemeInfo { name: "ttox", description: "Terminal ANSI · Helix theme" })
+    out.push(ThemeInfo { name: "ttox_soft", description: "Terminal ANSI · Helix theme" })
+    out.push(ThemeInfo { name: "varua", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "vesper", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "vesper-transparent", description: "Transparent · Helix theme (based on vesper)" })
+    out.push(ThemeInfo { name: "vim_dark_high_contrast", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "vintage", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "voxed", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "wolf-alabaster-dark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "wolf-alabaster-dark-bg", description: "Dark · Helix theme (based on wolf-alabaster-dark)" })
+    out.push(ThemeInfo { name: "wolf-alabaster-dark-mono", description: "Dark · Helix theme (based on wolf-alabaster-dark)" })
+    out.push(ThemeInfo { name: "wolf-alabaster-light", description: "Light · Helix theme" })
+    out.push(ThemeInfo { name: "wolf-alabaster-light-bg", description: "Light · Helix theme (based on wolf-alabaster-light)" })
+    out.push(ThemeInfo { name: "wolf-alabaster-light-mono", description: "Light · Helix theme (based on wolf-alabaster-light)" })
+    out.push(ThemeInfo { name: "yellowed", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "yo", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "yo_berry", description: "Dark · Helix theme (based on yo)" })
+    out.push(ThemeInfo { name: "yo_light", description: "Light · Helix theme (based on yo)" })
+    out.push(ThemeInfo { name: "zed_onedark", description: "Dark · Helix theme" })
+    out.push(ThemeInfo { name: "zed_onelight", description: "Light · Helix theme (based on zed_onedark)" })
+    out.push(ThemeInfo { name: "zenburn", description: "Dark · Helix theme" })
+}
+
+pub fn builtin_themes() -> Vec<ThemeInfo> {
+    let out: Vec<ThemeInfo> = []
+    push_theme_infos_0(mut out)
+    push_theme_infos_1(mut out)
+    push_theme_infos_2(mut out)
+    push_theme_infos_3(mut out)
+    push_theme_infos_4(mut out)
+    push_theme_infos_5(mut out)
+    out
+}
+
+pub fn builtin_theme_names() -> Vec<str> {
+    let themes = builtin_themes()
+    let out: Vec<str> = []
+    for t in move themes {
+        out.push(move t.name)
+    }
+    out
+}
+
+priv fn lookup_themes_a(name: str) -> Option<RawThemePalette> {
+    if name == "acid" {
+        return .Some(mk_palette(
+            0x03161e26u32, 0x031e262eu32, 0x03e0e0e0u32, 0x03303840u32, 0x03303840u32, 0x031e262eu32, 0x03e0e0e0u32, 0x03303840u32, 0x03e0e0e0u32, 0x03303840u32, 0x03ffa060u32, 0x03161e26u32, 0x03ffa060u32, 0x03161e26u32, 0x0380d0ffu32,
+            0x03ff7070u32, 0x03b0ff80u32, 0x03606870u32, 0x0380d0ffu32, 0x0380d0ffu32, 0x03ffd080u32, 0x03e0e0e0u32, 0x03e0e0e0u32, 0x03f0b0ffu32, 0x03e0e0e0u32, 0x03e0e0e0u32, 0x03b0ff80u32, 0x03ff7070u32, 0x0380d0ffu32, 0x03b0ff80u32, 0x03ffd080u32,
+        ))
+    }
+    if name == "acme" {
+        return .Some(mk_palette(
+            0x03ffffeau32, 0x03ffffeau32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03aeeeeeu32, 0x03000000u32, 0x03eeee9eu32, 0x03000000u32, 0x03eeee9eu32, 0x01000003u32, 0x01000000u32, 0x03444444u32, 0x03ffffffu32, 0x03000000u32,
+            0x03000000u32, 0x03a0342fu32, 0x03065905u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03065905u32, 0x03a0342fu32, 0x03777777u32, 0x03000000u32, 0x03000000u32,
+        ))
+    }
+    if name == "adwaita-dark" {
+        return .Some(mk_palette(
+            0x031c1c1fu32, 0x0336363au32, 0x03dedddau32, 0x035e5c64u32, 0x034f4f4fu32, 0x0328282cu32, 0x03dedddau32, 0x0328282cu32, 0x03dedddau32, 0x03193d66u32, 0x03f8e45cu32, 0x031c1c1fu32, 0x03ffffffu32, 0x031c1c1fu32, 0x039a9996u32,
+            0x03ffa348u32, 0x035bc8afu32, 0x035e5c64u32, 0x0333b2a4u32, 0x035bc8afu32, 0x0362a0eau32, 0x035bc8afu32, 0x03dedddau32, 0x037d8ac7u32, 0x03c061cbu32, 0x03dedddau32, 0x0333b2a4u32, 0x03f66151u32, 0x03c061cbu32, 0x035bc8afu32, 0x03dedddau32,
+        ))
+    }
+    if name == "adwaita-light" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f6f5f4u32, 0x033d3846u32, 0x03c0bfbcu32, 0x034f4f4fu32, 0x03dedddau32, 0x033d3846u32, 0x03dedddau32, 0x033d3846u32, 0x03d3e4f9u32, 0x03c64600u32, 0x03ffffffu32, 0x03000000u32, 0x03fcfcfcu32, 0x039a9996u32,
+            0x03e66100u32, 0x0333b2a4u32, 0x03b0afacu32, 0x03218787u32, 0x0326a1a2u32, 0x031c71d8u32, 0x03218787u32, 0x03241f31u32, 0x034e57bau32, 0x03813d9cu32, 0x033d3846u32, 0x03218787u32, 0x03e01b24u32, 0x039141acu32, 0x0326a1a2u32, 0x033d3846u32,
+        ))
+    }
+    if name == "akari-dawn" {
+        return .Some(mk_palette(
+            0x03e4ded6u32, 0x03d9d1c6u32, 0x031a1816u32, 0x03514b45u32, 0x03cabeaeu32, 0x03cfc4b6u32, 0x031a1816u32, 0x03e4ded6u32, 0x031a1816u32, 0x03d7c5b1u32, 0x038a4530u32, 0x03f8f8f8u32, 0x038a4530u32, 0x03e4ded6u32, 0x033a5830u32,
+            0x038a4530u32, 0x033a5830u32, 0x03222d38u32, 0x03447c7cu32, 0x03b07840u32, 0x03806080u32, 0x03304050u32, 0x031a1816u32, 0x03447c7cu32, 0x031a1816u32, 0x031a1816u32, 0x033a5830u32, 0x036a2828u32, 0x03304050u32, 0x038a4530u32, 0x03305858u32,
+        ))
+    }
+    if name == "akari-night" {
+        return .Some(mk_palette(
+            0x0325231fu32, 0x03363939u32, 0x03e6ded3u32, 0x03716a5fu32, 0x033f4346u32, 0x03323333u32, 0x03e6ded3u32, 0x0325231fu32, 0x03e6ded3u32, 0x0351422eu32, 0x03e26a3bu32, 0x0325231fu32, 0x03e26a3bu32, 0x0325231fu32, 0x037faf6au32,
+            0x03e26a3bu32, 0x037faf6au32, 0x039babb9u32, 0x038ca6a1u32, 0x03d4a05au32, 0x038e7ba0u32, 0x037a8fa2u32, 0x03e6ded3u32, 0x038ca6a1u32, 0x03e6ded3u32, 0x03e6ded3u32, 0x037faf6au32, 0x03d25046u32, 0x037a8fa2u32, 0x03e26a3bu32, 0x036f8f8au32,
+        ))
+    }
+    if name == "amberwood" {
+        return .Some(mk_palette(
+            0x030f1014u32, 0x031b1b1du32, 0x03c9c7cdu32, 0x0357575fu32, 0x032a2a2du32, 0x031b1b1du32, 0x03e5c890u32, 0x033e3e43u32, 0x03cac9ddu32, 0x033e3e43u32, 0x03e5c890u32, 0x030f1014u32, 0x03e5c890u32, 0x030f1014u32, 0x038eb6f5u32,
+            0x038eb6f5u32, 0x039898a6u32, 0x03808080u32, 0x03e9c46au32, 0x03b9aedau32, 0x03e5c890u32, 0x03c1c0d4u32, 0x03c1c0d4u32, 0x038eb6f5u32, 0x038eb6f5u32, 0x039998a8u32, 0x039dc6acu32, 0x03e78284u32, 0x03b9aedau32, 0x03b9aedau32, 0x03aca1cfu32,
+        ))
+    }
+    if name == "andromeda" {
+        return .Some(mk_palette(
+            0x0323262eu32, 0x0320232au32, 0x03d5ced9u32, 0x03746f77u32, 0x03746f77u32, 0x0323262eu32, 0x03d5ced9u32, 0x0300e8c6u32, 0x0323262eu32, 0x033d4352u32, 0x03ffe66du32, 0x0323262eu32, 0x03ffffffu32, 0x0323262eu32, 0x0300e8c6u32,
+            0x03c74dedu32, 0x0396e072u32, 0x03a0a1a7u32, 0x03f39c12u32, 0x03ffe66du32, 0x03ffe66du32, 0x0300e8c6u32, 0x03f39c12u32, 0x03ee5d43u32, 0x03ee5d43u32, 0x03d5ced9u32, 0x0396e072u32, 0x03fc644du32, 0x0300b0ffu32, 0x03f92672u32, 0x03c74dedu32,
+        ))
+    }
+    if name == "ao" {
+        return .Some(mk_palette(
+            0x03080d15u32, 0x030d1526u32, 0x03dadadau32, 0x03838a97u32, 0x03838a97u32, 0x032c5484u32, 0x03f3f4f6u32, 0x032c5484u32, 0x03f3f4f6u32, 0x037533bdu32, 0x03ff9000u32, 0x03080d15u32, 0x03dadadau32, 0x03080d15u32, 0x03540b0cu32,
+            0x03fa7970u32, 0x0345b1e8u32, 0x03838a97u32, 0x0345b1e8u32, 0x03dadadau32, 0x03d2a8ffu32, 0x0381be83u32, 0x03ffba00u32, 0x0345b1e8u32, 0x03dadadau32, 0x03dadadau32, 0x03dadadau32, 0x03fa7970u32, 0x0345b1e8u32, 0x03ff9000u32, 0x0399c7ffu32,
+        ))
+    }
+    if name == "ashen" {
+        return .Some(mk_palette(
+            0x03121212u32, 0x031d1d1du32, 0x03b4b4b4u32, 0x03323232u32, 0x03535353u32, 0x03212121u32, 0x03b4b4b4u32, 0x03c4693du32, 0x03121212u32, 0x03322119u32, 0x03e49a44u32, 0x03121212u32, 0x03b4b4b4u32, 0x03121212u32, 0x03535353u32,
+            0x03b14242u32, 0x03df6464u32, 0x03737373u32, 0x034a8b8bu32, 0x034a8b8bu32, 0x03b4b4b4u32, 0x03d5d5d5u32, 0x03d5d5d5u32, 0x03c4693du32, 0x03d87c4au32, 0x03d5d5d5u32, 0x03737373u32, 0x03b14242u32, 0x03d5d5d5u32, 0x03df6464u32, 0x03b14242u32,
+        ))
+    }
+    if name == "ashokai" {
+        return .Some(mk_palette(
+            0x03191d24u32, 0x032a3a54u32, 0x03fefeffu32, 0x03374b6bu32, 0x0370697du32, 0x032a3a54u32, 0x03fefeffu32, 0x037ac3ffu32, 0x03191d24u32, 0x031b232eu32, 0x03ff9647u32, 0x03191d24u32, 0x03fefeffu32, 0x03191d24u32, 0x036f757fu32,
+            0x037ac3ffu32, 0x03ff9647u32, 0x034e6a97u32, 0x039983d7u32, 0x039983d7u32, 0x0364ff85u32, 0x03fefeffu32, 0x03fdc153u32, 0x03ff1e6du32, 0x03b0ddd2u32, 0x03667e99u32, 0x035b7753u32, 0x03ff5d5du32, 0x035db1b1u32, 0x039983d7u32, 0x03ff1e6du32,
+        ))
+    }
+    if name == "ashokai_brahn" {
+        return .Some(mk_palette(
+            0x032a211du32, 0x034f3d35u32, 0x03eee3dcu32, 0x03574941u32, 0x0370697du32, 0x034f3d35u32, 0x03eee3dcu32, 0x037ac3ffu32, 0x032a211du32, 0x03442e21u32, 0x03ff9647u32, 0x032a211du32, 0x03eee3dcu32, 0x032a211du32, 0x035e8f81u32,
+            0x037ac3ffu32, 0x03ff9647u32, 0x036f5d53u32, 0x03b57cedu32, 0x03b57cedu32, 0x0343bb71u32, 0x03eee3dcu32, 0x03fbc664u32, 0x03f94786u32, 0x03eee3dcu32, 0x03667e99u32, 0x035b7753u32, 0x03ff5d5du32, 0x035db1b1u32, 0x03b57cedu32, 0x03f94786u32,
+        ))
+    }
+    if name == "ashokai_evermoor" {
+        return .Some(mk_palette(
+            0x031d2a26u32, 0x033f6457u32, 0x03f8fff8u32, 0x0332403bu32, 0x0370697du32, 0x033f6457u32, 0x03f8fff8u32, 0x037ac3ffu32, 0x031d2a26u32, 0x03214037u32, 0x03ff9647u32, 0x031d2a26u32, 0x03f8fff8u32, 0x031d2a26u32, 0x035e8f81u32,
+            0x037ac3ffu32, 0x03ff9647u32, 0x036c9286u32, 0x039983d7u32, 0x039983d7u32, 0x037aea92u32, 0x03f8fff8u32, 0x03fbc664u32, 0x03f94786u32, 0x03b0ddd2u32, 0x03667e99u32, 0x035b7753u32, 0x03ff5d5du32, 0x035db1b1u32, 0x039983d7u32, 0x03f94786u32,
+        ))
+    }
+    if name == "ashokai_urple" {
+        return .Some(mk_palette(
+            0x03211d2au32, 0x034b3e64u32, 0x03efeaffu32, 0x035d5e72u32, 0x0370697du32, 0x034b3e64u32, 0x03efeaffu32, 0x037ac3ffu32, 0x03211d2au32, 0x03493a77u32, 0x03ff9647u32, 0x03211d2au32, 0x03efeaffu32, 0x03211d2au32, 0x03746f7fu32,
+            0x037ac3ffu32, 0x03ff9647u32, 0x03565775u32, 0x039983d7u32, 0x039983d7u32, 0x037aea92u32, 0x03efeaffu32, 0x03fbc664u32, 0x03f94786u32, 0x03b0ddd2u32, 0x03667e99u32, 0x035b7753u32, 0x03ff5d5du32, 0x035db1b1u32, 0x039983d7u32, 0x03f94786u32,
+        ))
+    }
+    if name == "ataraxia" {
+        return .Some(mk_palette(
+            0x031c0c28u32, 0x031c0c28u32, 0x0300d2f7u32, 0x035c3a9eu32, 0x038f45ffu32, 0x031c0c28u32, 0x0300ddffu32, 0x034264d9u32, 0x03f8f8f8u32, 0x037b52c7u32, 0x038f45ffu32, 0x03f8f8f8u32, 0x03a600ffu32, 0x03000000u32, 0x0300d2f7u32,
+            0x034264d9u32, 0x0300d974u32, 0x035c3a9eu32, 0x037a88ffu32, 0x038aa3feu32, 0x034264d9u32, 0x038f45ffu32, 0x0300d2f7u32, 0x038aa3feu32, 0x039963ffu32, 0x0300d2f7u32, 0x0300d974u32, 0x03eb3e5eu32, 0x0300ddffu32, 0x037640ccu32, 0x037a88ffu32,
+        ))
+    }
+    if name == "atlas-ragnarok" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x030a0a0au32, 0x03ffffffu32, 0x03505050u32, 0x03505050u32, 0x03000000u32, 0x0393c5fdu32, 0x03000000u32, 0x03ffffffu32, 0x031e3a5fu32, 0x033b82f6u32, 0x03000000u32, 0x033b82f6u32, 0x03000000u32, 0x0360a5fau32,
+            0x03a0a0a0u32, 0x0399ffe4u32, 0x03505050u32, 0x032563ebu32, 0x033b82f6u32, 0x033b82f6u32, 0x03ffffffu32, 0x03ffffffu32, 0x0360a5fau32, 0x03a0a0a0u32, 0x03a0a0a0u32, 0x0399ffe4u32, 0x03ff8080u32, 0x0393c5fdu32, 0x033b82f6u32, 0x03ffffffu32,
+        ))
+    }
+    if name == "aura-dark" {
+        return .Some(mk_palette(
+            0x0315141bu32, 0x031f1a27u32, 0x03edeceeu32, 0x03a394f0u32, 0x0361ffcau32, 0x031f1a27u32, 0x03adacaeu32, 0x032e2b38u32, 0x03a277ffu32, 0x033d375eu32, 0x03a277ffu32, 0x0315141bu32, 0x03f694ffu32, 0x0315141bu32, 0x03a277ffu32,
+            0x03a277ffu32, 0x0361ffcau32, 0x036d6d6du32, 0x0361ffcau32, 0x0382e2ffu32, 0x03ffca85u32, 0x03f694ffu32, 0x03edeceeu32, 0x0361ffcau32, 0x03a277ffu32, 0x03a277ffu32, 0x0361ffcau32, 0x03ff6767u32, 0x0382e2ffu32, 0x03ffca85u32, 0x03a277ffu32,
+        ))
+    }
+    if name == "aura-dark-soft" {
+        return .Some(mk_palette(
+            0x0315141bu32, 0x031f1a27u32, 0x03bdbdbdu32, 0x03a394f0u32, 0x0354c59fu32, 0x031f1a27u32, 0x03adacaeu32, 0x032e2b38u32, 0x038464c6u32, 0x033d375eu32, 0x038464c6u32, 0x03f8f8f8u32, 0x03c17ac8u32, 0x0315141bu32, 0x038464c6u32,
+            0x038464c6u32, 0x0354c59fu32, 0x036d6d6du32, 0x0354c59fu32, 0x036cb2c7u32, 0x03c7a06fu32, 0x03c17ac8u32, 0x03bdbdbdu32, 0x0354c59fu32, 0x038464c6u32, 0x038464c6u32, 0x0354c59fu32, 0x03c55858u32, 0x036cb2c7u32, 0x03c7a06fu32, 0x038464c6u32,
+        ))
+    }
+    if name == "aurara" {
+        return .Some(mk_palette(
+            0x0315141bu32, 0x031f1a27u32, 0x039889e4u32, 0x03a394f0u32, 0x036d6d6du32, 0x031f1a27u32, 0x03a394f0u32, 0x032e2b38u32, 0x03ffd800u32, 0x032e2b38u32, 0x0382e2ffu32, 0x0315141bu32, 0x03c17ac8u32, 0x0315141bu32, 0x03e9488au32,
+            0x038464c6u32, 0x039889e4u32, 0x037d7d7du32, 0x0354c59fu32, 0x0347ace8u32, 0x03c7a06fu32, 0x03b56ebcu32, 0x03bdbdbdu32, 0x0354c59fu32, 0x038464c6u32, 0x03b56ebcu32, 0x0354c59fu32, 0x03df769bu32, 0x0347ace8u32, 0x03e4b782u32, 0x03e4b782u32,
+        ))
+    }
+    if name == "autumn" {
+        return .Some(mk_palette(
+            0x03232323u32, 0x03323232u32, 0x03f3f2ccu32, 0x03404040u32, 0x03404040u32, 0x03323232u32, 0x03c8c8c8u32, 0x03a8a8a8u32, 0x03323232u32, 0x03404040u32, 0x03f3f2ccu32, 0x03232323u32, 0x03f3f2ccu32, 0x03232323u32, 0x037e7d6au32,
+            0x03f05e48u32, 0x0399be70u32, 0x03646f69u32, 0x0386c1b9u32, 0x03f3f2ccu32, 0x03fad566u32, 0x03cfba8bu32, 0x03f3f2ccu32, 0x03f3f2ccu32, 0x03f3f2ccu32, 0x03f3f2ccu32, 0x0399be70u32, 0x03f05e48u32, 0x03ffff9fu32, 0x03fad566u32, 0x03f3f2ccu32,
+        ))
+    }
+    if name == "autumn_night" {
+        return .Some(mk_palette(
+            0x03090909u32, 0x031a1a1au32, 0x03f3f2ccu32, 0x03404040u32, 0x03404040u32, 0x031a1a1au32, 0x03c4c4c4u32, 0x03aaaaaau32, 0x031a1a1au32, 0x03404040u32, 0x03f3f2ccu32, 0x03090909u32, 0x03f3f2ccu32, 0x03090909u32, 0x037e7d6au32,
+            0x03f05e48u32, 0x0399be70u32, 0x03626c66u32, 0x0386c1b9u32, 0x03f3f2ccu32, 0x03fad566u32, 0x03cfba8bu32, 0x03f3f2ccu32, 0x03f3f2ccu32, 0x03f3f2ccu32, 0x03f3f2ccu32, 0x0399be70u32, 0x03f05e48u32, 0x03ffff9fu32, 0x03fad566u32, 0x03f3f2ccu32,
+        ))
+    }
+    if name == "ayu_dark" {
+        return .Some(mk_palette(
+            0x030f1419u32, 0x03131721u32, 0x03bfbdb6u32, 0x032d3640u32, 0x032d3640u32, 0x03131721u32, 0x03bfbdb6u32, 0x032d3640u32, 0x03bfbdb6u32, 0x032d3640u32, 0x03ff8f40u32, 0x030f1419u32, 0x03ff8f40u32, 0x032d3640u32, 0x03e6b450u32,
+            0x03ff8f40u32, 0x03aad94cu32, 0x035c6773u32, 0x03d2a6ffu32, 0x0359c2ffu32, 0x03e6b450u32, 0x03bfbdb6u32, 0x03bfbdb6u32, 0x03d2a6ffu32, 0x03ff8f40u32, 0x03bfbdb6u32, 0x03aad94cu32, 0x03f07178u32, 0x0359c2ffu32, 0x03ff8f40u32, 0x03ff8f40u32,
+        ))
+    }
+    if name == "ayu_evolve" {
+        return .Some(mk_palette(
+            0x03020202u32, 0x030d0d0du32, 0x03bfbdb6u32, 0x032d3640u32, 0x032d3640u32, 0x030d0d0du32, 0x03bfbdb6u32, 0x032d3640u32, 0x03dededeu32, 0x032d3640u32, 0x03ff8f40u32, 0x03020202u32, 0x03ff8f40u32, 0x032d3640u32, 0x03dededeu32,
+            0x03ff8f40u32, 0x03aad94cu32, 0x035c6773u32, 0x03d2a6ffu32, 0x0359c2ffu32, 0x03e6b450u32, 0x03dededeu32, 0x03dededeu32, 0x03d2a6ffu32, 0x03ff8f40u32, 0x03bfbdb6u32, 0x03aad94cu32, 0x03dd3e25u32, 0x0100000fu32, 0x03ff8f40u32, 0x03ff8f40u32,
+        ))
+    }
+    if name == "ayu_light" {
+        return .Some(mk_palette(
+            0x03fafafau32, 0x03e7eaedu32, 0x035c6166u32, 0x03d8d8d7u32, 0x03d8d8d7u32, 0x03e7eaedu32, 0x035c6166u32, 0x03d8d8d7u32, 0x035c6166u32, 0x03d8d8d7u32, 0x03f07171u32, 0x03111111u32, 0x03fa8d3eu32, 0x03111111u32, 0x03ffaa33u32,
+            0x03fa8d3eu32, 0x0386b300u32, 0x03828c9au32, 0x03a37accu32, 0x03399ee6u32, 0x03ffaa33u32, 0x035c6166u32, 0x035c6166u32, 0x03a37accu32, 0x03fa8d3eu32, 0x035c6166u32, 0x0386b300u32, 0x03f07171u32, 0x03399ee6u32, 0x03fa8d3eu32, 0x03fa8d3eu32,
+        ))
+    }
+    if name == "ayu_mirage" {
+        return .Some(mk_palette(
+            0x031f2430u32, 0x031a1f29u32, 0x03cccac2u32, 0x03323843u32, 0x03323843u32, 0x031a1f29u32, 0x03cccac2u32, 0x03323843u32, 0x03cccac2u32, 0x03323843u32, 0x03ffad66u32, 0x031f2430u32, 0x03ffad66u32, 0x03323843u32, 0x03ffcc77u32,
+            0x03ffad66u32, 0x03d5ff80u32, 0x03565b66u32, 0x03dfbfffu32, 0x0373d0ffu32, 0x03ffcc77u32, 0x03cccac2u32, 0x03cccac2u32, 0x03dfbfffu32, 0x03ffad66u32, 0x03cccac2u32, 0x03d5ff80u32, 0x03f28779u32, 0x0373d0ffu32, 0x03ffad66u32, 0x03ffad66u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_b(name: str) -> Option<RawThemePalette> {
+    if name == "base16_default" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x01000000u32, 0x0100000fu32, 0x01000008u32, 0x01000008u32, 0x0100000fu32, 0x01000000u32, 0x01000004u32, 0x0100000fu32, 0x01000004u32, 0x01000003u32, 0x01000000u32, 0x0100000fu32, 0x01000000u32, 0x01000005u32,
+            0x01000005u32, 0x01000002u32, 0x01000008u32, 0x01000003u32, 0x01000003u32, 0x01000004u32, 0x01000002u32, 0x01000001u32, 0x01000003u32, 0x01000005u32, 0x0100000fu32, 0x01000002u32, 0x01000001u32, 0x01000004u32, 0x01000004u32, 0x01000005u32,
+        ))
+    }
+    if name == "base16_default_dark" {
+        return .Some(mk_palette(
+            0x03181818u32, 0x03282828u32, 0x03d8d8d8u32, 0x03585858u32, 0x03585858u32, 0x03282828u32, 0x03b8b8b8u32, 0x03b8b8b8u32, 0x03282828u32, 0x03383838u32, 0x03f7ca88u32, 0x03181818u32, 0x03d8d8d8u32, 0x03181818u32, 0x03b8b8b8u32,
+            0x03ba8bafu32, 0x03a1b56cu32, 0x03585858u32, 0x03dc9656u32, 0x03f7ca88u32, 0x037cafc2u32, 0x03a1b56cu32, 0x03ab4642u32, 0x03dc9656u32, 0x03d8d8d8u32, 0x03d8d8d8u32, 0x03a1b56cu32, 0x03ab4642u32, 0x037cafc2u32, 0x037cafc2u32, 0x03ba8bafu32,
+        ))
+    }
+    if name == "base16_default_light" {
+        return .Some(mk_palette(
+            0x03f8f8f8u32, 0x03e8e8e8u32, 0x03383838u32, 0x03b8b8b8u32, 0x03b8b8b8u32, 0x03e8e8e8u32, 0x03585858u32, 0x03f8f8f8u32, 0x03181818u32, 0x03d8d8d8u32, 0x01000004u32, 0x0100000fu32, 0x03383838u32, 0x03f8f8f8u32, 0x03585858u32,
+            0x03ba8bafu32, 0x03a1b56cu32, 0x03b8b8b8u32, 0x03dc9656u32, 0x03f7ca88u32, 0x037cafc2u32, 0x03a1b56cu32, 0x03ab4642u32, 0x03dc9656u32, 0x03383838u32, 0x03383838u32, 0x03a1b56cu32, 0x03ab4642u32, 0x037cafc2u32, 0x037cafc2u32, 0x03ba8bafu32,
+        ))
+    }
+    if name == "base16_terminal" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x01000000u32, 0x0100000fu32, 0x01000007u32, 0x01000007u32, 0x01000000u32, 0x0100000fu32, 0x0100000cu32, 0x01000000u32, 0x01000008u32, 0x0100000bu32, 0x01000000u32, 0x01000007u32, 0x01000000u32, 0x0100000du32,
+            0x0100000du32, 0x0100000au32, 0x01000007u32, 0x01000003u32, 0x0100000bu32, 0x0100000cu32, 0x0100000au32, 0x01000009u32, 0x01000003u32, 0x0100000du32, 0x0100000fu32, 0x0100000au32, 0x01000009u32, 0x0100000cu32, 0x0100000cu32, 0x0100000du32,
+        ))
+    }
+    if name == "base16_transparent" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x00000000u32, 0x01000007u32, 0x01000007u32, 0x01000008u32, 0x01000004u32, 0x0100000fu32, 0x01000004u32, 0x01000000u32, 0x01000008u32, 0x0100000bu32, 0x01000000u32, 0x01000007u32, 0x01000000u32, 0x0100000du32,
+            0x0100000du32, 0x0100000au32, 0x01000007u32, 0x01000003u32, 0x0100000bu32, 0x0100000cu32, 0x01000002u32, 0x01000009u32, 0x01000003u32, 0x0100000du32, 0x01000007u32, 0x0100000au32, 0x01000009u32, 0x0100000cu32, 0x0100000cu32, 0x0100000du32,
+        ))
+    }
+    if name == "beans" {
+        return .Some(mk_palette(
+            0x03111111u32, 0x031c1c1cu32, 0x03ebebd8u32, 0x03535353u32, 0x03898989u32, 0x03292929u32, 0x03ebebd8u32, 0x030ac1cdu32, 0x03111111u32, 0x03be67e1u32, 0x03ff005bu32, 0x03111111u32, 0x030ac1cdu32, 0x03111111u32, 0x03833c9fu32,
+            0x038197bfu32, 0x03cee318u32, 0x036d6d6du32, 0x03ff005bu32, 0x0348c6ffu32, 0x03fad07au32, 0x03be67e1u32, 0x03fad07au32, 0x03ff005bu32, 0x03be67e1u32, 0x038197bfu32, 0x035a9f81u32, 0x03f44747u32, 0x03dea407u32, 0x038197bfu32, 0x03ffffffu32,
+        ))
+    }
+    if name == "bogster" {
+        return .Some(mk_palette(
+            0x03161c23u32, 0x03232d38u32, 0x03e5ded6u32, 0x03415367u32, 0x03415367u32, 0x03232d38u32, 0x03e5ded6u32, 0x03313f4eu32, 0x03e5ded6u32, 0x03313f4eu32, 0x03dc7759u32, 0x03161c23u32, 0x03abb2bfu32, 0x03161c23u32, 0x03dcb659u32,
+            0x03dcb659u32, 0x0359dcb7u32, 0x03abb2bfu32, 0x0336b2d4u32, 0x03dc597fu32, 0x0359dcd8u32, 0x03c6b8adu32, 0x03c6b8adu32, 0x0359dcb7u32, 0x03dc7759u32, 0x03dc7759u32, 0x0359dcb7u32, 0x03dc597fu32, 0x0359dcb7u32, 0x0336b2d4u32, 0x03b759dcu32,
+        ))
+    }
+    if name == "bogster_light" {
+        return .Some(mk_palette(
+            0x03f6fbd6u32, 0x03c7c7bau32, 0x03161c23u32, 0x03415367u32, 0x03415367u32, 0x03c7c7bau32, 0x03161c23u32, 0x03aaaa97u32, 0x03111111u32, 0x03c7c7bau32, 0x03dc7759u32, 0x03111111u32, 0x03abb2bfu32, 0x03111111u32, 0x03a58023u32,
+            0x03a58023u32, 0x0323a580u32, 0x03627d9du32, 0x0359c0dcu32, 0x03dc597fu32, 0x03289cbcu32, 0x03232d38u32, 0x03232d38u32, 0x0323a580u32, 0x03dc7759u32, 0x03dc7759u32, 0x0323a580u32, 0x03dc597fu32, 0x0323a580u32, 0x0359c0dcu32, 0x01000005u32,
+        ))
+    }
+    if name == "boo_berry" {
+        return .Some(mk_palette(
+            0x033a2a4du32, 0x032b1c3du32, 0x03c7b8e0u32, 0x03886c9cu32, 0x03886c9cu32, 0x032b1c3du32, 0x03c7b8e0u32, 0x03c7b8e0u32, 0x032b1c3du32, 0x032b1c3du32, 0x03e3c0a8u32, 0x033a2a4du32, 0x03c7b8e0u32, 0x033a2a4du32, 0x037fc9abu32,
+            0x03d678b5u32, 0x03e3c0a8u32, 0x03886c9cu32, 0x03e3c0a8u32, 0x03c78dfcu32, 0x037fc9abu32, 0x03c7b8e0u32, 0x03c7b8e0u32, 0x03e3c0a8u32, 0x03d678b5u32, 0x03c7b8e0u32, 0x037fc9abu32, 0x03d678b5u32, 0x03c7b8e0u32, 0x03e3c0a8u32, 0x03c78dfcu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_c(name: str) -> Option<RawThemePalette> {
+    if name == "catppuccin-mocha" {
+        return .Some(mk_palette(
+            0x031e1e2eu32, 0x03181825u32, 0x03cdd6f4u32, 0x036c7086u32, 0x03585b70u32, 0x03313244u32, 0x03cdd6f4u32, 0x0389b4fau32, 0x031e1e2eu32, 0x0345475au32, 0x03f9e2afu32, 0x031e1e2eu32, 0x03f5e0dcu32, 0x031e1e2eu32, 0x03cba6f7u32,
+            0x03cba6f7u32, 0x03a6e3a1u32, 0x036c7086u32, 0x03fab387u32, 0x03f9e2afu32, 0x0389b4fau32, 0x0394e2d5u32, 0x03eba0acu32, 0x03fab387u32, 0x0389dcebu32, 0x039399b2u32, 0x03a6e3a1u32, 0x03f38ba8u32, 0x0374c7ecu32, 0x0389b4fau32, 0x03f5c2e7u32,
+        ))
+    }
+    if name == "carbon" {
+        return .Some(mk_palette(
+            0x03161616u32, 0x03262626u32, 0x03a8a8a8u32, 0x03525252u32, 0x03393939u32, 0x03262626u32, 0x03a8a8a8u32, 0x03393939u32, 0x03a8a8a8u32, 0x03525252u32, 0x033ddbd9u32, 0x03161616u32, 0x03bae6ffu32, 0x03161616u32, 0x0382cfffu32,
+            0x0382cfffu32, 0x03a7f0bau32, 0x03525252u32, 0x0308bdbau32, 0x0308bdbau32, 0x0378a9ffu32, 0x03ff7eb6u32, 0x03ff9ec7u32, 0x033ddbd9u32, 0x0382cfffu32, 0x03a8a8a8u32, 0x036fdc8cu32, 0x03ffa4a9u32, 0x0378a9ffu32, 0x0382cfffu32, 0x0308bdbau32,
+        ))
+    }
+    if name == "carbonfox" {
+        return .Some(mk_palette(
+            0x03161616u32, 0x030c0c0cu32, 0x03f2f4f8u32, 0x037b7c7eu32, 0x030c0c0cu32, 0x030c0c0cu32, 0x03b6b8bbu32, 0x03535353u32, 0x03b6b8bbu32, 0x03525253u32, 0x0308bdbau32, 0x03161616u32, 0x03f2f4f8u32, 0x03161616u32, 0x037b7c7eu32,
+            0x03be95ffu32, 0x0325be6au32, 0x03738091u32, 0x033ddbd9u32, 0x0308bdbau32, 0x038cb6ffu32, 0x03b6b8bbu32, 0x0352bdffu32, 0x035ae0dfu32, 0x03b6b8bbu32, 0x03b6b8bbu32, 0x0325be6au32, 0x03ee5396u32, 0x0378a9ffu32, 0x0308bdbau32, 0x03ff7eb6u32,
+        ))
+    }
+    if name == "catppuccin_frappe" {
+        return .Some(mk_palette(
+            0x03303446u32, 0x03414559u32, 0x03c6d0f5u32, 0x0351576du32, 0x03232634u32, 0x03292c3cu32, 0x03b5bfe2u32, 0x03303446u32, 0x03ca9ee6u32, 0x0351576du32, 0x03ef9f76u32, 0x03303446u32, 0x03f2d5cfu32, 0x03303446u32, 0x03b8a5a6u32,
+            0x03ca9ee6u32, 0x03a6d189u32, 0x03949cbbu32, 0x03ef9f76u32, 0x03e5c890u32, 0x038caaeeu32, 0x038caaeeu32, 0x03ea999cu32, 0x03ef9f76u32, 0x0399d1dbu32, 0x03949cbbu32, 0x03a6d189u32, 0x03e78284u32, 0x0399d1dbu32, 0x03e78284u32, 0x03e78284u32,
+        ))
+    }
+    if name == "catppuccin_latte" {
+        return .Some(mk_palette(
+            0x03eff1f5u32, 0x03ccd0dau32, 0x034c4f69u32, 0x03bcc0ccu32, 0x03dce0e8u32, 0x03e6e9efu32, 0x035c5f77u32, 0x03eff1f5u32, 0x038839efu32, 0x03bcc0ccu32, 0x031e66f5u32, 0x03f8f8f8u32, 0x03dc8a78u32, 0x03111111u32, 0x03e1a99du32,
+            0x038839efu32, 0x0340a02bu32, 0x037c7f93u32, 0x03fe640bu32, 0x03df8e1du32, 0x031e66f5u32, 0x031e66f5u32, 0x03e64553u32, 0x03fe640bu32, 0x0304a5e5u32, 0x037c7f93u32, 0x0340a02bu32, 0x03d20f39u32, 0x0304a5e5u32, 0x03d20f39u32, 0x03d20f39u32,
+        ))
+    }
+    if name == "catppuccin_macchiato" {
+        return .Some(mk_palette(
+            0x0324273au32, 0x03363a4fu32, 0x03cad3f5u32, 0x03494d64u32, 0x03181926u32, 0x031e2030u32, 0x03b8c0e0u32, 0x0324273au32, 0x03c6a0f6u32, 0x03494d64u32, 0x03f5a97fu32, 0x0324273au32, 0x03f4dbd6u32, 0x0324273au32, 0x03b6a6a7u32,
+            0x03c6a0f6u32, 0x03a6da95u32, 0x03939ab7u32, 0x03f5a97fu32, 0x03eed49fu32, 0x038aadf4u32, 0x038aadf4u32, 0x03ee99a0u32, 0x03f5a97fu32, 0x0391d7e3u32, 0x03939ab7u32, 0x03a6da95u32, 0x03ed8796u32, 0x0391d7e3u32, 0x03ed8796u32, 0x03ed8796u32,
+        ))
+    }
+    if name == "catppuccin_mocha" {
+        return .Some(mk_palette(
+            0x031e1e2eu32, 0x03313244u32, 0x03cdd6f4u32, 0x0345475au32, 0x0311111bu32, 0x03181825u32, 0x03bac2deu32, 0x031e1e2eu32, 0x03cba6f7u32, 0x0345475au32, 0x03fab387u32, 0x031e1e2eu32, 0x03f5e0dcu32, 0x031e1e2eu32, 0x03b5a6a8u32,
+            0x03cba6f7u32, 0x03a6e3a1u32, 0x039399b2u32, 0x03fab387u32, 0x03f9e2afu32, 0x0389b4fau32, 0x0389b4fau32, 0x03eba0acu32, 0x03fab387u32, 0x0389dcebu32, 0x039399b2u32, 0x03a6e3a1u32, 0x03f38ba8u32, 0x0389dcebu32, 0x03f38ba8u32, 0x03f38ba8u32,
+        ))
+    }
+    if name == "curzon" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x031e3a8au32, 0x03bfdbfeu32, 0x03484a4du32, 0x03111111u32, 0x03000000u32, 0x036366f1u32, 0x03ffffffu32, 0x031e3a8au32, 0x034f46e5u32, 0x03ffcd1cu32, 0x03000000u32, 0x03bfdbfeu32, 0x03000000u32, 0x036366f1u32,
+            0x03eccdbau32, 0x036ee7b7u32, 0x03697c81u32, 0x03e8dca0u32, 0x03ffffffu32, 0x03ffffffu32, 0x03ffffffu32, 0x03c7d2feu32, 0x03ffffffu32, 0x03bee0ecu32, 0x03a4a0e8u32, 0x0335bf86u32, 0x03f22c86u32, 0x036366f1u32, 0x03bee0ecu32, 0x03eccdbau32,
+        ))
+    }
+    if name == "cyan_light" {
+        return .Some(mk_palette(
+            0x03f2f3f7u32, 0x03e6e8f0u32, 0x03434b6cu32, 0x03a9b0cau32, 0x039199bbu32, 0x03dadde8u32, 0x03343a54u32, 0x0399ccffu32, 0x0325293cu32, 0x03d0eaffu32, 0x03525c85u32, 0x03f8f8f8u32, 0x0380bfffu32, 0x03111111u32, 0x03c1c6d9u32,
+            0x03000080u32, 0x0300733bu32, 0x03808080u32, 0x030073e6u32, 0x0325293cu32, 0x0325293cu32, 0x03660e7au32, 0x03660e7au32, 0x03000080u32, 0x03343a54u32, 0x03343a54u32, 0x0300733bu32, 0x03d90016u32, 0x0399ccffu32, 0x03660e7au32, 0x03343a54u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_d(name: str) -> Option<RawThemePalette> {
+    if name == "darcula" {
+        return .Some(mk_palette(
+            0x03282828u32, 0x03181818u32, 0x03d0d0d0u32, 0x03585858u32, 0x03585858u32, 0x03383838u32, 0x03b8b8b8u32, 0x03383838u32, 0x03f8f8f8u32, 0x03104158u32, 0x03d0d0d0u32, 0x03282828u32, 0x03d8d8d8u32, 0x03383838u32, 0x03b8b8b8u32,
+            0x03cc7832u32, 0x03629755u32, 0x03808080u32, 0x036897bbu32, 0x03d0d0d0u32, 0x03eedd82u32, 0x03eedd82u32, 0x03d0d0d0u32, 0x036897bbu32, 0x03d8d8d8u32, 0x03d8d8d8u32, 0x0332cd32u32, 0x01000001u32, 0x03d8d8d8u32, 0x03cc7832u32, 0x03d0d0d0u32,
+        ))
+    }
+    if name == "darcula-solid" {
+        return .Some(mk_palette(
+            0x031f1f1fu32, 0x03101010u32, 0x03d0d0d0u32, 0x03555555u32, 0x03555555u32, 0x03323232u32, 0x03a8a8a8u32, 0x03323232u32, 0x03f8f8f8u32, 0x03104158u32, 0x03d0d0d0u32, 0x031f1f1fu32, 0x03d8d8d8u32, 0x03323232u32, 0x03a8a8a8u32,
+            0x03cc7832u32, 0x03629755u32, 0x03808080u32, 0x036897bbu32, 0x03d0d0d0u32, 0x03eedd82u32, 0x03eedd82u32, 0x03d0d0d0u32, 0x036897bbu32, 0x03d8d8d8u32, 0x03d8d8d8u32, 0x0332cd32u32, 0x01000001u32, 0x03d8d8d8u32, 0x03cc7832u32, 0x03d0d0d0u32,
+        ))
+    }
+    if name == "dark-synthwave" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x031e1e1eu32, 0x03ffffffu32, 0x03808080u32, 0x03ff3366u32, 0x03000000u32, 0x03ffffffu32, 0x03ff3366u32, 0x03141414u32, 0x03001069u32, 0x03ff3366u32, 0x03000000u32, 0x03ffffffu32, 0x03000000u32, 0x03fede5du32,
+            0x03fede5du32, 0x03ff8b39u32, 0x03848bbdu32, 0x03f97e72u32, 0x03fe4450u32, 0x0336f9f6u32, 0x03f73232u32, 0x0328b881u32, 0x03f97e72u32, 0x03fede5du32, 0x03fede5du32, 0x0347ffa0u32, 0x03ff5252u32, 0x0340c4ffu32, 0x03ff7edbu32, 0x032ee2fau32,
+        ))
+    }
+    if name == "dark_high_contrast" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x03142743u32, 0x03ffffffu32, 0x03ffffffu32, 0x036fc3dfu32, 0x03142743u32, 0x03ffffffu32, 0x036fc3dfu32, 0x03000000u32, 0x03ffffffu32, 0x03fd0004u32, 0x03000000u32, 0x03ffffffu32, 0x03000000u32, 0x0366a4ffu32,
+            0x0366a4ffu32, 0x03ce9178u32, 0x03ffffffu32, 0x034ec9b0u32, 0x034ec9b0u32, 0x03cedc84u32, 0x03ce9178u32, 0x036fc3dfu32, 0x036fc3dfu32, 0x03ffffffu32, 0x03ffffffu32, 0x03427a2du32, 0x03ff5c8du32, 0x03ffffffu32, 0x03cedc84u32, 0x0366a4ffu32,
+        ))
+    }
+    if name == "dark_plus" {
+        return .Some(mk_palette(
+            0x031e1e1eu32, 0x03252526u32, 0x03d4d4d4u32, 0x03858585u32, 0x03d4d4d4u32, 0x03007accu32, 0x03ffffffu32, 0x03007accu32, 0x03ffffffu32, 0x03264f78u32, 0x01000003u32, 0x01000000u32, 0x03a6a6a6u32, 0x031e1e1eu32, 0x03569cd6u32,
+            0x03569cd6u32, 0x03ce9178u32, 0x036a9955u32, 0x03b5cea8u32, 0x034ec9b0u32, 0x03dcdcaau32, 0x039cdcfeu32, 0x039cdcfeu32, 0x034fc1ffu32, 0x03d4d4d4u32, 0x03d4d4d4u32, 0x03487e02u32, 0x03f14c4cu32, 0x0375beffu32, 0x03569cd6u32, 0x03ce9178u32,
+        ))
+    }
+    if name == "default" {
+        return .Some(mk_palette(
+            0x033b224cu32, 0x03281733u32, 0x03a4a0e8u32, 0x035a5977u32, 0x03452859u32, 0x03281733u32, 0x03dbbfefu32, 0x03ffffffu32, 0x03281733u32, 0x03540099u32, 0x03f47868u32, 0x033b224cu32, 0x03a4a0e8u32, 0x033b224cu32, 0x03ffffffu32,
+            0x03eccdbau32, 0x03ccccccu32, 0x03697c81u32, 0x03e8dca0u32, 0x03ffffffu32, 0x03ffffffu32, 0x03ffffffu32, 0x03a4a0e8u32, 0x03ffffffu32, 0x03dbbfefu32, 0x03a4a0e8u32, 0x0335bf86u32, 0x03f22c86u32, 0x036f44f0u32, 0x03dbbfefu32, 0x03eccdbau32,
+        ))
+    }
+    if name == "doom-one" {
+        return .Some(mk_palette(
+            0x03282c34u32, 0x03282c34u32, 0x03bbc2cfu32, 0x035b6268u32, 0x03bbc2cfu32, 0x0351afefu32, 0x03282c34u32, 0x033c4048u32, 0x0346d9ffu32, 0x033c4048u32, 0x0346d9ffu32, 0x03282c34u32, 0x0346d9ffu32, 0x03282c34u32, 0x0351afefu32,
+            0x0351afefu32, 0x0398be65u32, 0x035b6268u32, 0x03da8548u32, 0x03ecbe7bu32, 0x03c678ddu32, 0x03bbc2cfu32, 0x03bbc2cfu32, 0x03da8548u32, 0x0351afefu32, 0x0351afefu32, 0x0398be65u32, 0x03ff6c6bu32, 0x0346d9ffu32, 0x03e99beau32, 0x03da8548u32,
+        ))
+    }
+    if name == "doom_acario_dark" {
+        return .Some(mk_palette(
+            0x030d0e16u32, 0x03040408u32, 0x03c3dbe5u32, 0x03585c6cu32, 0x03767676u32, 0x03464a56u32, 0x03c3dbe5u32, 0x03585c6cu32, 0x03ffffffu32, 0x031e1e33u32, 0x03d83441u32, 0x03f8f8f8u32, 0x03d85f00u32, 0x03040408u32, 0x03d83441u32,
+            0x03d83441u32, 0x0379d836u32, 0x03767676u32, 0x03d85f00u32, 0x033679d8u32, 0x03d8b941u32, 0x0336d8bdu32, 0x03ffffffu32, 0x038041d8u32, 0x033679d8u32, 0x03ffffffu32, 0x0379d836u32, 0x03d83441u32, 0x033679d8u32, 0x03d83441u32, 0x038041d8u32,
+        ))
+    }
+    if name == "dracula" {
+        return .Some(mk_palette(
+            0x03282a36u32, 0x03191a21u32, 0x03f8f8f2u32, 0x036272a4u32, 0x03f8f8f2u32, 0x03222430u32, 0x03f8f8f2u32, 0x03bd93f9u32, 0x0344475au32, 0x0344475au32, 0x03f8f8f2u32, 0x03282a36u32, 0x03bd93f9u32, 0x03282a36u32, 0x0350fa7bu32,
+            0x03ff79c6u32, 0x03f1fa8cu32, 0x036272a4u32, 0x03bd93f9u32, 0x038be9fdu32, 0x0350fa7bu32, 0x03f8f8f2u32, 0x03ffb86cu32, 0x03bd93f9u32, 0x03ff79c6u32, 0x03f8f8f2u32, 0x0350fa7bu32, 0x03ff5555u32, 0x038be9fdu32, 0x03bd93f9u32, 0x03f1fa8cu32,
+        ))
+    }
+    if name == "dracula_at_night" {
+        return .Some(mk_palette(
+            0x030e1419u32, 0x0321222cu32, 0x03f8f8f2u32, 0x036272a4u32, 0x03f8f8f2u32, 0x0321222cu32, 0x03f8f8f2u32, 0x038be9fdu32, 0x0321222cu32, 0x03ff79c6u32, 0x0350fa7bu32, 0x030e1419u32, 0x038be9fdu32, 0x030e1419u32, 0x03ffb86cu32,
+            0x03ff79c6u32, 0x03f1fa8cu32, 0x036272a4u32, 0x03bd93f9u32, 0x038be9fdu32, 0x0350fa7bu32, 0x03f8f8f2u32, 0x03ffb86cu32, 0x03bd93f9u32, 0x03ff79c6u32, 0x03f8f8f2u32, 0x0350fa7bu32, 0x03ff5555u32, 0x03ffb86cu32, 0x03bd93f9u32, 0x03f1fa8cu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_e(name: str) -> Option<RawThemePalette> {
+    if name == "earl_grey" {
+        return .Some(mk_palette(
+            0x03101010u32, 0x031b1b1bu32, 0x03a6a6a6u32, 0x03808080u32, 0x032a2a2du32, 0x031b1b1bu32, 0x03b59efcu32, 0x033e3e3eu32, 0x03f0f0f0u32, 0x033e3e3eu32, 0x03e29ecau32, 0x03101010u32, 0x03b59efcu32, 0x03000000u32, 0x03a6a6a6u32,
+            0x03b59efcu32, 0x03a6a6a6u32, 0x03808080u32, 0x03a6a6a6u32, 0x03e5c890u32, 0x03a6a6a6u32, 0x03a6a6a6u32, 0x03e5c890u32, 0x03a6a6a6u32, 0x03b59efcu32, 0x03a6a6a6u32, 0x0390b99fu32, 0x03e78284u32, 0x03808080u32, 0x03b59efcu32, 0x03b59efcu32,
+        ))
+    }
+    if name == "eiffel" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03edededu32, 0x03000000u32, 0x03808080u32, 0x03000000u32, 0x03edededu32, 0x03000000u32, 0x03a3bcdfu32, 0x03000000u32, 0x03c3dcffu32, 0x0100000fu32, 0x01000000u32, 0x03000000u32, 0x03ffffffu32, 0x0373e678u32,
+            0x03000000u32, 0x03d80800u32, 0x0300b418u32, 0x03cd0000u32, 0x03000000u32, 0x030206ffu32, 0x030206ffu32, 0x03585cf6u32, 0x03585cf6u32, 0x030100b6u32, 0x030100b6u32, 0x0300b418u32, 0x03990000u32, 0x03808080u32, 0x030c07ffu32, 0x03000000u32,
+        ))
+    }
+    if name == "eldritch" {
+        return .Some(mk_palette(
+            0x03323449u32, 0x03212337u32, 0x03ebfafau32, 0x037081d0u32, 0x03ebfafau32, 0x03212337u32, 0x03ebfafau32, 0x03a48cf2u32, 0x033b4261u32, 0x033b4261u32, 0x03ebfafau32, 0x03323449u32, 0x03a48cf2u32, 0x03323449u32, 0x0337f499u32,
+            0x03f265b5u32, 0x03f7c67fu32, 0x037081d0u32, 0x03a48cf2u32, 0x0304d1f9u32, 0x0337f499u32, 0x03ebfafau32, 0x03ffb86cu32, 0x03a48cf2u32, 0x03f265b5u32, 0x03ebfafau32, 0x0337f499u32, 0x03f16c75u32, 0x0304d1f9u32, 0x03a48cf2u32, 0x03f7c67fu32,
+        ))
+    }
+    if name == "eldritch_transparent" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x03323449u32, 0x03ebfafau32, 0x037081d0u32, 0x03ebfafau32, 0x03212337u32, 0x03ebfafau32, 0x03a48cf2u32, 0x033b4261u32, 0x033b4261u32, 0x03ebfafau32, 0x03111111u32, 0x03a48cf2u32, 0x03323449u32, 0x0337f499u32,
+            0x03f265b5u32, 0x03f7c67fu32, 0x037081d0u32, 0x03a48cf2u32, 0x0304d1f9u32, 0x0337f499u32, 0x03ebfafau32, 0x03ffb86cu32, 0x03a48cf2u32, 0x03f265b5u32, 0x03ebfafau32, 0x0337f499u32, 0x03f16c75u32, 0x0304d1f9u32, 0x03a48cf2u32, 0x03f7c67fu32,
+        ))
+    }
+    if name == "emacs" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f7f7f7u32, 0x03000000u32, 0x03999999u32, 0x03000000u32, 0x03bfbfbfu32, 0x03000000u32, 0x03fcfcfcu32, 0x03000000u32, 0x03eedc82u32, 0x03000000u32, 0x03ffffffu32, 0x03000000u32, 0x03ffffffu32, 0x03b3b3b3u32,
+            0x03a020f0u32, 0x038b2252u32, 0x03b22222u32, 0x03008b8bu32, 0x03228b22u32, 0x030000ffu32, 0x03a0522du32, 0x03a0522du32, 0x03008b8bu32, 0x03a020f0u32, 0x03000000u32, 0x0300cd00u32, 0x03ee0000u32, 0x03228b22u32, 0x03ffd700u32, 0x033a5fcdu32,
+        ))
+    }
+    if name == "everblush" {
+        return .Some(mk_palette(
+            0x03141b1eu32, 0x03161d1fu32, 0x03dadadau32, 0x03404749u32, 0x03232a2du32, 0x03141b1eu32, 0x03dadadau32, 0x03232a2du32, 0x03dadadau32, 0x03232a2du32, 0x03e5c76bu32, 0x03141b1eu32, 0x03dadadau32, 0x03141b1eu32, 0x0367b0e8u32,
+            0x0367b0e8u32, 0x038ccf7eu32, 0x03404749u32, 0x03e5c76bu32, 0x03e5c76bu32, 0x03e57474u32, 0x03e57474u32, 0x03e57474u32, 0x036cbfbfu32, 0x03b3b9b8u32, 0x03b3b9b8u32, 0x0367b0e8u32, 0x03e57474u32, 0x0367b0e8u32, 0x0367b0e8u32, 0x03e5c76bu32,
+        ))
+    }
+    if name == "everforest_dark" {
+        return .Some(mk_palette(
+            0x032d353bu32, 0x033d484du32, 0x03d3c6aau32, 0x037a8478u32, 0x034f585eu32, 0x03475258u32, 0x039da9a0u32, 0x03a7c080u32, 0x032d353bu32, 0x03475258u32, 0x03e69875u32, 0x032d353bu32, 0x03d3c6aau32, 0x032d353bu32, 0x039da9a0u32,
+            0x03e67e80u32, 0x0383c092u32, 0x03859289u32, 0x03d699b6u32, 0x03dbbc7fu32, 0x03a7c080u32, 0x037fbbb3u32, 0x03d3c6aau32, 0x03d3c6aau32, 0x03e69875u32, 0x039da9a0u32, 0x03a7c080u32, 0x03e67e80u32, 0x037fbbb3u32, 0x03e67e80u32, 0x03d699b6u32,
+        ))
+    }
+    if name == "everforest_light" {
+        return .Some(mk_palette(
+            0x03fdf6e3u32, 0x03efebd4u32, 0x035c6a72u32, 0x03a6b0a0u32, 0x03e0dcc7u32, 0x03e6e2ccu32, 0x03829181u32, 0x0393b259u32, 0x03111111u32, 0x03e6e2ccu32, 0x03f85552u32, 0x03111111u32, 0x035c6a72u32, 0x03fdf6e3u32, 0x03829181u32,
+            0x03f85552u32, 0x0335a77cu32, 0x03939f91u32, 0x03df69bau32, 0x03dfa000u32, 0x038da101u32, 0x033a94c5u32, 0x035c6a72u32, 0x035c6a72u32, 0x03f57d26u32, 0x03829181u32, 0x038da101u32, 0x03f85552u32, 0x033a94c5u32, 0x03f85552u32, 0x03df69bau32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_f(name: str) -> Option<RawThemePalette> {
+    if name == "faded-prism" {
+        return .Some(mk_palette(
+            0x03252525u32, 0x03181818u32, 0x03d8d8d8u32, 0x03909090u32, 0x03d8d8d8u32, 0x03181818u32, 0x03d8d8d8u32, 0x034d4d4du32, 0x03d8d8d8u32, 0x034d4d4du32, 0x03d8d8d8u32, 0x03252525u32, 0x03d8d8d8u32, 0x03181818u32, 0x03ff8d74u32,
+            0x03ff8d74u32, 0x03fffa9fu32, 0x036c6c6cu32, 0x03f5c8ffu32, 0x037bbdffu32, 0x03abff8du32, 0x03d8d8d8u32, 0x03d8d8d8u32, 0x03b8e3ffu32, 0x03909090u32, 0x03909090u32, 0x036eff69u32, 0x03ff3e3eu32, 0x034fd6ffu32, 0x03fffd78u32, 0x03ff8d74u32,
+        ))
+    }
+    if name == "ferra" {
+        return .Some(mk_palette(
+            0x032b292du32, 0x03383539u32, 0x03fecdb2u32, 0x036f5d63u32, 0x036f5d63u32, 0x03383539u32, 0x03fecdb2u32, 0x03fecdb2u32, 0x03383539u32, 0x034d424bu32, 0x03f5d76eu32, 0x032b292du32, 0x03fecdb2u32, 0x032b292du32, 0x03ffa07au32,
+            0x03d1d1e0u32, 0x03b1b695u32, 0x036f5d63u32, 0x03b1b695u32, 0x03f6b6c9u32, 0x03ffa07au32, 0x03fecdb2u32, 0x03fecdb2u32, 0x03b1b695u32, 0x03d1d1e0u32, 0x03fecdb2u32, 0x03b1b695u32, 0x03e06b75u32, 0x03fecdb2u32, 0x03b1b695u32, 0x03f6b6c9u32,
+        ))
+    }
+    if name == "flatwhite" {
+        return .Some(mk_palette(
+            0x03f7f3eeu32, 0x03f1ece4u32, 0x03605a52u32, 0x03605a52u32, 0x03605a52u32, 0x03605a52u32, 0x03f7f3eeu32, 0x03605a52u32, 0x03f1ece4u32, 0x0393836cu32, 0x035b5143u32, 0x03f8f8f8u32, 0x03605a52u32, 0x03f7f3eeu32, 0x03614c61u32,
+            0x03614c61u32, 0x03525643u32, 0x0393836cu32, 0x034c5361u32, 0x03605a52u32, 0x03605a52u32, 0x03605a52u32, 0x034c5361u32, 0x034c5361u32, 0x03605a52u32, 0x03605a52u32, 0x032db448u32, 0x03ff1414u32, 0x035b5143u32, 0x03614c61u32, 0x034c5361u32,
+        ))
+    }
+    if name == "fleet_dark" {
+        return .Some(mk_palette(
+            0x03181818u32, 0x03292929u32, 0x03d1d1d1u32, 0x035d5d5du32, 0x03383838u32, 0x03292929u32, 0x03d1d1d1u32, 0x03194176u32, 0x03ffffffu32, 0x03194176u32, 0x03facb66u32, 0x03181818u32, 0x03d1d1d1u32, 0x03181818u32, 0x0382d2ceu32,
+            0x0382d2ceu32, 0x03e394dcu32, 0x03898989u32, 0x03ebc88du32, 0x0387c3ffu32, 0x03ebc88du32, 0x03af9cffu32, 0x03d1d1d1u32, 0x03af9cffu32, 0x0382d2ceu32, 0x03d1d1d1u32, 0x034ca988u32, 0x03ce364du32, 0x03a366c4u32, 0x0382d2ceu32, 0x0382d2ceu32,
+        ))
+    }
+    if name == "flexoki_dark" {
+        return .Some(mk_palette(
+            0x03100f0fu32, 0x031c1b1au32, 0x03cecdc3u32, 0x03575653u32, 0x03cecdc3u32, 0x031c1b1au32, 0x03cecdc3u32, 0x03282726u32, 0x03cecdc3u32, 0x03343331u32, 0x03da702cu32, 0x03100f0fu32, 0x03cecdc3u32, 0x03100f0fu32, 0x03575653u32,
+            0x03879a39u32, 0x033aa99fu32, 0x03575653u32, 0x038b7ec8u32, 0x03d0a215u32, 0x03da702cu32, 0x034385beu32, 0x03cecdc3u32, 0x038b7ec8u32, 0x03878580u32, 0x03878580u32, 0x03879a39u32, 0x03d14d41u32, 0x03d0a215u32, 0x03da702cu32, 0x03da702cu32,
+        ))
+    }
+    if name == "flexoki_light" {
+        return .Some(mk_palette(
+            0x03fffcf0u32, 0x03f2f0e5u32, 0x03100f0fu32, 0x03b7b5acu32, 0x03100f0fu32, 0x03f2f0e5u32, 0x03100f0fu32, 0x03e6e4d9u32, 0x03100f0fu32, 0x03dad8ceu32, 0x03bc5215u32, 0x03fffcf0u32, 0x03100f0fu32, 0x03fffcf0u32, 0x03b7b5acu32,
+            0x0366800bu32, 0x0324837bu32, 0x03b7b5acu32, 0x035e409du32, 0x03ad8301u32, 0x03bc5215u32, 0x03205ea6u32, 0x03100f0fu32, 0x035e409du32, 0x036f6e69u32, 0x036f6e69u32, 0x0366800bu32, 0x03af3029u32, 0x03ad8301u32, 0x03bc5215u32, 0x03bc5215u32,
+        ))
+    }
+    if name == "flynt_dark" {
+        return .Some(mk_palette(
+            0x03100e0cu32, 0x031c1916u32, 0x03f5edd8u32, 0x0379685au32, 0x03322f2bu32, 0x031c1916u32, 0x03d8cebcu32, 0x03c69f2au32, 0x03100e0cu32, 0x03322f2bu32, 0x03c69f2au32, 0x03100e0cu32, 0x03c69f2au32, 0x03100e0cu32, 0x03f5edd8u32,
+            0x0379685au32, 0x03427baeu32, 0x03584f45u32, 0x0348a8a0u32, 0x0360a848u32, 0x03c69f2au32, 0x03a89a88u32, 0x03d8cebcu32, 0x03d8cebcu32, 0x03c03054u32, 0x03f5edd8u32, 0x0393ae42u32, 0x03c6372au32, 0x03427baeu32, 0x03f5edd8u32, 0x03c69f2au32,
+        ))
+    }
+    if name == "flynt_light" {
+        return .Some(mk_palette(
+            0x03fffcefu32, 0x03f2eddeu32, 0x031a1512u32, 0x038e806fu32, 0x03d5cfc0u32, 0x03f2eddeu32, 0x033d3228u32, 0x03c69f2au32, 0x03111111u32, 0x03d5cfc0u32, 0x03ba6836u32, 0x03111111u32, 0x03c69f2au32, 0x03111111u32, 0x031a1512u32,
+            0x038e806fu32, 0x03427baeu32, 0x03b2a899u32, 0x0348a8a0u32, 0x0360a848u32, 0x03c69f2au32, 0x036a5c4cu32, 0x033d3228u32, 0x033d3228u32, 0x03c03054u32, 0x031a1512u32, 0x0393ae42u32, 0x03c6372au32, 0x03427baeu32, 0x031a1512u32, 0x03c69f2au32,
+        ))
+    }
+    if name == "focus_nova" {
+        return .Some(mk_palette(
+            0x031e1e2eu32, 0x032e2e3eu32, 0x03dcdcdcu32, 0x034b4b5eu32, 0x034b4b5eu32, 0x033b3b4du32, 0x03dcdcdcu32, 0x03e0af68u32, 0x031e1e2eu32, 0x035a5a72u32, 0x03dcdcdcu32, 0x031e1e2eu32, 0x03a8a8a8u32, 0x032e2e3eu32, 0x033b3b4du32,
+            0x03ff6e7fu32, 0x03c0fca0u32, 0x037a7a89u32, 0x03cba6f7u32, 0x03f9e2afu32, 0x03c0fca0u32, 0x0389b4fau32, 0x0389b4fau32, 0x03cba6f7u32, 0x03cba6f7u32, 0x03fca86fu32, 0x03c0fca0u32, 0x03ff6e7fu32, 0x0394e2d5u32, 0x03cba6f7u32, 0x03f9e2afu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_g(name: str) -> Option<RawThemePalette> {
+    if name == "gruvbox-dark" {
+        return .Some(mk_palette(
+            0x03282828u32, 0x031d2021u32, 0x03ebdbb2u32, 0x037c6f64u32, 0x03665c54u32, 0x033c3836u32, 0x03ebdbb2u32, 0x03d79921u32, 0x03282828u32, 0x03504945u32, 0x03fabd2fu32, 0x03282828u32, 0x03ebdbb2u32, 0x03282828u32, 0x03fe8019u32,
+            0x03fb4934u32, 0x03b8bb26u32, 0x03928374u32, 0x03d3869bu32, 0x03fabd2fu32, 0x038ec07cu32, 0x0383a598u32, 0x03d5c4a1u32, 0x03d3869bu32, 0x03fe8019u32, 0x03a89984u32, 0x03b8bb26u32, 0x03fb4934u32, 0x0383a598u32, 0x03fabd2fu32, 0x03fe8019u32,
+        ))
+    }
+    if name == "github_dark" {
+        return .Some(mk_palette(
+            0x030d1117u32, 0x03161b22u32, 0x038b949eu32, 0x036e7681u32, 0x0330363du32, 0x0321262du32, 0x038b949eu32, 0x036e7681u32, 0x03f8f8f8u32, 0x030d419du32, 0x03d29922u32, 0x030d1117u32, 0x038b949eu32, 0x030d1117u32, 0x03ff7b72u32,
+            0x03ff7b72u32, 0x03a5d6ffu32, 0x038b949eu32, 0x0379c0ffu32, 0x03ffa657u32, 0x03d2a8ffu32, 0x03a5d6ffu32, 0x03ffa657u32, 0x0379c0ffu32, 0x03a5d6ffu32, 0x03c9d1d9u32, 0x033fb950u32, 0x03f85149u32, 0x0358a6ffu32, 0x0379c0ffu32, 0x03a5d6ffu32,
+        ))
+    }
+    if name == "github_dark_colorblind" {
+        return .Some(mk_palette(
+            0x030d1117u32, 0x03161b22u32, 0x038b949eu32, 0x036e7681u32, 0x0330363du32, 0x0321262du32, 0x038b949eu32, 0x036e7681u32, 0x03f8f8f8u32, 0x030d419du32, 0x03d29922u32, 0x030d1117u32, 0x038b949eu32, 0x030d1117u32, 0x03ec8e2cu32,
+            0x03ec8e2cu32, 0x03a5d6ffu32, 0x038b949eu32, 0x0379c0ffu32, 0x03fdac54u32, 0x03d2a8ffu32, 0x03a5d6ffu32, 0x03fdac54u32, 0x0379c0ffu32, 0x03a5d6ffu32, 0x03c9d1d9u32, 0x03ec8e2cu32, 0x038b949eu32, 0x0358a6ffu32, 0x0379c0ffu32, 0x03a5d6ffu32,
+        ))
+    }
+    if name == "github_dark_dimmed" {
+        return .Some(mk_palette(
+            0x0322272eu32, 0x032d333bu32, 0x03768390u32, 0x03636e7bu32, 0x03444c56u32, 0x03373e47u32, 0x03768390u32, 0x03636e7bu32, 0x03f8f8f8u32, 0x031b4b91u32, 0x03c69026u32, 0x0322272eu32, 0x03768390u32, 0x0322272eu32, 0x03f47067u32,
+            0x03f47067u32, 0x0396d0ffu32, 0x03768390u32, 0x036cb6ffu32, 0x03f69d50u32, 0x03dcbdfbu32, 0x0396d0ffu32, 0x03f69d50u32, 0x036cb6ffu32, 0x0396d0ffu32, 0x03adbac7u32, 0x0357ab5au32, 0x03e5534bu32, 0x03539bf5u32, 0x036cb6ffu32, 0x0396d0ffu32,
+        ))
+    }
+    if name == "github_dark_high_contrast" {
+        return .Some(mk_palette(
+            0x030a0c10u32, 0x03272b33u32, 0x03f0f3f6u32, 0x039ea7b3u32, 0x037a828eu32, 0x03272b33u32, 0x03f0f3f6u32, 0x039ea7b3u32, 0x030a0c10u32, 0x032672f3u32, 0x03f0b72fu32, 0x030a0c10u32, 0x03f0f3f6u32, 0x030a0c10u32, 0x03ff9492u32,
+            0x03ff9492u32, 0x03addcffu32, 0x03f0f3f6u32, 0x0391cbffu32, 0x03ffb757u32, 0x03dbb7ffu32, 0x03addcffu32, 0x03ffb757u32, 0x0391cbffu32, 0x03addcffu32, 0x03f0f3f6u32, 0x0326cd4du32, 0x03ff6a69u32, 0x0371b7ffu32, 0x0391cbffu32, 0x03addcffu32,
+        ))
+    }
+    if name == "github_dark_tritanopia" {
+        return .Some(mk_palette(
+            0x030d1117u32, 0x03161b22u32, 0x038b949eu32, 0x036e7681u32, 0x0330363du32, 0x0321262du32, 0x038b949eu32, 0x036e7681u32, 0x03f8f8f8u32, 0x030d419du32, 0x03d29922u32, 0x030d1117u32, 0x038b949eu32, 0x030d1117u32, 0x03ff7b72u32,
+            0x03ff7b72u32, 0x03a5d6ffu32, 0x038b949eu32, 0x0379c0ffu32, 0x03ffa198u32, 0x03d2a8ffu32, 0x03a5d6ffu32, 0x03ffa198u32, 0x0379c0ffu32, 0x03a5d6ffu32, 0x03c9d1d9u32, 0x03ff7b72u32, 0x038b949eu32, 0x0358a6ffu32, 0x0379c0ffu32, 0x03a5d6ffu32,
+        ))
+    }
+    if name == "github_light" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f6f8fau32, 0x0357606au32, 0x036e7781u32, 0x03d0d7deu32, 0x03eaeef2u32, 0x0357606au32, 0x03eaeef2u32, 0x03111111u32, 0x03b6e3ffu32, 0x039a6700u32, 0x03ffffffu32, 0x0357606au32, 0x03ffffffu32, 0x03cf222eu32,
+            0x03cf222eu32, 0x030a3069u32, 0x0357606au32, 0x030550aeu32, 0x03953800u32, 0x038250dfu32, 0x030a3069u32, 0x03953800u32, 0x030550aeu32, 0x030a3069u32, 0x0324292fu32, 0x031a7f37u32, 0x03cf222eu32, 0x030969dau32, 0x030550aeu32, 0x030a3069u32,
+        ))
+    }
+    if name == "github_light_colorblind" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f6f8fau32, 0x0357606au32, 0x036e7781u32, 0x03d0d7deu32, 0x03eaeef2u32, 0x0357606au32, 0x03eaeef2u32, 0x03111111u32, 0x03b6e3ffu32, 0x039a6700u32, 0x03ffffffu32, 0x0357606au32, 0x03ffffffu32, 0x03b35900u32,
+            0x03b35900u32, 0x030a3069u32, 0x0357606au32, 0x030550aeu32, 0x038a4600u32, 0x038250dfu32, 0x030a3069u32, 0x038a4600u32, 0x030550aeu32, 0x030a3069u32, 0x0324292fu32, 0x03b35900u32, 0x036e7781u32, 0x030969dau32, 0x030550aeu32, 0x030a3069u32,
+        ))
+    }
+    if name == "github_light_high_contrast" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03ffffffu32, 0x030e1116u32, 0x0366707bu32, 0x0320252cu32, 0x03e7ecf0u32, 0x030e1116u32, 0x03e7ecf0u32, 0x030e1116u32, 0x039cd7ffu32, 0x03744500u32, 0x03ffffffu32, 0x030e1116u32, 0x03ffffffu32, 0x03a0111fu32,
+            0x03a0111fu32, 0x03032563u32, 0x030e1116u32, 0x03023b95u32, 0x03702c00u32, 0x03622cbcu32, 0x03032563u32, 0x03702c00u32, 0x03023b95u32, 0x03032563u32, 0x030e1116u32, 0x03055d20u32, 0x03a0111fu32, 0x030349b4u32, 0x03023b95u32, 0x03032563u32,
+        ))
+    }
+    if name == "github_light_tritanopia" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f6f8fau32, 0x0357606au32, 0x036e7781u32, 0x03d0d7deu32, 0x03eaeef2u32, 0x0357606au32, 0x03eaeef2u32, 0x03111111u32, 0x03b6e3ffu32, 0x039a6700u32, 0x03ffffffu32, 0x0357606au32, 0x03ffffffu32, 0x03cf222eu32,
+            0x03cf222eu32, 0x030a3069u32, 0x0357606au32, 0x030550aeu32, 0x03a40e26u32, 0x038250dfu32, 0x030a3069u32, 0x03a40e26u32, 0x030550aeu32, 0x030a3069u32, 0x0324292fu32, 0x03cf222eu32, 0x036e7781u32, 0x030969dau32, 0x030550aeu32, 0x030a3069u32,
+        ))
+    }
+    if name == "gruber-darker" {
+        return .Some(mk_palette(
+            0x03181818u32, 0x03232323u32, 0x03e4e4efu32, 0x0352494eu32, 0x03282828u32, 0x03282828u32, 0x03e4e4efu32, 0x033f3f3fu32, 0x03e4e4efu32, 0x03404040u32, 0x03fb4934u32, 0x03181818u32, 0x03e4e4efu32, 0x03303540u32, 0x03ffdd33u32,
+            0x03ffdd33u32, 0x0373c936u32, 0x03cc8c3cu32, 0x039e95c7u32, 0x0395a99fu32, 0x0396a6c8u32, 0x03e4e4efu32, 0x03e4e4efu32, 0x03ffdd33u32, 0x03e4e4efu32, 0x03e4e4efu32, 0x03b8bb26u32, 0x03f43841u32, 0x038ec07cu32, 0x038ec07cu32, 0x03fb4934u32,
+        ))
+    }
+    if name == "gruvbox" {
+        return .Some(mk_palette(
+            0x03282828u32, 0x033c3836u32, 0x03ebdbb2u32, 0x03665c54u32, 0x03665c54u32, 0x03504945u32, 0x03ebdbb2u32, 0x03d79921u32, 0x03282828u32, 0x03665c54u32, 0x03bdae93u32, 0x03282828u32, 0x03bdae93u32, 0x033c3836u32, 0x03504945u32,
+            0x03fb4934u32, 0x03b8bb26u32, 0x03928374u32, 0x03d3869bu32, 0x03fabd2fu32, 0x03b8bb26u32, 0x0383a598u32, 0x0383a598u32, 0x03d3869bu32, 0x03d3869bu32, 0x03fe8019u32, 0x03b8bb26u32, 0x03fb4934u32, 0x038ec07cu32, 0x038ec07cu32, 0x03fb4934u32,
+        ))
+    }
+    if name == "gruvbox-material" {
+        return .Some(mk_palette(
+            0x03282828u32, 0x0345403du32, 0x03d4be98u32, 0x035a524cu32, 0x035a524cu32, 0x0332302fu32, 0x03ddc7a1u32, 0x03a89984u32, 0x03282828u32, 0x0345403du32, 0x03a89984u32, 0x03282828u32, 0x03d4be98u32, 0x03282828u32, 0x03928374u32,
+            0x03ea6962u32, 0x0389b482u32, 0x03928374u32, 0x03d3869bu32, 0x03d8a657u32, 0x03a9b665u32, 0x037daea3u32, 0x03d4be98u32, 0x03d4be98u32, 0x03e78a4eu32, 0x03928374u32, 0x03a9b665u32, 0x03ea6962u32, 0x037daea3u32, 0x03ea6962u32, 0x03d4be98u32,
+        ))
+    }
+    if name == "gruvbox_dark_hard" {
+        return .Some(mk_palette(
+            0x031d2021u32, 0x033c3836u32, 0x03ebdbb2u32, 0x03665c54u32, 0x03665c54u32, 0x03504945u32, 0x03ebdbb2u32, 0x03d79921u32, 0x031d2021u32, 0x03665c54u32, 0x03b16286u32, 0x03111111u32, 0x03ebdbb2u32, 0x031d2021u32, 0x03504945u32,
+            0x03fb4934u32, 0x03b8bb26u32, 0x03928374u32, 0x03d3869bu32, 0x03fabd2fu32, 0x03b8bb26u32, 0x0383a598u32, 0x0383a598u32, 0x03d3869bu32, 0x03d3869bu32, 0x03fe8019u32, 0x03b8bb26u32, 0x03fb4934u32, 0x038ec07cu32, 0x038ec07cu32, 0x03fb4934u32,
+        ))
+    }
+    if name == "gruvbox_dark_soft" {
+        return .Some(mk_palette(
+            0x0332302fu32, 0x033c3836u32, 0x03ebdbb2u32, 0x03665c54u32, 0x03665c54u32, 0x03504945u32, 0x03ebdbb2u32, 0x03d79921u32, 0x0332302fu32, 0x03665c54u32, 0x03bdae93u32, 0x0332302fu32, 0x03bdae93u32, 0x033c3836u32, 0x03504945u32,
+            0x03fb4934u32, 0x03b8bb26u32, 0x03928374u32, 0x03d3869bu32, 0x03fabd2fu32, 0x03b8bb26u32, 0x0383a598u32, 0x0383a598u32, 0x03d3869bu32, 0x03d3869bu32, 0x03fe8019u32, 0x03b8bb26u32, 0x03fb4934u32, 0x038ec07cu32, 0x038ec07cu32, 0x03fb4934u32,
+        ))
+    }
+    if name == "gruvbox_light" {
+        return .Some(mk_palette(
+            0x03fbf1c7u32, 0x03ebdbb2u32, 0x033c3836u32, 0x03bdae93u32, 0x03bdae93u32, 0x03d5c4a1u32, 0x033c3836u32, 0x03d79921u32, 0x03111111u32, 0x03bdae93u32, 0x03b16286u32, 0x03111111u32, 0x033c3836u32, 0x03fbf1c7u32, 0x03d5c4a1u32,
+            0x039d0006u32, 0x0379740eu32, 0x03928374u32, 0x038f3f71u32, 0x03b57614u32, 0x0379740eu32, 0x03076678u32, 0x03076678u32, 0x038f3f71u32, 0x038f3f71u32, 0x03af3a03u32, 0x0379740eu32, 0x039d0006u32, 0x03427b58u32, 0x03427b58u32, 0x039d0006u32,
+        ))
+    }
+    if name == "gruvbox_light_hard" {
+        return .Some(mk_palette(
+            0x03f9f5d7u32, 0x03ebdbb2u32, 0x033c3836u32, 0x03bdae93u32, 0x03bdae93u32, 0x03d5c4a1u32, 0x033c3836u32, 0x03d79921u32, 0x03111111u32, 0x03bdae93u32, 0x03b16286u32, 0x03111111u32, 0x033c3836u32, 0x03f9f5d7u32, 0x03d5c4a1u32,
+            0x039d0006u32, 0x0379740eu32, 0x03928374u32, 0x038f3f71u32, 0x03b57614u32, 0x0379740eu32, 0x03076678u32, 0x03076678u32, 0x038f3f71u32, 0x038f3f71u32, 0x03af3a03u32, 0x0379740eu32, 0x039d0006u32, 0x03427b58u32, 0x03427b58u32, 0x039d0006u32,
+        ))
+    }
+    if name == "gruvbox_light_soft" {
+        return .Some(mk_palette(
+            0x03f2e5bcu32, 0x03ebdbb2u32, 0x033c3836u32, 0x03bdae93u32, 0x03bdae93u32, 0x03d5c4a1u32, 0x033c3836u32, 0x03d79921u32, 0x03111111u32, 0x03bdae93u32, 0x03b16286u32, 0x03111111u32, 0x033c3836u32, 0x03f2e5bcu32, 0x03d5c4a1u32,
+            0x039d0006u32, 0x0379740eu32, 0x03928374u32, 0x038f3f71u32, 0x03b57614u32, 0x0379740eu32, 0x03076678u32, 0x03076678u32, 0x038f3f71u32, 0x038f3f71u32, 0x03af3a03u32, 0x0379740eu32, 0x039d0006u32, 0x03427b58u32, 0x03427b58u32, 0x039d0006u32,
+        ))
+    }
+    if name == "gruvbox_material_dark_hard" {
+        return .Some(mk_palette(
+            0x031d2021u32, 0x033c3836u32, 0x03d4be98u32, 0x03504945u32, 0x03504945u32, 0x03282828u32, 0x03ddc7a1u32, 0x03a89984u32, 0x031d2021u32, 0x033c3836u32, 0x03a89984u32, 0x031d2021u32, 0x03d4be98u32, 0x031d2021u32, 0x03928374u32,
+            0x03ea6962u32, 0x0389b482u32, 0x03928374u32, 0x03d3869bu32, 0x03d8a657u32, 0x03a9b665u32, 0x037daea3u32, 0x03d4be98u32, 0x03d4be98u32, 0x03e78a4eu32, 0x03928374u32, 0x03a9b665u32, 0x03ea6962u32, 0x037daea3u32, 0x03ea6962u32, 0x03d4be98u32,
+        ))
+    }
+    if name == "gruvbox_material_dark_medium" {
+        return .Some(mk_palette(
+            0x03282828u32, 0x0345403du32, 0x03d4be98u32, 0x035a524cu32, 0x035a524cu32, 0x0332302fu32, 0x03ddc7a1u32, 0x03a89984u32, 0x03282828u32, 0x0345403du32, 0x03a89984u32, 0x03282828u32, 0x03d4be98u32, 0x03282828u32, 0x03928374u32,
+            0x03ea6962u32, 0x0389b482u32, 0x03928374u32, 0x03d3869bu32, 0x03d8a657u32, 0x03a9b665u32, 0x037daea3u32, 0x03d4be98u32, 0x03d4be98u32, 0x03e78a4eu32, 0x03928374u32, 0x03a9b665u32, 0x03ea6962u32, 0x037daea3u32, 0x03ea6962u32, 0x03d4be98u32,
+        ))
+    }
+    if name == "gruvbox_material_dark_soft" {
+        return .Some(mk_palette(
+            0x0332302fu32, 0x03504945u32, 0x03d4be98u32, 0x03665c54u32, 0x03665c54u32, 0x033c3836u32, 0x03ddc7a1u32, 0x03a89984u32, 0x0332302fu32, 0x03504945u32, 0x03a89984u32, 0x0332302fu32, 0x03d4be98u32, 0x0332302fu32, 0x03928374u32,
+            0x03ea6962u32, 0x0389b482u32, 0x03928374u32, 0x03d3869bu32, 0x03d8a657u32, 0x03a9b665u32, 0x037daea3u32, 0x03d4be98u32, 0x03d4be98u32, 0x03e78a4eu32, 0x03928374u32, 0x03a9b665u32, 0x03ea6962u32, 0x037daea3u32, 0x03ea6962u32, 0x03d4be98u32,
+        ))
+    }
+    if name == "gruvbox_material_light_hard" {
+        return .Some(mk_palette(
+            0x03f9f5d7u32, 0x03f2e5bcu32, 0x03654735u32, 0x03ebdbb2u32, 0x03ebdbb2u32, 0x03f5edcau32, 0x034f3829u32, 0x037c6f64u32, 0x03f9f5d7u32, 0x03f2e5bcu32, 0x037c6f64u32, 0x03f8f8f8u32, 0x03654735u32, 0x03f9f5d7u32, 0x03928374u32,
+            0x03c14a4au32, 0x034c7a5du32, 0x03928374u32, 0x03945e80u32, 0x03b47109u32, 0x036c782eu32, 0x0345707au32, 0x03654735u32, 0x03654735u32, 0x03c35e0au32, 0x03928374u32, 0x036c782eu32, 0x03c14a4au32, 0x0345707au32, 0x03c14a4au32, 0x03654735u32,
+        ))
+    }
+    if name == "gruvbox_material_light_medium" {
+        return .Some(mk_palette(
+            0x03fbf1c7u32, 0x03eee0b7u32, 0x03654735u32, 0x03ddccabu32, 0x03ddccabu32, 0x03f4e8beu32, 0x034f3829u32, 0x037c6f64u32, 0x03fbf1c7u32, 0x03eee0b7u32, 0x037c6f64u32, 0x03f8f8f8u32, 0x03654735u32, 0x03fbf1c7u32, 0x03928374u32,
+            0x03c14a4au32, 0x034c7a5du32, 0x03928374u32, 0x03945e80u32, 0x03b47109u32, 0x036c782eu32, 0x0345707au32, 0x03654735u32, 0x03654735u32, 0x03c35e0au32, 0x03928374u32, 0x036c782eu32, 0x03c14a4au32, 0x0345707au32, 0x03c14a4au32, 0x03654735u32,
+        ))
+    }
+    if name == "gruvbox_material_light_soft" {
+        return .Some(mk_palette(
+            0x03f2e5bcu32, 0x03e6d5aeu32, 0x03654735u32, 0x03d5c4a1u32, 0x03d5c4a1u32, 0x03eddeb5u32, 0x034f3829u32, 0x037c6f64u32, 0x03f2e5bcu32, 0x03e6d5aeu32, 0x037c6f64u32, 0x03f8f8f8u32, 0x03654735u32, 0x03f2e5bcu32, 0x03928374u32,
+            0x03c14a4au32, 0x034c7a5du32, 0x03928374u32, 0x03945e80u32, 0x03b47109u32, 0x036c782eu32, 0x0345707au32, 0x03654735u32, 0x03654735u32, 0x03c35e0au32, 0x03928374u32, 0x036c782eu32, 0x03c14a4au32, 0x0345707au32, 0x03c14a4au32, 0x03654735u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_h(name: str) -> Option<RawThemePalette> {
+    if name == "hazyland" {
+        return .Some(mk_palette(
+            0x03171219u32, 0x0326202cu32, 0x03eee4ffu32, 0x036a5f78u32, 0x0326202cu32, 0x0326202cu32, 0x03eee4ffu32, 0x03eee4ffu32, 0x03171219u32, 0x030d2847u32, 0x036a5f78u32, 0x03eee4ffu32, 0x03eee4ffu32, 0x03171219u32, 0x03ff8fc4u32,
+            0x03eee4ffu32, 0x03f9bbffu32, 0x035d4869u32, 0x03eee4ffu32, 0x03eee4ffu32, 0x03ff8fc4u32, 0x03b4b7f2u32, 0x03eee4ffu32, 0x03eee4ffu32, 0x03eee4ffu32, 0x03cbbcd3u32, 0x038cfba2u32, 0x03fb9b8cu32, 0x038cc9fbu32, 0x03eee4ffu32, 0x03ff8fc4u32,
+        ))
+    }
+    if name == "heisenberg" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x03000000u32, 0x0332c9fau32, 0x0332c9fau32, 0x03009669u32, 0x03121212u32, 0x0332c9fau32, 0x032d3640u32, 0x03ccccccu32, 0x032b0c02u32, 0x03f7b90cu32, 0x03000000u32, 0x0332c9fau32, 0x03000000u32, 0x03009669u32,
+            0x03009669u32, 0x0332c9fau32, 0x03bd5173u32, 0x03f7b90cu32, 0x0332c9fau32, 0x0300ff80u32, 0x03186800u32, 0x03f7b90cu32, 0x03f7b90cu32, 0x03f7b90cu32, 0x03009669u32, 0x0300ff80u32, 0x03c32101u32, 0x0332c9fau32, 0x03f7b90cu32, 0x03cecd19u32,
+        ))
+    }
+    if name == "hex_lavender" {
+        return .Some(mk_palette(
+            0x03181a17u32, 0x030e0e0du32, 0x0361586fu32, 0x032b3444u32, 0x0361586fu32, 0x030e0e0du32, 0x0361586fu32, 0x03181a17u32, 0x038e80deu32, 0x03290019u32, 0x03ff2e5fu32, 0x03181a17u32, 0x0329bbffu32, 0x030e0e0du32, 0x03878480u32,
+            0x03878480u32, 0x03878480u32, 0x03404768u32, 0x03a0c7cfu32, 0x037b89a3u32, 0x039db2b8u32, 0x032b3444u32, 0x03878480u32, 0x03a0c7cfu32, 0x037b89a3u32, 0x03bcb6bau32, 0x03c9d400u32, 0x03ff4000u32, 0x03dad7d5u32, 0x038e80deu32, 0x0361586fu32,
+        ))
+    }
+    if name == "hex_poison" {
+        return .Some(mk_palette(
+            0x031e1f1bu32, 0x03121211u32, 0x035a6052u32, 0x034c513au32, 0x035a6052u32, 0x03121211u32, 0x035a6052u32, 0x031e1f1bu32, 0x03b1b354u32, 0x03290019u32, 0x03ff2e5fu32, 0x031e1f1bu32, 0x03d7ff52u32, 0x03121211u32, 0x0398acaau32,
+            0x0398acaau32, 0x0398acaau32, 0x03396884u32, 0x036fd7a8u32, 0x037e808au32, 0x036fa197u32, 0x034c513au32, 0x0398acaau32, 0x036fd7a8u32, 0x037e808au32, 0x033f4a4eu32, 0x03c9d400u32, 0x03ff4000u32, 0x03dad7d5u32, 0x03b1b354u32, 0x035a6052u32,
+        ))
+    }
+    if name == "hex_steel" {
+        return .Some(mk_palette(
+            0x031d1e1bu32, 0x030e0e0du32, 0x03656869u32, 0x035b5555u32, 0x03656869u32, 0x030e0e0du32, 0x03656869u32, 0x031d1e1bu32, 0x03d85c60u32, 0x034a9aa6u32, 0x03f23672u32, 0x031d1e1bu32, 0x03d4d987u32, 0x030e0e0du32, 0x036e8789u32,
+            0x036e8789u32, 0x036e8789u32, 0x03654642u32, 0x03f78c5eu32, 0x039bc1bbu32, 0x03c3c3bdu32, 0x035b5555u32, 0x036e8789u32, 0x03f78c5eu32, 0x039bc1bbu32, 0x03b5c5c5u32, 0x03c9d400u32, 0x03ff4000u32, 0x03dad7d5u32, 0x03d85c60u32, 0x03656869u32,
+        ))
+    }
+    if name == "hex_toxic" {
+        return .Some(mk_palette(
+            0x031b2a32u32, 0x03101719u32, 0x038792abu32, 0x034b5968u32, 0x038792abu32, 0x03101719u32, 0x038792abu32, 0x031b2a32u32, 0x03eeac90u32, 0x03b10656u32, 0x03ff0a50u32, 0x03111111u32, 0x03f8ed8bu32, 0x03101719u32, 0x038bb2b9u32,
+            0x038bb2b9u32, 0x038bb2b9u32, 0x03417e8cu32, 0x03ffbf52u32, 0x03b0bd9fu32, 0x03b0d4d8u32, 0x034b5968u32, 0x038bb2b9u32, 0x03ffbf52u32, 0x03b0bd9fu32, 0x03b3ccd0u32, 0x03c9d400u32, 0x03ff4000u32, 0x03dad7d5u32, 0x03eeac90u32, 0x038792abu32,
+        ))
+    }
+    if name == "horizon-dark" {
+        return .Some(mk_palette(
+            0x031c1e26u32, 0x0316161cu32, 0x03d5d8dau32, 0x036c6f93u32, 0x03353747u32, 0x0316161cu32, 0x036c6f93u32, 0x03353747u32, 0x03fab795u32, 0x03353747u32, 0x03ee64aeu32, 0x031c1e26u32, 0x03d5d8dau32, 0x031c1e26u32, 0x03b877dbu32,
+            0x03b877dbu32, 0x03fab795u32, 0x036c6f93u32, 0x03fab795u32, 0x03fab795u32, 0x0325b2bcu32, 0x03e95678u32, 0x03e95678u32, 0x03b877dbu32, 0x03b877dbu32, 0x03e95678u32, 0x0327d796u32, 0x03e95678u32, 0x0325b2bcu32, 0x03ee64aeu32, 0x0325b2bcu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_i(name: str) -> Option<RawThemePalette> {
+    if name == "iceberg-dark" {
+        return .Some(mk_palette(
+            0x03161822u32, 0x033d425cu32, 0x03c7c9d1u32, 0x03454d73u32, 0x036c7189u32, 0x030f1117u32, 0x03828597u32, 0x035c638au32, 0x03f0f1f5u32, 0x03282d43u32, 0x03c7c9d1u32, 0x03161822u32, 0x03c7c9d1u32, 0x03161822u32, 0x036b7089u32,
+            0x0385a0c7u32, 0x0389b9c2u32, 0x036c7189u32, 0x03a093c8u32, 0x0385a0c7u32, 0x03a4aeccu32, 0x03c7c9d1u32, 0x03c7c9d1u32, 0x03a093c8u32, 0x0385a0c7u32, 0x03c7c9d1u32, 0x03b5bf82u32, 0x03e27878u32, 0x0389b9c2u32, 0x0385a0c7u32, 0x0389b9c2u32,
+        ))
+    }
+    if name == "iceberg-light" {
+        return .Some(mk_palette(
+            0x03e9e9edu32, 0x03cccfe0u32, 0x0333374du32, 0x03a0a5c0u32, 0x038489a4u32, 0x03cad0deu32, 0x03757da3u32, 0x03a9afd1u32, 0x0333374du32, 0x03cacdd8u32, 0x0333374du32, 0x03f8f8f8u32, 0x0333374du32, 0x03e9e9edu32, 0x038389a3u32,
+            0x032e539eu32, 0x033f84a6u32, 0x038489a4u32, 0x03785ab5u32, 0x032e539eu32, 0x03505695u32, 0x0333374du32, 0x0333374du32, 0x03785ab5u32, 0x032e539eu32, 0x0333374du32, 0x03668f3du32, 0x03cd517au32, 0x033f84a6u32, 0x032e539eu32, 0x033f84a6u32,
+        ))
+    }
+    if name == "ingrid" {
+        return .Some(mk_palette(
+            0x03fffcfdu32, 0x03f3e8e9u32, 0x037b91b3u32, 0x03bbbbbbu32, 0x03bbbbbbu32, 0x03f3eae9u32, 0x03250e07u32, 0x03f3eae9u32, 0x03d74e50u32, 0x03f3eae9u32, 0x03ed5466u32, 0x03111111u32, 0x03ed5466u32, 0x03fffcfdu32, 0x03d74e50u32,
+            0x03d74e50u32, 0x03d74e50u32, 0x03a6b6ceu32, 0x03d74e50u32, 0x03a6b6ceu32, 0x0389beb7u32, 0x0389beb7u32, 0x0389beb7u32, 0x03d4a520u32, 0x03d74e50u32, 0x03c97270u32, 0x03839a53u32, 0x03d74e50u32, 0x03839a53u32, 0x01000004u32, 0x01000005u32,
+        ))
+    }
+    if name == "iroaseta" {
+        return .Some(mk_palette(
+            0x030d1117u32, 0x03010409u32, 0x03dadadau32, 0x03838a97u32, 0x03000000u32, 0x03000000u32, 0x03f2f0ebu32, 0x03540b0cu32, 0x03f2f0ebu32, 0x037533bdu32, 0x03ff9000u32, 0x030d1117u32, 0x03dadadau32, 0x030d1117u32, 0x03540b0cu32,
+            0x03fa7970u32, 0x0345b1e8u32, 0x03838a97u32, 0x0345b1e8u32, 0x03dadadau32, 0x03d2a8ffu32, 0x0381be83u32, 0x03ffba00u32, 0x0345b1e8u32, 0x03dadadau32, 0x03dadadau32, 0x03dadadau32, 0x03fa7970u32, 0x0345b1e8u32, 0x03ff9000u32, 0x0399c7ffu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_j(name: str) -> Option<RawThemePalette> {
+    if name == "jellybeans" {
+        return .Some(mk_palette(
+            0x03151515u32, 0x031e1e1eu32, 0x03ebebd8u32, 0x03535353u32, 0x03898989u32, 0x03292929u32, 0x03ebebd8u32, 0x03204474u32, 0x03ffffffu32, 0x0337232du32, 0x03cf6a4cu32, 0x03151515u32, 0x03ebebd8u32, 0x03151515u32, 0x038197bfu32,
+            0x038197bfu32, 0x0384a775u32, 0x036d6d6du32, 0x03cf6a4cu32, 0x038fbfdcu32, 0x03fad07au32, 0x03cdbef0u32, 0x03fad07au32, 0x03cf6a4cu32, 0x03cdbef0u32, 0x038197bfu32, 0x035a9f81u32, 0x03f44747u32, 0x03dea407u32, 0x038197bfu32, 0x03ffffffu32,
+        ))
+    }
+    if name == "jetbrains_cyan_light" {
+        return .Some(mk_palette(
+            0x03f2f3f7u32, 0x03e6e8f0u32, 0x03434b6cu32, 0x03a9b0cau32, 0x039199bbu32, 0x03dadde8u32, 0x03343a54u32, 0x0399ccffu32, 0x0325293cu32, 0x03d0eaffu32, 0x03525c85u32, 0x03f8f8f8u32, 0x0380bfffu32, 0x03111111u32, 0x03c1c6d9u32,
+            0x03000080u32, 0x0300733bu32, 0x03808080u32, 0x030073e6u32, 0x0325293cu32, 0x0325293cu32, 0x03660e7au32, 0x03660e7au32, 0x03000080u32, 0x03343a54u32, 0x03343a54u32, 0x0300733bu32, 0x03d90016u32, 0x0399ccffu32, 0x03660e7au32, 0x03343a54u32,
+        ))
+    }
+    if name == "jetbrains_dark" {
+        return .Some(mk_palette(
+            0x031e1f22u32, 0x032b2d30u32, 0x03bcbec4u32, 0x034b5059u32, 0x03bcbec4u32, 0x032b2d30u32, 0x03bcbec4u32, 0x032e436eu32, 0x03bcbec4u32, 0x03214283u32, 0x03c29e4au32, 0x031e1f22u32, 0x03bcbec4u32, 0x031e1f22u32, 0x03cf8e6du32,
+            0x03cf8e6du32, 0x036aab73u32, 0x037a7e85u32, 0x032aacb8u32, 0x03cf8e6du32, 0x0356a8f5u32, 0x03c77dbbu32, 0x03cf8e6du32, 0x03cf8e6du32, 0x03cf8e6du32, 0x03bcbec4u32, 0x03549159u32, 0x03868a91u32, 0x0357aaf7u32, 0x03c77dbbu32, 0x0357aaf7u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_k(name: str) -> Option<RawThemePalette> {
+    if name == "kanagawa" {
+        return .Some(mk_palette(
+            0x031f1f28u32, 0x0316161du32, 0x03dcd7bau32, 0x0354546du32, 0x0316161du32, 0x0316161du32, 0x03c8c093u32, 0x032d4f67u32, 0x03dcd7bau32, 0x032d4f67u32, 0x03e46876u32, 0x031f1f28u32, 0x03dcd7bau32, 0x03223249u32, 0x037aa89fu32,
+            0x03957fb8u32, 0x0398bb6cu32, 0x03727169u32, 0x03d27e99u32, 0x037aa89fu32, 0x037e9cd8u32, 0x03e6c384u32, 0x03b8b4d0u32, 0x03ffa066u32, 0x03c0a36eu32, 0x039cabcau32, 0x0376946au32, 0x03c34043u32, 0x03658594u32, 0x039cabcau32, 0x037fb4cau32,
+        ))
+    }
+    if name == "kanagawa-dragon" {
+        return .Some(mk_palette(
+            0x03181616u32, 0x030d0c0cu32, 0x03c5c9c5u32, 0x03625e5au32, 0x0316161du32, 0x030d0c0cu32, 0x03c8c093u32, 0x032d4f67u32, 0x03dcd7bau32, 0x03223249u32, 0x03ff9e3bu32, 0x03181616u32, 0x03dcd7bau32, 0x03223249u32, 0x037aa89fu32,
+            0x038992a7u32, 0x038a9a7bu32, 0x03737c73u32, 0x03a292a3u32, 0x038ea4a2u32, 0x038ba4b0u32, 0x03c4b28au32, 0x03a6a69cu32, 0x03b6927bu32, 0x03c4746eu32, 0x03c5c9c5u32, 0x0376946au32, 0x03c34043u32, 0x03658594u32, 0x039cabcau32, 0x03949fb5u32,
+        ))
+    }
+    if name == "kanagawa-lotus" {
+        return .Some(mk_palette(
+            0x03fdfcfbu32, 0x03eae3d7u32, 0x03181825u32, 0x038f909cu32, 0x03eae3d7u32, 0x03eae3d7u32, 0x03181825u32, 0x03223249u32, 0x03fdfcfbu32, 0x03b7c5d8u32, 0x03e82424u32, 0x03fdfcfbu32, 0x03d27e99u32, 0x030d267du32, 0x0365869cu32,
+            0x0343098au32, 0x030d267du32, 0x038f909cu32, 0x03861657u32, 0x03006a6au32, 0x03086187u32, 0x03a34100u32, 0x0343098au32, 0x03a34100u32, 0x03ff5d62u32, 0x03473428u32, 0x032e8b57u32, 0x03e82424u32, 0x03223249u32, 0x03223249u32, 0x03223249u32,
+        ))
+    }
+    if name == "kaolin-dark" {
+        return .Some(mk_palette(
+            0x0318181bu32, 0x03222225u32, 0x03adadb9u32, 0x03545c5eu32, 0x03222225u32, 0x03222225u32, 0x0380bcb6u32, 0x03303035u32, 0x0368f3cau32, 0x032e403bu32, 0x03968cc7u32, 0x0318181bu32, 0x03adadb9u32, 0x0318181bu32, 0x034d9391u32,
+            0x034d9391u32, 0x034d9391u32, 0x03545c5eu32, 0x0380bcb6u32, 0x03cd9575u32, 0x0380bcb6u32, 0x03766884u32, 0x03968cc7u32, 0x03ab98b5u32, 0x03e6e6e8u32, 0x03e6e6e8u32, 0x036fb593u32, 0x03cd5c60u32, 0x0380bcb6u32, 0x0380bcb6u32, 0x0368f3cau32,
+        ))
+    }
+    if name == "kaolin-light" {
+        return .Some(mk_palette(
+            0x03edeeebu32, 0x03dfe1dcu32, 0x03383e3fu32, 0x037c878au32, 0x03dfe1dcu32, 0x03dfe1dcu32, 0x034c7a90u32, 0x03d1d4cdu32, 0x03111111u32, 0x03d3e4f0u32, 0x037c878au32, 0x03111111u32, 0x03383e3fu32, 0x03edeeebu32, 0x0313665fu32,
+            0x0313665fu32, 0x0339854cu32, 0x037c878au32, 0x034c7a90u32, 0x03e36b3fu32, 0x034c7a90u32, 0x03845a84u32, 0x03845a84u32, 0x03845a84u32, 0x03383e3fu32, 0x03383e3fu32, 0x0339854cu32, 0x03e84c58u32, 0x033b84ccu32, 0x036d46e3u32, 0x033b84ccu32,
+        ))
+    }
+    if name == "kaolin-valley-dark" {
+        return .Some(mk_palette(
+            0x03262221u32, 0x032e2a29u32, 0x03cea2cau32, 0x03635c4au32, 0x032e2a29u32, 0x032e2a29u32, 0x03eee6d3u32, 0x037ed7e6u32, 0x03262221u32, 0x03402e2eu32, 0x03ee7042u32, 0x03262221u32, 0x03cea2cau32, 0x03262221u32, 0x0349bdb0u32,
+            0x0349bdb0u32, 0x03cea2cau32, 0x03635c4au32, 0x0353e6b5u32, 0x03eed891u32, 0x037ed7e6u32, 0x03ee7042u32, 0x03ef6787u32, 0x03ef6787u32, 0x0349bdb0u32, 0x03eee6d3u32, 0x0391f368u32, 0x03e84c58u32, 0x0341b0f3u32, 0x03eed891u32, 0x037ed7e6u32,
+        ))
+    }
+    if name == "kinda_nvim" {
+        return .Some(mk_palette(
+            0x0300120cu32, 0x03001c13u32, 0x03b6bfbcu32, 0x034c5955u32, 0x034c5955u32, 0x0300120cu32, 0x03b6bfbcu32, 0x0300120cu32, 0x03b6bfbcu32, 0x03003624u32, 0x034c5955u32, 0x03f8f8f8u32, 0x03b6bfbcu32, 0x0300120cu32, 0x036797c2u32,
+            0x039c59b2u32, 0x03969e9bu32, 0x03526b82u32, 0x03c27280u32, 0x0312b27du32, 0x036797c2u32, 0x036797c2u32, 0x0332878fu32, 0x03b6bfbcu32, 0x03969e9bu32, 0x03a0a8a5u32, 0x0312b27du32, 0x03c27280u32, 0x036c94b8u32, 0x0312b27du32, 0x03969e9bu32,
+        ))
+    }
+    if name == "kinda_nvim_light" {
+        return .Some(mk_palette(
+            0x03f2f5f4u32, 0x03fcfffeu32, 0x03414d49u32, 0x03becfc9u32, 0x03becfc9u32, 0x03f2f5f4u32, 0x03414d49u32, 0x03f2f5f4u32, 0x03414d49u32, 0x03e6e8e7u32, 0x03b58200u32, 0x03111111u32, 0x03414d49u32, 0x03f8f8f8u32, 0x032470b2u32,
+            0x039847b2u32, 0x03738780u32, 0x03759abau32, 0x03bf0020u32, 0x03008c5du32, 0x032470b2u32, 0x032470b2u32, 0x03119ca8u32, 0x03414d49u32, 0x03738780u32, 0x0362736du32, 0x03008c5du32, 0x03bf0020u32, 0x03005babu32, 0x03008c5du32, 0x03738780u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_l(name: str) -> Option<RawThemePalette> {
+    if name == "lapis_aquamarine" {
+        return .Some(mk_palette(
+            0x031b1f27u32, 0x031b1f27u32, 0x03d6e2ffu32, 0x037183a9u32, 0x03d6e2ffu32, 0x0384fcd4u32, 0x031b1f27u32, 0x03d6e2ffu32, 0x031b1f27u32, 0x0343537au32, 0x03fcd583u32, 0x031b1f27u32, 0x0383abfcu32, 0x031b1f27u32, 0x03d483fcu32,
+            0x0383abfcu32, 0x03abfc83u32, 0x037183a9u32, 0x0384fcd4u32, 0x03abfc83u32, 0x03d483fcu32, 0x03d6e2ffu32, 0x0384fcd4u32, 0x0384fcd4u32, 0x03d6e2ffu32, 0x03d6e2ffu32, 0x03abfc83u32, 0x03fc83abu32, 0x0384fcd4u32, 0x0346d9ffu32, 0x03d6e2ffu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_m(name: str) -> Option<RawThemePalette> {
+    if name == "material_darker" {
+        return .Some(mk_palette(
+            0x03212121u32, 0x033f3f3fu32, 0x03b0bec5u32, 0x033b3f51u32, 0x03b0bec5u32, 0x03212121u32, 0x03b0bec5u32, 0x0382aaffu32, 0x03212121u32, 0x03404040u32, 0x03c792eau32, 0x03212121u32, 0x03eeffffu32, 0x03616161u32, 0x033f3f3fu32,
+            0x03c792eau32, 0x03c3e88du32, 0x03616161u32, 0x03ffcb6bu32, 0x03c792eau32, 0x0382aaffu32, 0x03b0bec5u32, 0x03f78c6cu32, 0x03ffcb6bu32, 0x0389ddffu32, 0x0389ddffu32, 0x03c3e88du32, 0x03f07178u32, 0x0382aaffu32, 0x0389ddffu32, 0x0382aaffu32,
+        ))
+    }
+    if name == "material_deep_ocean" {
+        return .Some(mk_palette(
+            0x030f111au32, 0x031f2233u32, 0x03a6accdu32, 0x033b3f51u32, 0x03a6accdu32, 0x030f111au32, 0x03a6accdu32, 0x0382aaffu32, 0x030f111au32, 0x031f2233u32, 0x03c792eau32, 0x030f111au32, 0x03eeffffu32, 0x03717cb4u32, 0x031f2233u32,
+            0x03c792eau32, 0x03c3e88du32, 0x03464b5du32, 0x03ffcb6bu32, 0x03c792eau32, 0x0382aaffu32, 0x03a6accdu32, 0x03f78c6cu32, 0x03ffcb6bu32, 0x0389ddffu32, 0x0389ddffu32, 0x03c3e88du32, 0x03f07178u32, 0x0382aaffu32, 0x0389ddffu32, 0x0382aaffu32,
+        ))
+    }
+    if name == "material_oceanic" {
+        return .Some(mk_palette(
+            0x0325363bu32, 0x03425b67u32, 0x03b0bec5u32, 0x03355058u32, 0x03b0bec5u32, 0x0325363bu32, 0x03b0bec5u32, 0x0382aaffu32, 0x0325363bu32, 0x03395b65u32, 0x03c792eau32, 0x0325363bu32, 0x03eeffffu32, 0x03546e7au32, 0x03425b67u32,
+            0x03c792eau32, 0x03c3e88du32, 0x03546e7au32, 0x03ffcb6bu32, 0x03c792eau32, 0x0382aaffu32, 0x03b0bec5u32, 0x03f78c6cu32, 0x03ffcb6bu32, 0x0389ddffu32, 0x0389ddffu32, 0x03c3e88du32, 0x03f07178u32, 0x0382aaffu32, 0x0389ddffu32, 0x0382aaffu32,
+        ))
+    }
+    if name == "material_palenight" {
+        return .Some(mk_palette(
+            0x03292d3eu32, 0x03444267u32, 0x03a6accdu32, 0x033a3f58u32, 0x03a6accdu32, 0x03292d3eu32, 0x03a6accdu32, 0x0382aaffu32, 0x03292d3eu32, 0x03444267u32, 0x03c792eau32, 0x03292d3eu32, 0x03eeffffu32, 0x03717cb4u32, 0x03444267u32,
+            0x03c792eau32, 0x03c3e88du32, 0x03676e95u32, 0x03ffcb6bu32, 0x03c792eau32, 0x0382aaffu32, 0x03a6accdu32, 0x03f78c6cu32, 0x03ffcb6bu32, 0x0389ddffu32, 0x0389ddffu32, 0x03c3e88du32, 0x03f07178u32, 0x0382aaffu32, 0x0389ddffu32, 0x0382aaffu32,
+        ))
+    }
+    if name == "meliora" {
+        return .Some(mk_palette(
+            0x031c1917u32, 0x03252220u32, 0x03dad7d5u32, 0x03605e5du32, 0x03302d2bu32, 0x03302d2bu32, 0x03aaa7a6u32, 0x03cbab8au32, 0x031c1917u32, 0x03302d2bu32, 0x03cbab8au32, 0x031c1917u32, 0x03c2b4a8u32, 0x031c1917u32, 0x036a6867u32,
+            0x03cbab8au32, 0x03c9b58eu32, 0x03707035u32, 0x03b494afu32, 0x03c2b4a8u32, 0x03a49db9u32, 0x03dad7d5u32, 0x03dad7d5u32, 0x03b494afu32, 0x03c2b4a8u32, 0x03c2b4a8u32, 0x03a49db9u32, 0x03d29595u32, 0x03a49db9u32, 0x03cbab8au32, 0x03a49db9u32,
+        ))
+    }
+    if name == "mellow" {
+        return .Some(mk_palette(
+            0x03161617u32, 0x031b1b1du32, 0x03c9c7cdu32, 0x0357575fu32, 0x032a2a2du32, 0x031b1b1du32, 0x03c9c7cdu32, 0x033e3e43u32, 0x03cac9ddu32, 0x033e3e43u32, 0x03e6b99du32, 0x03161617u32, 0x0357575fu32, 0x03c9c7cdu32, 0x03aca1cfu32,
+            0x03aca1cfu32, 0x0390b99fu32, 0x03757581u32, 0x03e29ecau32, 0x03b9aedau32, 0x03c1c0d4u32, 0x03c1c0d4u32, 0x03ea83a5u32, 0x03ea83a5u32, 0x03e6b99du32, 0x039998a8u32, 0x039dc6acu32, 0x03ffae9fu32, 0x03b9aedau32, 0x03b9aedau32, 0x03aca1cfu32,
+        ))
+    }
+    if name == "merionette" {
+        return .Some(mk_palette(
+            0x03190f0fu32, 0x032c1617u32, 0x03cebabfu32, 0x03cebabfu32, 0x03cebabfu32, 0x03d2505fu32, 0x03190f0fu32, 0x03331c1eu32, 0x03eb842bu32, 0x03442022u32, 0x03e97e8au32, 0x03190f0fu32, 0x03c79295u32, 0x03190f0fu32, 0x03eb842bu32,
+            0x03eb842bu32, 0x03ce8b9fu32, 0x03d2505fu32, 0x03ff7550u32, 0x0365aba3u32, 0x038ea84du32, 0x0365aba3u32, 0x036db269u32, 0x03ff7550u32, 0x03eb842bu32, 0x03eb842bu32, 0x036db269u32, 0x03d95362u32, 0x0365aba3u32, 0x03eb842bu32, 0x036db269u32,
+        ))
+    }
+    if name == "modus_operandi" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f2f2f2u32, 0x03000000u32, 0x03595959u32, 0x03595959u32, 0x03c8c8c8u32, 0x03000000u32, 0x03ffffffu32, 0x03000000u32, 0x03c4c4c4u32, 0x03000000u32, 0x03ffffffu32, 0x03595959u32, 0x03ffffffu32, 0x03000000u32,
+            0x03531ab6u32, 0x033548cfu32, 0x03595959u32, 0x030000b0u32, 0x03005f5fu32, 0x03721045u32, 0x03005e8bu32, 0x03005e8bu32, 0x030000b0u32, 0x03531ab6u32, 0x03595959u32, 0x03005000u32, 0x038f1313u32, 0x03005f5fu32, 0x03000000u32, 0x033548cfu32,
+        ))
+    }
+    if name == "modus_operandi_deuteranopia" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f2f2f2u32, 0x03000000u32, 0x03595959u32, 0x03595959u32, 0x03d0d6ffu32, 0x030f0f0fu32, 0x03ffffffu32, 0x030f0f0fu32, 0x03c4c4c4u32, 0x03000000u32, 0x03ffffffu32, 0x03595959u32, 0x03ffffffu32, 0x030000ffu32,
+            0x03531ab6u32, 0x033548cfu32, 0x0377492fu32, 0x030000b0u32, 0x03005f5fu32, 0x03973300u32, 0x03005e8bu32, 0x03005e8bu32, 0x030000b0u32, 0x03531ab6u32, 0x03595959u32, 0x03303099u32, 0x03553d00u32, 0x03005e8bu32, 0x03000000u32, 0x033548cfu32,
+        ))
+    }
+    if name == "modus_operandi_tinted" {
+        return .Some(mk_palette(
+            0x03fbf7f0u32, 0x03efe9ddu32, 0x03000000u32, 0x03595959u32, 0x03595959u32, 0x03cab9b2u32, 0x03000000u32, 0x03fbf7f0u32, 0x03000000u32, 0x03c9b9b0u32, 0x03000000u32, 0x03f8f8f8u32, 0x03d00000u32, 0x03fbf7f0u32, 0x03000000u32,
+            0x03531ab6u32, 0x033548cfu32, 0x037f0000u32, 0x030000b0u32, 0x03005f5fu32, 0x03721045u32, 0x03005e8bu32, 0x03005e8bu32, 0x030000b0u32, 0x03531ab6u32, 0x03595959u32, 0x03005000u32, 0x038f1313u32, 0x03005f5fu32, 0x03000000u32, 0x033548cfu32,
+        ))
+    }
+    if name == "modus_operandi_tritanopia" {
+        return .Some(mk_palette(
+            0x03ffffffu32, 0x03f2f2f2u32, 0x03000000u32, 0x03595959u32, 0x03595959u32, 0x03afe0f2u32, 0x030f0f0fu32, 0x03ffffffu32, 0x030f0f0fu32, 0x03c4c4c4u32, 0x03000000u32, 0x03ffffffu32, 0x03595959u32, 0x03ffffffu32, 0x03d00000u32,
+            0x03a0132fu32, 0x03005e8bu32, 0x03702000u32, 0x0300663fu32, 0x033548cfu32, 0x033f578fu32, 0x03005e8bu32, 0x03005f5fu32, 0x0300663fu32, 0x03a0132fu32, 0x03595959u32, 0x03005079u32, 0x038f1313u32, 0x03005e8bu32, 0x03000000u32, 0x03005e8bu32,
+        ))
+    }
+    if name == "modus_vivendi" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x031e1e1eu32, 0x03ffffffu32, 0x03989898u32, 0x03989898u32, 0x03505050u32, 0x03ffffffu32, 0x03000000u32, 0x03ffffffu32, 0x03535353u32, 0x03ffffffu32, 0x03000000u32, 0x03989898u32, 0x03000000u32, 0x03ffffffu32,
+            0x03b6a0ffu32, 0x0379a8ffu32, 0x03989898u32, 0x0300bcffu32, 0x036ae4b9u32, 0x03feacd0u32, 0x0300d3d0u32, 0x0300d3d0u32, 0x0300bcffu32, 0x03b6a0ffu32, 0x03989898u32, 0x03a0e0a0u32, 0x03ffbfbfu32, 0x036ae4b9u32, 0x03ffffffu32, 0x0379a8ffu32,
+        ))
+    }
+    if name == "modus_vivendi_deuteranopia" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x031e1e1eu32, 0x03ffffffu32, 0x03989898u32, 0x03989898u32, 0x032a2a6au32, 0x03f0f0f0u32, 0x03000000u32, 0x03f0f0f0u32, 0x03535353u32, 0x03ffffffu32, 0x03000000u32, 0x03989898u32, 0x03000000u32, 0x03338fffu32,
+            0x03b6a0ffu32, 0x0379a8ffu32, 0x03d8af7au32, 0x0300bcffu32, 0x036ae4b9u32, 0x03ffa00fu32, 0x0300d3d0u32, 0x0300d3d0u32, 0x0300bcffu32, 0x03b6a0ffu32, 0x03989898u32, 0x03c4d5ffu32, 0x03d4d48fu32, 0x0300d3d0u32, 0x03ffffffu32, 0x0379a8ffu32,
+        ))
+    }
+    if name == "modus_vivendi_tinted" {
+        return .Some(mk_palette(
+            0x030d0e1cu32, 0x031d2235u32, 0x03ffffffu32, 0x03989898u32, 0x03989898u32, 0x03484d67u32, 0x03ffffffu32, 0x030d0e1cu32, 0x03ffffffu32, 0x034a4f69u32, 0x03ffffffu32, 0x030d0e1cu32, 0x03ff66ffu32, 0x030d0e1cu32, 0x03ffffffu32,
+            0x03b6a0ffu32, 0x0379a8ffu32, 0x03ef8386u32, 0x0300bcffu32, 0x036ae4b9u32, 0x03feacd0u32, 0x0300d3d0u32, 0x0300d3d0u32, 0x0300bcffu32, 0x03b6a0ffu32, 0x03989898u32, 0x03a0e0a0u32, 0x03ffbfbfu32, 0x036ae4b9u32, 0x03ffffffu32, 0x0379a8ffu32,
+        ))
+    }
+    if name == "modus_vivendi_tritanopia" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x031e1e1eu32, 0x03ffffffu32, 0x03989898u32, 0x03989898u32, 0x03003c52u32, 0x03f0f0f0u32, 0x03000000u32, 0x03f0f0f0u32, 0x03535353u32, 0x03ffffffu32, 0x03000000u32, 0x03989898u32, 0x03000000u32, 0x03ff5f5fu32,
+            0x03ff7f86u32, 0x0300d3d0u32, 0x03ff9070u32, 0x0388ca9fu32, 0x0379a8ffu32, 0x034ae2ffu32, 0x0300d3d0u32, 0x036ae4b9u32, 0x0388ca9fu32, 0x03ff7f86u32, 0x03989898u32, 0x039fdfdfu32, 0x03ffbfbfu32, 0x0300d3d0u32, 0x03ffffffu32, 0x0300d3d0u32,
+        ))
+    }
+    if name == "molokai" {
+        return .Some(mk_palette(
+            0x031b1d1eu32, 0x03000000u32, 0x03f8f8f2u32, 0x03465457u32, 0x03f8f8f2u32, 0x03414339u32, 0x03ffffffu32, 0x03414339u32, 0x03ffffffu32, 0x03575b61u32, 0x03fd971fu32, 0x031b1d1eu32, 0x03f8f8f0u32, 0x03000000u32, 0x03a6a6a6u32,
+            0x03f92672u32, 0x03e6db74u32, 0x037e8e91u32, 0x03ae81ffu32, 0x0366d9efu32, 0x03a6e22eu32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03f92672u32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03960050u32, 0x03ffffffu32, 0x01000004u32, 0x01000005u32,
+        ))
+    }
+    if name == "monokai" {
+        return .Some(mk_palette(
+            0x03272822u32, 0x031e1f1cu32, 0x03f8f8f2u32, 0x0390908au32, 0x03f8f8f2u32, 0x03414339u32, 0x03ffffffu32, 0x03414339u32, 0x03ffffffu32, 0x03575b61u32, 0x03888888u32, 0x03272822u32, 0x03a6a6a6u32, 0x03272822u32, 0x03f92672u32,
+            0x03f92672u32, 0x03e6db74u32, 0x0388846fu32, 0x03ae81ffu32, 0x03a6e22eu32, 0x03a6e22eu32, 0x03f8f8f2u32, 0x03fd971fu32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03a6e22eu32, 0x03f92672u32, 0x0375beffu32, 0x01000004u32, 0x01000005u32,
+        ))
+    }
+    if name == "monokai_aqua" {
+        return .Some(mk_palette(
+            0x03272822u32, 0x031e1f1cu32, 0x03f8f8f2u32, 0x0390908au32, 0x03f8f8f2u32, 0x03414339u32, 0x03ffffffu32, 0x03414339u32, 0x03ffffffu32, 0x03575b61u32, 0x03888888u32, 0x03272822u32, 0x03a6a6a6u32, 0x03272822u32, 0x03f92672u32,
+            0x03f92672u32, 0x03e6db74u32, 0x0388846fu32, 0x03ae81ffu32, 0x0366d9efu32, 0x03a6e22eu32, 0x03f8f8f2u32, 0x03fd971fu32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03f8f8f2u32, 0x03a6e22eu32, 0x03f92672u32, 0x0375beffu32, 0x01000004u32, 0x01000005u32,
+        ))
+    }
+    if name == "monokai_pro" {
+        return .Some(mk_palette(
+            0x032d2a2eu32, 0x03403e41u32, 0x03fcfcfau32, 0x03727072u32, 0x03727072u32, 0x035b595cu32, 0x03fcfcfau32, 0x035b595cu32, 0x03fcfcfau32, 0x035b595cu32, 0x03ff6188u32, 0x032d2a2eu32, 0x03c1c0c0u32, 0x032d2a2eu32, 0x03ff6188u32,
+            0x03ff6188u32, 0x03ffd866u32, 0x03727072u32, 0x03ab9df2u32, 0x03a9dc76u32, 0x03a9dc76u32, 0x03fcfcfau32, 0x03f59762u32, 0x03fc9867u32, 0x03ff6188u32, 0x03939293u32, 0x03a9dc76u32, 0x03ff6188u32, 0x03fcfcfau32, 0x03a9dc76u32, 0x03fc9867u32,
+        ))
+    }
+    if name == "monokai_pro_machine" {
+        return .Some(mk_palette(
+            0x03273136u32, 0x033a4449u32, 0x03f2fffcu32, 0x036b7678u32, 0x036b7678u32, 0x03545f62u32, 0x03f2fffcu32, 0x03545f62u32, 0x03f2fffcu32, 0x03545f62u32, 0x03ff6d7eu32, 0x03273136u32, 0x03b8c4c3u32, 0x03273136u32, 0x03ff6d7eu32,
+            0x03ff6d7eu32, 0x03ffed72u32, 0x036b7678u32, 0x03baa0f8u32, 0x03a2e57bu32, 0x03a2e57bu32, 0x03f2fffcu32, 0x03f59762u32, 0x03ffb270u32, 0x03ff6d7eu32, 0x03798384u32, 0x03a2e57bu32, 0x03ff6d7eu32, 0x03f2fffcu32, 0x03a2e57bu32, 0x03ffb270u32,
+        ))
+    }
+    if name == "monokai_pro_octagon" {
+        return .Some(mk_palette(
+            0x03282a3au32, 0x033a3d4bu32, 0x03eaf2f1u32, 0x03696d77u32, 0x03696d77u32, 0x03535763u32, 0x03eaf2f1u32, 0x03535763u32, 0x03eaf2f1u32, 0x03535763u32, 0x03ff657au32, 0x03282a3au32, 0x03b2b9bdu32, 0x03282a3au32, 0x03ff657au32,
+            0x03ff657au32, 0x03ffd76du32, 0x03696d77u32, 0x03c39ac9u32, 0x03bad761u32, 0x03bad761u32, 0x03eaf2f1u32, 0x03f59762u32, 0x03ff9b5eu32, 0x03ff657au32, 0x03767b81u32, 0x03bad761u32, 0x03ff657au32, 0x03eaf2f1u32, 0x03bad761u32, 0x03ff9b5eu32,
+        ))
+    }
+    if name == "monokai_pro_ristretto" {
+        return .Some(mk_palette(
+            0x032c2525u32, 0x03403838u32, 0x03fff1f3u32, 0x0372696au32, 0x0372696au32, 0x035b5353u32, 0x03fff1f3u32, 0x035b5353u32, 0x03fff1f3u32, 0x035b5353u32, 0x03fd6883u32, 0x032c2525u32, 0x03c3b7b8u32, 0x032c2525u32, 0x03fd6883u32,
+            0x03fd6883u32, 0x03f9cc6cu32, 0x0372696au32, 0x03a8a9ebu32, 0x03adda78u32, 0x03adda78u32, 0x03fff1f3u32, 0x03f59762u32, 0x03f38d70u32, 0x03fd6883u32, 0x038c8384u32, 0x03adda78u32, 0x03fd6883u32, 0x03fff1f3u32, 0x03adda78u32, 0x03f38d70u32,
+        ))
+    }
+    if name == "monokai_pro_spectrum" {
+        return .Some(mk_palette(
+            0x03222222u32, 0x03363537u32, 0x03f7f1ffu32, 0x0369676cu32, 0x0369676cu32, 0x03525053u32, 0x03f7f1ffu32, 0x03525053u32, 0x03f7f1ffu32, 0x03525053u32, 0x03fc618du32, 0x03222222u32, 0x03bab6c0u32, 0x03222222u32, 0x03fc618du32,
+            0x03fc618du32, 0x03fce566u32, 0x0369676cu32, 0x03948ae3u32, 0x037bd88fu32, 0x037bd88fu32, 0x03f7f1ffu32, 0x03f59762u32, 0x03fd9353u32, 0x03fc618du32, 0x038b888fu32, 0x037bd88fu32, 0x03fc618du32, 0x03f7f1ffu32, 0x037bd88fu32, 0x03fd9353u32,
+        ))
+    }
+    if name == "monokai_soda" {
+        return .Some(mk_palette(
+            0x03191919u32, 0x03444444u32, 0x03cfcfc2u32, 0x03444444u32, 0x03444444u32, 0x03444444u32, 0x03cfcfc2u32, 0x0366d9efu32, 0x03191919u32, 0x03444444u32, 0x03cfcfc2u32, 0x03191919u32, 0x03cfcfc2u32, 0x03191919u32, 0x03f92a72u32,
+            0x03f92a72u32, 0x03e6db74u32, 0x0375715eu32, 0x03ae81ffu32, 0x0366d9efu32, 0x03a6e22eu32, 0x03cfcfc2u32, 0x03f59762u32, 0x03cfcfc2u32, 0x03f92a72u32, 0x0375715eu32, 0x03a6e22eu32, 0x03f92a72u32, 0x03cfcfc2u32, 0x03a6e22eu32, 0x03fd971fu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_n(name: str) -> Option<RawThemePalette> {
+    if name == "nord" {
+        return .Some(mk_palette(
+            0x032e3440u32, 0x033b4252u32, 0x03d8dee9u32, 0x034c566au32, 0x033b4252u32, 0x033b4252u32, 0x03d8dee9u32, 0x03434c5eu32, 0x03eceff4u32, 0x034c566au32, 0x03bf616au32, 0x03111111u32, 0x03d8dee9u32, 0x032e3440u32, 0x0381a1c1u32,
+            0x0381a1c1u32, 0x03a3be8cu32, 0x03616e88u32, 0x03b48eadu32, 0x038fbcbbu32, 0x0388c0d0u32, 0x03d8dee9u32, 0x0388c0d0u32, 0x03d8dee9u32, 0x0381a1c1u32, 0x03eceff4u32, 0x03a3be8cu32, 0x03bf616au32, 0x0388c0d0u32, 0x0388c0d0u32, 0x0388c0d0u32,
+        ))
+    }
+    if name == "naysayer" {
+        return .Some(mk_palette(
+            0x03062329u32, 0x03062329u32, 0x03d1b897u32, 0x03126367u32, 0x03126367u32, 0x03d1b897u32, 0x03062329u32, 0x03ffffffu32, 0x03062329u32, 0x030000ffu32, 0x03a1efe4u32, 0x03062329u32, 0x03ffffffu32, 0x03062329u32, 0x03777777u32,
+            0x03ffffffu32, 0x032ec90cu32, 0x0344b340u32, 0x037ad0c6u32, 0x03d1b897u32, 0x03ffffffu32, 0x03c1d1e3u32, 0x03c1d1e3u32, 0x037ad0c6u32, 0x03ffffffu32, 0x038cde94u32, 0x03a6e22eu32, 0x03f92672u32, 0x0366d9efu32, 0x03ffffffu32, 0x03ffffffu32,
+        ))
+    }
+    if name == "neonotte" {
+        return .Some(mk_palette(
+            0x03151520u32, 0x03272836u32, 0x03cdd6f4u32, 0x0342455du32, 0x0308080du32, 0x031f212du32, 0x03b5bfe3u32, 0x0328293eu32, 0x037de4f7u32, 0x0342455du32, 0x03ea8743u32, 0x03151520u32, 0x03f8ded9u32, 0x03151520u32, 0x03b7a4a7u32,
+            0x03ee82eeu32, 0x039feb99u32, 0x037b82a0u32, 0x03ea8743u32, 0x03ffea9bu32, 0x037bb1ffu32, 0x0359d2beu32, 0x03f497a6u32, 0x03ea8743u32, 0x03ff7ea2u32, 0x038f97b6u32, 0x039feb99u32, 0x03ff7ea2u32, 0x037de4f7u32, 0x03abb7ffu32, 0x03f8ded9u32,
+        ))
+    }
+    if name == "neonotte84" {
+        return .Some(mk_palette(
+            0x03151520u32, 0x03272836u32, 0x03cdd6f4u32, 0x0342455du32, 0x0308080du32, 0x031f212du32, 0x03b5bfe3u32, 0x0328293eu32, 0x037de4f7u32, 0x0342455du32, 0x03ea8743u32, 0x03151520u32, 0x03f8ded9u32, 0x03151520u32, 0x03b7a4a7u32,
+            0x03f578deu32, 0x039feb99u32, 0x03647a8cu32, 0x03ea8743u32, 0x03ffd866u32, 0x037bb1ffu32, 0x0359d2beu32, 0x03f497a6u32, 0x03ea8743u32, 0x03ff7ea2u32, 0x038f97b6u32, 0x039feb99u32, 0x03ff7ea2u32, 0x037de4f7u32, 0x03abb7ffu32, 0x03f8ded9u32,
+        ))
+    }
+    if name == "new_moon" {
+        return .Some(mk_palette(
+            0x032d2d2du32, 0x03252526u32, 0x03d4d4d4u32, 0x03606060u32, 0x03b3b9c5u32, 0x03007accu32, 0x0100000fu32, 0x03007accu32, 0x0100000fu32, 0x03264f78u32, 0x03ffd479u32, 0x032d2d2du32, 0x03a6a6a6u32, 0x032d2d2du32, 0x03ffeea6u32,
+            0x03ffeea6u32, 0x0392d192u32, 0x03777c85u32, 0x03fca369u32, 0x036ab0f3u32, 0x03ffffffu32, 0x03f2777au32, 0x03f2777au32, 0x03e1a6f2u32, 0x03ac8d58u32, 0x03d4d4d4u32, 0x0392d192u32, 0x03f2777au32, 0x036ab0f3u32, 0x036ab0f3u32, 0x036ab0f3u32,
+        ))
+    }
+    if name == "night_owl" {
+        return .Some(mk_palette(
+            0x03011627u32, 0x03112630u32, 0x03d6deebu32, 0x03444444u32, 0x03777777u32, 0x03112630u32, 0x03eeeeeeu32, 0x03c792eau32, 0x03011627u32, 0x032d2c5du32, 0x03f78c6cu32, 0x03011627u32, 0x03ecc48du32, 0x03011627u32, 0x0382aaffu32,
+            0x03c792eau32, 0x03ecc48du32, 0x03637777u32, 0x03d6deebu32, 0x03addb67u32, 0x0382aaffu32, 0x03addb67u32, 0x03addb67u32, 0x03d6deebu32, 0x03c792eau32, 0x03d6deebu32, 0x03addb67u32, 0x03ff5874u32, 0x0382aaffu32, 0x0382aaffu32, 0x03d6deebu32,
+        ))
+    }
+    if name == "night_rider" {
+        return .Some(mk_palette(
+            0x031e1c3fu32, 0x03222246u32, 0x03c9cbdbu32, 0x03696292u32, 0x03696292u32, 0x03171530u32, 0x035d5988u32, 0x031e1c3fu32, 0x03789ef8u32, 0x03625d88u32, 0x0371e4feu32, 0x031e1c3fu32, 0x037ea7fbu32, 0x031e1c3fu32, 0x03ac70fcu32,
+            0x03ac70fcu32, 0x0374fee1u32, 0x035c588au32, 0x03da65bau32, 0x03e591ffu32, 0x03d8608cu32, 0x03c9cbdbu32, 0x03c9cbdbu32, 0x03e591ffu32, 0x039c57f0u32, 0x036ffee0u32, 0x0345f5cfu32, 0x03ff6e9cu32, 0x037da7ffu32, 0x03d8608cu32, 0x03ac70fcu32,
+        ))
+    }
+    if name == "nightfox" {
+        return .Some(mk_palette(
+            0x03192330u32, 0x03131a24u32, 0x03cdcecfu32, 0x0371839bu32, 0x03131a24u32, 0x03131a24u32, 0x03aeafb0u32, 0x0339506du32, 0x03aeafb0u32, 0x033c5372u32, 0x03dbc074u32, 0x03192330u32, 0x03cdcecfu32, 0x03192330u32, 0x0371839bu32,
+            0x039d79d6u32, 0x0381b29au32, 0x03738091u32, 0x03f4a261u32, 0x03dbc074u32, 0x0386abdcu32, 0x03aeafb0u32, 0x037ad4d6u32, 0x03f6b079u32, 0x03aeafb0u32, 0x03aeafb0u32, 0x0381b29au32, 0x03c94f6du32, 0x03719cd6u32, 0x03dbc074u32, 0x03d67ad2u32,
+        ))
+    }
+    if name == "noctis" {
+        return .Some(mk_palette(
+            0x0300262au32, 0x03073a40u32, 0x03b1caceu32, 0x035b858bu32, 0x03073a40u32, 0x030d6772u32, 0x0348e9a7u32, 0x030d6772u32, 0x0348e9a7u32, 0x030d6772u32, 0x03e34e1bu32, 0x0300262au32, 0x0387efffu32, 0x0300262au32, 0x03b1caceu32,
+            0x03df769bu32, 0x0348e9a7u32, 0x035b858bu32, 0x03918cffu32, 0x03ffa864u32, 0x0347ace8u32, 0x03ffa864u32, 0x03fff2c5u32, 0x0387efffu32, 0x03df769bu32, 0x03ffd800u32, 0x0348e9a7u32, 0x03e34e1bu32, 0x0347ace8u32, 0x0347ace8u32, 0x03918cffu32,
+        ))
+    }
+    if name == "noctis_bordo" {
+        return .Some(mk_palette(
+            0x03322a2du32, 0x032c2528u32, 0x03cbbec2u32, 0x03715b63u32, 0x03715b63u32, 0x032c2528u32, 0x03997582u32, 0x0316a3b6u32, 0x03322a2du32, 0x03997582u32, 0x03df769bu32, 0x03322a2du32, 0x03cbbec2u32, 0x03322a2du32, 0x03ba8bafu32,
+            0x03ba8bafu32, 0x0349e9a6u32, 0x03585858u32, 0x037060ebu32, 0x03b0b0ffu32, 0x0316a3b6u32, 0x03e4b781u32, 0x03e4b781u32, 0x03d5971au32, 0x03cbbec2u32, 0x03cbbec2u32, 0x0349e9a6u32, 0x03e4b781u32, 0x0316a3b6u32, 0x0316a3b6u32, 0x03ba8bafu32,
+        ))
+    }
+    if name == "nord-night" {
+        return .Some(mk_palette(
+            0x03252933u32, 0x033b4252u32, 0x03c0c5cfu32, 0x034c566au32, 0x033b4252u32, 0x033b4252u32, 0x03c0c5cfu32, 0x03434c5eu32, 0x03eceff4u32, 0x034c566au32, 0x03bf616au32, 0x03111111u32, 0x03c0c5cfu32, 0x03252933u32, 0x0381a1c1u32,
+            0x0381a1c1u32, 0x03a3be8cu32, 0x03616e88u32, 0x03ebcb8bu32, 0x038fbcbbu32, 0x0388c0d0u32, 0x03c0c5cfu32, 0x03b48eadu32, 0x03ebcb8bu32, 0x0381a1c1u32, 0x03eceff4u32, 0x03a3be8cu32, 0x03bf616au32, 0x0388c0d0u32, 0x0388c0d0u32, 0x0388c0d0u32,
+        ))
+    }
+    if name == "nord_light" {
+        return .Some(mk_palette(
+            0x03eceff4u32, 0x03d8dee9u32, 0x032e3440u32, 0x038fbcbbu32, 0x038fbcbbu32, 0x03d8dee9u32, 0x032e3440u32, 0x03e5e9f0u32, 0x03111111u32, 0x038fbcbbu32, 0x03bf616au32, 0x03111111u32, 0x035e81acu32, 0x03eceff4u32, 0x03434c5eu32,
+            0x03434c5eu32, 0x03a3be8cu32, 0x038fbcbbu32, 0x03b48eadu32, 0x035e81acu32, 0x034c566au32, 0x034c566au32, 0x032e3440u32, 0x03b48eadu32, 0x03434c5eu32, 0x032e3440u32, 0x03a3be8cu32, 0x03bf616au32, 0x03ebcb8bu32, 0x032e3440u32, 0x03d08770u32,
+        ))
+    }
+    if name == "nvchad_solarized_dark" {
+        return .Some(mk_palette(
+            0x03002b36u32, 0x030a3540u32, 0x0393a1a1u32, 0x0328535eu32, 0x0393a1a1u32, 0x030a3540u32, 0x0393a1a1u32, 0x03d33682u32, 0x03fdf6e3u32, 0x031b4651u32, 0x03dc322fu32, 0x03f8f8f8u32, 0x0393a1a1u32, 0x03002b36u32, 0x032aa198u32,
+            0x03268bd2u32, 0x03859900u32, 0x0328535eu32, 0x03cb4b16u32, 0x03b58900u32, 0x03268bd2u32, 0x03dc322fu32, 0x0393a1a1u32, 0x03cb4b16u32, 0x0393a1a1u32, 0x0393a1a1u32, 0x03859900u32, 0x03dc322fu32, 0x03268bd2u32, 0x03268bd2u32, 0x03d33682u32,
+        ))
+    }
+    if name == "nvim-dark" {
+        return .Some(mk_palette(
+            0x0314161bu32, 0x032c2e33u32, 0x03e0e2eau32, 0x034f5258u32, 0x032c2e33u32, 0x032c2e33u32, 0x03e0e2eau32, 0x03e0e2eau32, 0x0314161bu32, 0x030d2847u32, 0x03fce094u32, 0x0314161bu32, 0x03e0e2eau32, 0x0314161bu32, 0x038cf8f7u32,
+            0x03e0e2eau32, 0x03b3f6c0u32, 0x039b9ea4u32, 0x03e0e2eau32, 0x03e0e2eau32, 0x038cf8f7u32, 0x03a6dbffu32, 0x038cf8f7u32, 0x03e0e2eau32, 0x03e0e2eau32, 0x03e0e2eau32, 0x03b3f6c0u32, 0x03ffc0b9u32, 0x038cf8f7u32, 0x03e0e2eau32, 0x038cf8f7u32,
+        ))
+    }
+    if name == "nyxvamp-obsidian" {
+        return .Some(mk_palette(
+            0x03000a0fu32, 0x031e1e20u32, 0x03c0c0ceu32, 0x035e5a76u32, 0x03c0c0ceu32, 0x031e1e20u32, 0x03c0c0ceu32, 0x032e2e30u32, 0x03c0c0ceu32, 0x032e2e30u32, 0x03d8a080u32, 0x03000a0fu32, 0x03f28fadu32, 0x030e0e10u32, 0x03f5c2e7u32,
+            0x03f5c2e7u32, 0x038fbf8fu32, 0x035e5a76u32, 0x03f28fadu32, 0x03a0a0d0u32, 0x037fafd7u32, 0x03c0c0ceu32, 0x03c0c0ceu32, 0x03f28fadu32, 0x03c0c0ceu32, 0x03c0c0ceu32, 0x0386ba75u32, 0x03d78284u32, 0x037fafd7u32, 0x03f5c2e7u32, 0x03f5c2e7u32,
+        ))
+    }
+    if name == "nyxvamp-radiance" {
+        return .Some(mk_palette(
+            0x03f7f7ffu32, 0x03e8e8f0u32, 0x031e1e2eu32, 0x035a5570u32, 0x031e1e2eu32, 0x03e8e8f0u32, 0x031e1e2eu32, 0x03e8d5ffu32, 0x031e1e2eu32, 0x03e8d5ffu32, 0x03c2410cu32, 0x03f8f8f8u32, 0x039655ffu32, 0x03f7f7ffu32, 0x03005f87u32,
+            0x039655ffu32, 0x03b8860bu32, 0x035a5570u32, 0x039f1239u32, 0x036b46c1u32, 0x03005f87u32, 0x031e1e2eu32, 0x031e1e2eu32, 0x039f1239u32, 0x034a4560u32, 0x031e1e2eu32, 0x03a6da95u32, 0x03e78284u32, 0x03005f87u32, 0x039655ffu32, 0x031e1e2eu32,
+        ))
+    }
+    if name == "nyxvamp-transparent" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x031e1e2eu32, 0x03d9e0eeu32, 0x036e6a86u32, 0x03d9e0eeu32, 0x031e1e2eu32, 0x03d9e0eeu32, 0x03dda0ddu32, 0x03111111u32, 0x03483d8bu32, 0x03f8bd96u32, 0x03111111u32, 0x03f5c2e7u32, 0x031e1e2eu32, 0x0396cdfbu32,
+            0x03f5c2e7u32, 0x03abe9b3u32, 0x036e6a86u32, 0x03f28fadu32, 0x03c9cbffu32, 0x0396cdfbu32, 0x03d9e0eeu32, 0x03d9e0eeu32, 0x03f28fadu32, 0x03d9e0eeu32, 0x03d9e0eeu32, 0x03a6da95u32, 0x03e78284u32, 0x0396cdfbu32, 0x03f5c2e7u32, 0x03f5c2e7u32,
+        ))
+    }
+    if name == "nyxvamp-veil" {
+        return .Some(mk_palette(
+            0x031e1e2eu32, 0x031e1e2eu32, 0x03d9e0eeu32, 0x036e6a86u32, 0x03d9e0eeu32, 0x032e2e3eu32, 0x03d9e0eeu32, 0x03494d64u32, 0x03d9e0eeu32, 0x03494d64u32, 0x03f8bd96u32, 0x031e1e2eu32, 0x03f5c2e7u32, 0x031e1e2eu32, 0x0396cdfbu32,
+            0x03f5c2e7u32, 0x03abe9b3u32, 0x036e6a86u32, 0x03f28fadu32, 0x03c9cbffu32, 0x0396cdfbu32, 0x03d9e0eeu32, 0x03d9e0eeu32, 0x03f28fadu32, 0x03d9e0eeu32, 0x03d9e0eeu32, 0x03a6da95u32, 0x03e78284u32, 0x0396cdfbu32, 0x03f5c2e7u32, 0x03f5c2e7u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_o(name: str) -> Option<RawThemePalette> {
+    if name == "one-light" {
+        return .Some(mk_palette(
+            0x03fafafau32, 0x03f0f0f1u32, 0x03383a42u32, 0x039d9d9fu32, 0x03d0d0d4u32, 0x03e5e5e6u32, 0x03383a42u32, 0x034078f2u32, 0x03fafafau32, 0x03d7dae0u32, 0x03c18401u32, 0x03fafafau32, 0x03383a42u32, 0x03fafafau32, 0x03a626a4u32,
+            0x03a626a4u32, 0x0350a14fu32, 0x03a0a1a7u32, 0x03986801u32, 0x03c18401u32, 0x034078f2u32, 0x03e45649u32, 0x03986801u32, 0x03986801u32, 0x030184bcu32, 0x03696c77u32, 0x0350a14fu32, 0x03e45649u32, 0x030184bcu32, 0x034078f2u32, 0x03a626a4u32,
+        ))
+    }
+    if name == "ocean-space" {
+        return .Some(mk_palette(
+            0x030f111au32, 0x030f111au32, 0x03d5ced9u32, 0x036e7178u32, 0x036e7178u32, 0x0300b491u32, 0x030f111au32, 0x0300b491u32, 0x030f111au32, 0x03414a5bu32, 0x03f92672u32, 0x030f111au32, 0x03d5d5d5u32, 0x030f111au32, 0x0392969fu32,
+            0x03c74dedu32, 0x0314b37du32, 0x036e7178u32, 0x03f39c12u32, 0x03f39c12u32, 0x03f2f27au32, 0x0387d3f8u32, 0x0387d3f8u32, 0x03e25822u32, 0x03e25822u32, 0x03d5ced9u32, 0x0314b37du32, 0x03e25822u32, 0x033a75c4u32, 0x03f92672u32, 0x03c74dedu32,
+        ))
+    }
+    if name == "omicron_dark" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x03333333u32, 0x03ccccccu32, 0x03999999u32, 0x03999999u32, 0x03111111u32, 0x03ccccccu32, 0x03ccccccu32, 0x03000000u32, 0x03aaaaaau32, 0x03ffffffu32, 0x03000000u32, 0x03ffffffu32, 0x03000000u32, 0x03ccccccu32,
+            0x03ccccccu32, 0x0300dd77u32, 0x03cc77ccu32, 0x0300dd77u32, 0x03ccccccu32, 0x03ccccccu32, 0x03ccccccu32, 0x03eedd33u32, 0x0300dd77u32, 0x03999999u32, 0x03999999u32, 0x0333aa33u32, 0x03bb3333u32, 0x030077ffu32, 0x03ccccccu32, 0x0311aaffu32,
+        ))
+    }
+    if name == "omicron_light" {
+        return .Some(mk_palette(
+            0x03eeeeeeu32, 0x03ccccccu32, 0x03333333u32, 0x03666666u32, 0x03666666u32, 0x03ddddddu32, 0x03333333u32, 0x03333333u32, 0x03f8f8f8u32, 0x03555555u32, 0x03000000u32, 0x03f8f8f8u32, 0x03000000u32, 0x03ffffffu32, 0x03333333u32,
+            0x03333333u32, 0x03009933u32, 0x03770077u32, 0x03009933u32, 0x03333333u32, 0x03333333u32, 0x03333333u32, 0x03bbaa00u32, 0x03009933u32, 0x03666666u32, 0x03666666u32, 0x03007700u32, 0x03880000u32, 0x030066aau32, 0x03333333u32, 0x0300aaffu32,
+        ))
+    }
+    if name == "onedark" {
+        return .Some(mk_palette(
+            0x03282c34u32, 0x033e4452u32, 0x03abb2bfu32, 0x034b5263u32, 0x033e4452u32, 0x032c323cu32, 0x03abb2bfu32, 0x0361afefu32, 0x032c323cu32, 0x035c6370u32, 0x0361afefu32, 0x03282c34u32, 0x03abb2bfu32, 0x03282c34u32, 0x03e06c75u32,
+            0x03e06c75u32, 0x0398c379u32, 0x035c6370u32, 0x03d19a66u32, 0x03e5c07bu32, 0x0361afefu32, 0x03e06c75u32, 0x03e06c75u32, 0x0356b6c2u32, 0x03c678ddu32, 0x03abb2bfu32, 0x0398c379u32, 0x03e06c75u32, 0x0361afefu32, 0x03e06c75u32, 0x03c678ddu32,
+        ))
+    }
+    if name == "onedark_vibrant" {
+        return .Some(mk_palette(
+            0x03282c34u32, 0x0321252bu32, 0x03e6efffu32, 0x038691a8u32, 0x033e4452u32, 0x0321252bu32, 0x03e6efffu32, 0x033fb8ffu32, 0x03282c34u32, 0x03e455ffu32, 0x03e455ffu32, 0x03282c34u32, 0x03ffd93du32, 0x03282c34u32, 0x03e455ffu32,
+            0x03ff6ba7u32, 0x036ee76eu32, 0x03c5d1e4u32, 0x03ffd93du32, 0x03ffd93du32, 0x033fb8ffu32, 0x03e6efffu32, 0x03ff9f40u32, 0x03ff9f40u32, 0x03ff6ba7u32, 0x03e6efffu32, 0x036ee76eu32, 0x03ff6ba7u32, 0x033fb8ffu32, 0x033fb8ffu32, 0x033fb8ffu32,
+        ))
+    }
+    if name == "onedarker" {
+        return .Some(mk_palette(
+            0x0316181au32, 0x03252d30u32, 0x03abb2bfu32, 0x03282c34u32, 0x03252d30u32, 0x032c323cu32, 0x03abb2bfu32, 0x03519fdfu32, 0x032c323cu32, 0x03252d30u32, 0x03519fdfu32, 0x0316181au32, 0x03abb2bfu32, 0x0316181au32, 0x03b668cdu32,
+            0x03b668cdu32, 0x037da869u32, 0x03636c6eu32, 0x03d19a66u32, 0x03d5b06bu32, 0x03abb2bfu32, 0x03519fdfu32, 0x03d05c65u32, 0x03d19a66u32, 0x03abb2bfu32, 0x03abb2bfu32, 0x037da869u32, 0x03d05c65u32, 0x03519fdfu32, 0x03d05c65u32, 0x03b668cdu32,
+        ))
+    }
+    if name == "onedarker_vibrant" {
+        return .Some(mk_palette(
+            0x0316181au32, 0x0312100eu32, 0x03d5dae6u32, 0x037a8590u32, 0x03252d30u32, 0x03252d30u32, 0x03d5dae6u32, 0x031abde0u32, 0x0316181au32, 0x03d147ffu32, 0x03d147ffu32, 0x0316181au32, 0x03e8d154u32, 0x0316181au32, 0x03d147ffu32,
+            0x03ff5d8fu32, 0x035dd75du32, 0x03b4bcc8u32, 0x03e8d154u32, 0x03e8d154u32, 0x032fa5f0u32, 0x03d5dae6u32, 0x03ff8f35u32, 0x03ff8f35u32, 0x03ff5d8fu32, 0x03d5dae6u32, 0x035dd75du32, 0x03ff5d8fu32, 0x032fa5f0u32, 0x032fa5f0u32, 0x032fa5f0u32,
+        ))
+    }
+    if name == "onelight" {
+        return .Some(mk_palette(
+            0x03fafafau32, 0x03eeeeeeu32, 0x03282c34u32, 0x039e9e9eu32, 0x039e9e9eu32, 0x03e0e0e0u32, 0x03282c34u32, 0x030091eau32, 0x03fafafau32, 0x03e0e0e0u32, 0x03282c34u32, 0x03fafafau32, 0x03282c34u32, 0x03fafafau32, 0x035c6370u32,
+            0x03b500a9u32, 0x0324a443u32, 0x035c6370u32, 0x03795548u32, 0x03d35400u32, 0x030061ffu32, 0x03c2185bu32, 0x03d50000u32, 0x030086c1u32, 0x03d50000u32, 0x03282c34u32, 0x0324a443u32, 0x03d50000u32, 0x030061ffu32, 0x03d50000u32, 0x03b500a9u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_p(name: str) -> Option<RawThemePalette> {
+    if name == "papercolor-dark" {
+        return .Some(mk_palette(
+            0x031c1c1cu32, 0x03303030u32, 0x03d0d0d0u32, 0x03585858u32, 0x035f8787u32, 0x035f8787u32, 0x031c1c1cu32, 0x038787afu32, 0x03000000u32, 0x038787afu32, 0x03c6c6c6u32, 0x031c1c1cu32, 0x03d0d0d0u32, 0x031c1c1cu32, 0x03808080u32,
+            0x03afd700u32, 0x03d7af5fu32, 0x03808080u32, 0x03ff5fafu32, 0x03afd700u32, 0x03d0d0d0u32, 0x03d0d0d0u32, 0x03d0d0d0u32, 0x03ff5fafu32, 0x035fafd7u32, 0x03d0d0d0u32, 0x0387d700u32, 0x03af005fu32, 0x03ff8700u32, 0x03ffaf00u32, 0x03d0d0d0u32,
+        ))
+    }
+    if name == "papercolor-light" {
+        return .Some(mk_palette(
+            0x03eeeeeeu32, 0x03d0d0d0u32, 0x03444444u32, 0x03b2b2b2u32, 0x03005f87u32, 0x03005f87u32, 0x03e4e4e4u32, 0x030087afu32, 0x03eeeeeeu32, 0x030087afu32, 0x03005f87u32, 0x03f8f8f8u32, 0x03444444u32, 0x03eeeeeeu32, 0x03878787u32,
+            0x03d70087u32, 0x035f8700u32, 0x03878787u32, 0x03d75f00u32, 0x03d70087u32, 0x03444444u32, 0x03444444u32, 0x03444444u32, 0x03d75f00u32, 0x030087afu32, 0x03444444u32, 0x03008700u32, 0x03af0000u32, 0x0300af5fu32, 0x03d75f00u32, 0x03444444u32,
+        ))
+    }
+    if name == "peachpuff" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x01000000u32, 0x01000000u32, 0x01000003u32, 0x01000003u32, 0x0100000eu32, 0x01000000u32, 0x01000006u32, 0x01000000u32, 0x01000008u32, 0x01000007u32, 0x01000000u32, 0x01000007u32, 0x01000000u32, 0x01000003u32,
+            0x01000003u32, 0x01000001u32, 0x0100000au32, 0x01000001u32, 0x01000002u32, 0x01000006u32, 0x0100000fu32, 0x0100000fu32, 0x0100000fu32, 0x01000003u32, 0x01000000u32, 0x0100000au32, 0x01000009u32, 0x0100000cu32, 0x0100000du32, 0x0100000du32,
+        ))
+    }
+    if name == "penumbra+" {
+        return .Some(mk_palette(
+            0x0324272bu32, 0x03181b1fu32, 0x039e9e9eu32, 0x03636363u32, 0x039e9e9eu32, 0x039e9e9eu32, 0x0324272bu32, 0x0361a3e6u32, 0x0324272bu32, 0x033e4044u32, 0x039ca748u32, 0x0324272bu32, 0x039e9e9eu32, 0x0324272bu32, 0x03d080b6u32,
+            0x03d080b6u32, 0x039ca748u32, 0x03636363u32, 0x0300b3c2u32, 0x0350b584u32, 0x0361a3e6u32, 0x039e9e9eu32, 0x039e9e9eu32, 0x03a48fe1u32, 0x03d080b6u32, 0x039e9e9eu32, 0x0350b584u32, 0x03df7f78u32, 0x039e9e9eu32, 0x03cececeu32, 0x03d080b6u32,
+        ))
+    }
+    if name == "poimandres" {
+        return .Some(mk_palette(
+            0x031b1e28u32, 0x0320232du32, 0x03a6accdu32, 0x03404559u32, 0x03a6accdu32, 0x0330354au32, 0x03e4f0fbu32, 0x03a6accdu32, 0x031b1e28u32, 0x0330354au32, 0x03fffac2u32, 0x031b1e28u32, 0x03a6accdu32, 0x031b1e28u32, 0x035de4c7u32,
+            0x035de4c7u32, 0x035de4c7u32, 0x036c7494u32, 0x035de4c7u32, 0x0398a0c2u32, 0x03add7ffu32, 0x03e4f0fbu32, 0x03e4f0fbu32, 0x035de4c7u32, 0x0391b4d5u32, 0x03a6accdu32, 0x035fb3a1u32, 0x03d0679du32, 0x03add7ffu32, 0x035de4c7u32, 0x037390aau32,
+        ))
+    }
+    if name == "poimandres_storm" {
+        return .Some(mk_palette(
+            0x03252b37u32, 0x032a303cu32, 0x03a6accdu32, 0x034f576du32, 0x03a6accdu32, 0x033d455cu32, 0x03e4f0fbu32, 0x03a6accdu32, 0x03252b37u32, 0x033d455cu32, 0x03fffac2u32, 0x03252b37u32, 0x03a6accdu32, 0x03252b37u32, 0x035de4c7u32,
+            0x035de4c7u32, 0x035de4c7u32, 0x03818caeu32, 0x035de4c7u32, 0x0398a2c4u32, 0x03add7ffu32, 0x03e4f0fbu32, 0x03e4f0fbu32, 0x035de4c7u32, 0x0391b4d5u32, 0x03a6accdu32, 0x035fb3a1u32, 0x03d0679du32, 0x03add7ffu32, 0x035de4c7u32, 0x037390aau32,
+        ))
+    }
+    if name == "pop-dark" {
+        return .Some(mk_palette(
+            0x033e3b39u32, 0x032b2928u32, 0x03dededeu32, 0x039a9a9au32, 0x032b2928u32, 0x034c4643u32, 0x03dededeu32, 0x034b4845u32, 0x03ffd68au32, 0x034aaad6u32, 0x034aaad6u32, 0x033e3b39u32, 0x03fdaf1fu32, 0x03000000u32, 0x03fdc33bu32,
+            0x038deef9u32, 0x0373c48fu32, 0x03a0b4a7u32, 0x03f78c6cu32, 0x03f78c6cu32, 0x038deef9u32, 0x03ffd68au32, 0x03ffffffu32, 0x03ddffddu32, 0x03fdc33bu32, 0x036dd2fau32, 0x034dd44du32, 0x03dd4d4du32, 0x032b2928u32, 0x0373c48fu32, 0x0339b7c7u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_q(name: str) -> Option<RawThemePalette> {
+    if name == "quiet_light" {
+        return .Some(mk_palette(
+            0x03f5f5f5u32, 0x03ffffffu32, 0x03333333u32, 0x036d705bu32, 0x03a8a8a8u32, 0x03705697u32, 0x03ffffffu32, 0x03f5f5f5u32, 0x03333333u32, 0x03c9d0d9u32, 0x03b58900u32, 0x03111111u32, 0x0354494bu32, 0x03f5f5f5u32, 0x03705697u32,
+            0x034b69c6u32, 0x03448c27u32, 0x03aaaaaau32, 0x039c5d27u32, 0x037a3e9du32, 0x03aa3731u32, 0x03333333u32, 0x03333333u32, 0x039c5d27u32, 0x03777777u32, 0x03777777u32, 0x03448c27u32, 0x03c73d20u32, 0x034b69c6u32, 0x03aa3731u32, 0x03448c27u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_r(name: str) -> Option<RawThemePalette> {
+    if name == "rose-pine" {
+        return .Some(mk_palette(
+            0x03191724u32, 0x031f1d2eu32, 0x03e0def4u32, 0x036e6a86u32, 0x03403d52u32, 0x0326233au32, 0x03e0def4u32, 0x03c4a7e7u32, 0x03191724u32, 0x03403d52u32, 0x03f6c177u32, 0x03191724u32, 0x03e0def4u32, 0x03191724u32, 0x03ebbcbau32,
+            0x0331748fu32, 0x03f6c177u32, 0x036e6a86u32, 0x03ebbcbau32, 0x039ccfd8u32, 0x03ebbcbau32, 0x039ccfd8u32, 0x03c4a7e7u32, 0x03eb6f92u32, 0x03908caau32, 0x03908caau32, 0x039ccfd8u32, 0x03eb6f92u32, 0x03c4a7e7u32, 0x03c4a7e7u32, 0x03f6c177u32,
+        ))
+    }
+    if name == "rasmus" {
+        return .Some(mk_palette(
+            0x031a1a19u32, 0x03222221u32, 0x03d1d1d1u32, 0x033a3a39u32, 0x032a2a29u32, 0x032a2a29u32, 0x03b6b6b5u32, 0x03323231u32, 0x03d1d1d1u32, 0x03323231u32, 0x03ffdeaau32, 0x031a1a19u32, 0x033a3a39u32, 0x03d1d1d1u32, 0x03d1d1d1u32,
+            0x038db4d4u32, 0x037bb099u32, 0x036a6a69u32, 0x03de9bc8u32, 0x03eaeaeau32, 0x03d1d1d1u32, 0x03d1d1d1u32, 0x03eaeaeau32, 0x03d1d1d1u32, 0x03ffc591u32, 0x03767675u32, 0x037aae98u32, 0x03ffafa5u32, 0x03a6cdedu32, 0x03d1d1d1u32, 0x038db4d4u32,
+        ))
+    }
+    if name == "rose_pine" {
+        return .Some(mk_palette(
+            0x03191724u32, 0x031f1d2eu32, 0x03e0def4u32, 0x036e6a86u32, 0x0326233au32, 0x031f1d2eu32, 0x03908caau32, 0x0326233au32, 0x03e0def4u32, 0x03403d52u32, 0x03e0def4u32, 0x03191724u32, 0x036e6a86u32, 0x03e0def4u32, 0x03524f67u32,
+            0x0331748fu32, 0x03f6c177u32, 0x036e6a86u32, 0x03f6c177u32, 0x039ccfd8u32, 0x03ebbcbau32, 0x039ccfd8u32, 0x03c4a7e7u32, 0x039ccfd8u32, 0x03908caau32, 0x03908caau32, 0x039ccfd8u32, 0x03eb6f92u32, 0x039ccfd8u32, 0x03c4a7e7u32, 0x03e0def4u32,
+        ))
+    }
+    if name == "rose_pine_dawn" {
+        return .Some(mk_palette(
+            0x03faf4edu32, 0x03fffaf3u32, 0x03575279u32, 0x039893a5u32, 0x03f2e9e1u32, 0x03fffaf3u32, 0x03797593u32, 0x03f2e9e1u32, 0x03575279u32, 0x03dfdad9u32, 0x03575279u32, 0x03f8f8f8u32, 0x039893a5u32, 0x03111111u32, 0x03cecacdu32,
+            0x03286983u32, 0x03ea9d34u32, 0x039893a5u32, 0x03ea9d34u32, 0x0356949fu32, 0x03d7827eu32, 0x0356949fu32, 0x03907aa9u32, 0x0356949fu32, 0x03797593u32, 0x03797593u32, 0x0356949fu32, 0x03b4637au32, 0x0356949fu32, 0x03907aa9u32, 0x03575279u32,
+        ))
+    }
+    if name == "rose_pine_moon" {
+        return .Some(mk_palette(
+            0x03232136u32, 0x032a273fu32, 0x03e0def4u32, 0x036e6a86u32, 0x03393552u32, 0x032a273fu32, 0x03908caau32, 0x03393552u32, 0x03e0def4u32, 0x0344415au32, 0x03e0def4u32, 0x03232136u32, 0x036e6a86u32, 0x03e0def4u32, 0x0356526eu32,
+            0x033e8fb0u32, 0x03f6c177u32, 0x036e6a86u32, 0x03f6c177u32, 0x039ccfd8u32, 0x03ea9a97u32, 0x039ccfd8u32, 0x03c4a7e7u32, 0x039ccfd8u32, 0x03908caau32, 0x03908caau32, 0x039ccfd8u32, 0x03eb6f92u32, 0x039ccfd8u32, 0x03c4a7e7u32, 0x03e0def4u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_s(name: str) -> Option<RawThemePalette> {
+    if name == "seoul256-dark" {
+        return .Some(mk_palette(
+            0x033a3a3au32, 0x03303030u32, 0x03d0d0d0u32, 0x0387875fu32, 0x03d0d0d0u32, 0x03d7d7afu32, 0x03875f5fu32, 0x03875f5fu32, 0x03d0d0d0u32, 0x03005f5fu32, 0x03d8af5fu32, 0x033a3a3au32, 0x03d0d0d0u32, 0x033a3a3au32, 0x03d75f87u32,
+            0x03d75f87u32, 0x0387afafu32, 0x035f875fu32, 0x03ffd787u32, 0x03d8af5fu32, 0x03d7d7afu32, 0x03d0d0d0u32, 0x03d0d0d0u32, 0x035fafafu32, 0x03d7d787u32, 0x03af875fu32, 0x0387af87u32, 0x03d7005fu32, 0x035f5f87u32, 0x03d7afafu32, 0x03af5f87u32,
+        ))
+    }
+    if name == "seoul256-dark-hard" {
+        return .Some(mk_palette(
+            0x031c1c1cu32, 0x03121212u32, 0x03d0d0d0u32, 0x0387875fu32, 0x03d0d0d0u32, 0x03d7d7afu32, 0x03875f5fu32, 0x03875f5fu32, 0x03d0d0d0u32, 0x03005f5fu32, 0x03d70000u32, 0x03f8f8f8u32, 0x03d0d0d0u32, 0x031c1c1cu32, 0x03d75f87u32,
+            0x03d75f87u32, 0x0387afafu32, 0x035f875fu32, 0x03ffd787u32, 0x03d8af5fu32, 0x03d7d7afu32, 0x03d0d0d0u32, 0x03d0d0d0u32, 0x035fafafu32, 0x03d7d787u32, 0x03af875fu32, 0x0387af87u32, 0x03d7005fu32, 0x035f5f87u32, 0x03d7afafu32, 0x03af5f87u32,
+        ))
+    }
+    if name == "seoul256-dark-soft" {
+        return .Some(mk_palette(
+            0x034e4e4eu32, 0x03444444u32, 0x03d0d0d0u32, 0x0387875fu32, 0x03d0d0d0u32, 0x03d7d7afu32, 0x03875f5fu32, 0x03875f5fu32, 0x03d0d0d0u32, 0x03005f5fu32, 0x03d8af5fu32, 0x034e4e4eu32, 0x03d0d0d0u32, 0x034e4e4eu32, 0x03d75f87u32,
+            0x03d75f87u32, 0x0387afafu32, 0x035f875fu32, 0x03ffd787u32, 0x03d8af5fu32, 0x03d7d7afu32, 0x03d0d0d0u32, 0x03d0d0d0u32, 0x035fafafu32, 0x03d7d787u32, 0x03af875fu32, 0x0387af87u32, 0x03d7005fu32, 0x035f5f87u32, 0x03d7afafu32, 0x03af5f87u32,
+        ))
+    }
+    if name == "seoul256-light" {
+        return .Some(mk_palette(
+            0x03dadadau32, 0x03d0d0d0u32, 0x0314161bu32, 0x0387875fu32, 0x03d0d0d0u32, 0x03d7d7afu32, 0x03875f5fu32, 0x03875f5fu32, 0x03d0d0d0u32, 0x03afd7d7u32, 0x03d70000u32, 0x03f8f8f8u32, 0x033a3a3au32, 0x03dadadau32, 0x03d75f87u32,
+            0x03d75f87u32, 0x03008787u32, 0x035f875fu32, 0x03875f5fu32, 0x03875f00u32, 0x035f5f00u32, 0x0314161bu32, 0x0314161bu32, 0x035fafafu32, 0x03875f00u32, 0x03875f00u32, 0x0387af87u32, 0x03d7005fu32, 0x035f875fu32, 0x03d7afafu32, 0x03af5f87u32,
+        ))
+    }
+    if name == "seoul256-light-hard" {
+        return .Some(mk_palette(
+            0x03eeeeeeu32, 0x03e4e4e4u32, 0x0314161bu32, 0x0387875fu32, 0x03d0d0d0u32, 0x03d7d7afu32, 0x03875f5fu32, 0x03875f5fu32, 0x03d0d0d0u32, 0x03afd7d7u32, 0x03d70000u32, 0x03f8f8f8u32, 0x033a3a3au32, 0x03eeeeeeu32, 0x03d75f87u32,
+            0x03d75f87u32, 0x03008787u32, 0x035f875fu32, 0x03875f5fu32, 0x03875f00u32, 0x035f5f00u32, 0x0314161bu32, 0x0314161bu32, 0x035fafafu32, 0x03875f00u32, 0x03875f00u32, 0x0387af87u32, 0x03d7005fu32, 0x035f875fu32, 0x03d7afafu32, 0x03af5f87u32,
+        ))
+    }
+    if name == "seoul256-light-soft" {
+        return .Some(mk_palette(
+            0x03d0d0d0u32, 0x03c6c6c6u32, 0x0314161bu32, 0x0387875fu32, 0x0387875fu32, 0x03d7d7afu32, 0x03875f5fu32, 0x03875f5fu32, 0x03d0d0d0u32, 0x03afd7d7u32, 0x03d70000u32, 0x03f8f8f8u32, 0x033a3a3au32, 0x03d0d0d0u32, 0x03d75f87u32,
+            0x03d75f87u32, 0x03008787u32, 0x035f875fu32, 0x03875f5fu32, 0x03875f00u32, 0x035f5f00u32, 0x0314161bu32, 0x0314161bu32, 0x035fafafu32, 0x03875f00u32, 0x03875f00u32, 0x0387af87u32, 0x03d7005fu32, 0x035f875fu32, 0x03d7afafu32, 0x03af5f87u32,
+        ))
+    }
+    if name == "serika-dark" {
+        return .Some(mk_palette(
+            0x03323437u32, 0x03494c50u32, 0x03d1d0c5u32, 0x03e2b714u32, 0x03494c50u32, 0x0355585eu32, 0x03e1e1e3u32, 0x03e2b714u32, 0x03323437u32, 0x03e2b714u32, 0x03f3e0a1u32, 0x03323437u32, 0x03d1d0c5u32, 0x037e2a33u32, 0x037e2a33u32,
+            0x03e29da7u32, 0x03d1d0c5u32, 0x03646669u32, 0x03be9ec9u32, 0x03e2b714u32, 0x03bcd5a8u32, 0x03e2b714u32, 0x03e2b714u32, 0x03be9ec9u32, 0x03aaaeb3u32, 0x03aaaeb3u32, 0x03bcd5a8u32, 0x03ca4754u32, 0x03b9c2c6u32, 0x03be9ec9u32, 0x03e2b714u32,
+        ))
+    }
+    if name == "serika-light" {
+        return .Some(mk_palette(
+            0x03d1d0c5u32, 0x03797e86u32, 0x03323437u32, 0x039a7d0eu32, 0x03797e86u32, 0x03797e86u32, 0x03e1e1e3u32, 0x03e2b714u32, 0x03111111u32, 0x03aaaeb3u32, 0x03da3333u32, 0x03f8f8f8u32, 0x03aaaeb3u32, 0x03111111u32, 0x03791717u32,
+            0x03621d28u32, 0x03323437u32, 0x03646669u32, 0x035a4066u32, 0x039a7d0eu32, 0x033d5128u32, 0x039a7d0eu32, 0x039a7d0eu32, 0x035a4066u32, 0x03646669u32, 0x03aaaeb3u32, 0x0386b365u32, 0x03da3333u32, 0x03455054u32, 0x035a4066u32, 0x039a7d0eu32,
+        ))
+    }
+    if name == "sidra" {
+        return .Some(mk_palette(
+            0x03232323u32, 0x033b3b3du32, 0x03d3d3d3u32, 0x03747575u32, 0x03f1dca7u32, 0x03303030u32, 0x03d3d3d3u32, 0x01000008u32, 0x01000000u32, 0x0371797eu32, 0x03d3d3d3u32, 0x03232323u32, 0x03bd93f9u32, 0x03232323u32, 0x0350fa7bu32,
+            0x03d37a78u32, 0x03a9dc76u32, 0x03646f69u32, 0x0386c1b9u32, 0x03efbe4cu32, 0x03fad566u32, 0x03ab9df2u32, 0x03f3f2ccu32, 0x03a5c4d4u32, 0x03f3f2ccu32, 0x03ffffffu32, 0x034f6f52u32, 0x03b80000u32, 0x03f1fa8cu32, 0x03ff69b4u32, 0x03b294bbu32,
+        ))
+    }
+    if name == "snazzy" {
+        return .Some(mk_palette(
+            0x03282a36u32, 0x0321222cu32, 0x03eff0ebu32, 0x03a39e9bu32, 0x03eff0ebu32, 0x0321222cu32, 0x03eff0ebu32, 0x035af78eu32, 0x03282a36u32, 0x03800049u32, 0x035af78eu32, 0x03282a36u32, 0x039aedfeu32, 0x03282a36u32, 0x0357c7ffu32,
+            0x03ff6ac1u32, 0x03f3f99du32, 0x03a39e9bu32, 0x039aedfeu32, 0x03b1d7c7u32, 0x035af78eu32, 0x03c9c5fbu32, 0x0357c7ffu32, 0x03bd93f9u32, 0x03f97c7cu32, 0x03ff6ac1u32, 0x035af78eu32, 0x03ff5c57u32, 0x0357c7ffu32, 0x03bd93f9u32, 0x03f3f99du32,
+        ))
+    }
+    if name == "solarized_dark" {
+        return .Some(mk_palette(
+            0x03002b36u32, 0x03073642u32, 0x0393a1a1u32, 0x03839496u32, 0x03fdf6e3u32, 0x03839496u32, 0x03002b36u32, 0x03eee8d5u32, 0x03073642u32, 0x032c4f59u32, 0x03657b83u32, 0x03111111u32, 0x0393a1a1u32, 0x03002b36u32, 0x032aa198u32,
+            0x03859900u32, 0x032aa198u32, 0x03586e75u32, 0x032aa198u32, 0x03b58900u32, 0x03268bd2u32, 0x036c71c4u32, 0x032aa198u32, 0x032aa198u32, 0x03859900u32, 0x03859900u32, 0x03859900u32, 0x03dc322fu32, 0x03268bd2u32, 0x03268bd2u32, 0x03d33682u32,
+        ))
+    }
+    if name == "solarized_light" {
+        return .Some(mk_palette(
+            0x03fdf6e3u32, 0x03eee8d5u32, 0x03586e75u32, 0x03657b83u32, 0x03002b36u32, 0x03657b83u32, 0x03fdf6e3u32, 0x03073642u32, 0x03eee8d5u32, 0x03c5c8bdu32, 0x03dc322fu32, 0x03f8f8f8u32, 0x03586e75u32, 0x03fdf6e3u32, 0x032aa198u32,
+            0x03859900u32, 0x032aa198u32, 0x0393a1a1u32, 0x032aa198u32, 0x03b58900u32, 0x03268bd2u32, 0x036c71c4u32, 0x032aa198u32, 0x032aa198u32, 0x03859900u32, 0x03859900u32, 0x03859900u32, 0x03dc322fu32, 0x03268bd2u32, 0x03268bd2u32, 0x03d33682u32,
+        ))
+    }
+    if name == "sonokai" {
+        return .Some(mk_palette(
+            0x032c2e34u32, 0x03363944u32, 0x03e2e2e3u32, 0x037f8490u32, 0x037f8490u32, 0x033b3e48u32, 0x03e2e2e3u32, 0x039ed072u32, 0x032c2e34u32, 0x03414550u32, 0x03e7c664u32, 0x032c2e34u32, 0x03e2e2e3u32, 0x032c2e34u32, 0x037f8490u32,
+            0x03fc5d7cu32, 0x03e7c664u32, 0x037f8490u32, 0x03b39df3u32, 0x0376cce0u32, 0x039ed072u32, 0x03f39660u32, 0x03e2e2e3u32, 0x03e2e2e3u32, 0x03fc5d7cu32, 0x037f8490u32, 0x039ed072u32, 0x03fc5d7cu32, 0x039ed072u32, 0x03fc5d7cu32, 0x03b39df3u32,
+        ))
+    }
+    if name == "spacebones_light" {
+        return .Some(mk_palette(
+            0x03fbf8efu32, 0x03efeae9u32, 0x03655370u32, 0x03b4c6cbu32, 0x03b4c6cbu32, 0x03d1dcdfu32, 0x03655370u32, 0x03d1dcdfu32, 0x03655370u32, 0x03d3d3e7u32, 0x03da8b55u32, 0x03111111u32, 0x03655370u32, 0x03fbf8efu32, 0x033a81c3u32,
+            0x033a81c3u32, 0x032d9574u32, 0x03a49da5u32, 0x036c3163u32, 0x036c3163u32, 0x03715ab1u32, 0x03002db3u32, 0x037590dbu32, 0x036c3163u32, 0x03ba2f59u32, 0x036c3163u32, 0x032d9574u32, 0x03ba2f59u32, 0x033a81c3u32, 0x033a81c3u32, 0x03a31db1u32,
+        ))
+    }
+    if name == "starlight" {
+        return .Some(mk_palette(
+            0x03242424u32, 0x03353535u32, 0x03e6e6e6u32, 0x03929292u32, 0x03353535u32, 0x03353535u32, 0x03e6e6e6u32, 0x03929292u32, 0x03ffffffu32, 0x0324acd4u32, 0x0324acd4u32, 0x03242424u32, 0x03e9e836u32, 0x031e1e1eu32, 0x03e6e6e6u32,
+            0x035dc5f8u32, 0x03e9e836u32, 0x03929292u32, 0x0324dfc4u32, 0x0324dfc4u32, 0x0335d450u32, 0x03feabf2u32, 0x03feabf2u32, 0x0324dfc4u32, 0x035dc5f8u32, 0x03c9c9c9u32, 0x0335d450u32, 0x03ff4d51u32, 0x035dc5f8u32, 0x03ffffffu32, 0x03feabf2u32,
+        ))
+    }
+    if name == "sunset" {
+        return .Some(mk_palette(
+            0x03111111u32, 0x03111111u32, 0x03eeeeeeu32, 0x03222222u32, 0x03222222u32, 0x03222222u32, 0x03eeeeeeu32, 0x03333333u32, 0x03eeeeeeu32, 0x03333333u32, 0x03ee1111u32, 0x03111111u32, 0x03777777u32, 0x03111111u32, 0x03eeee11u32,
+            0x03eeee11u32, 0x0366cc33u32, 0x03777777u32, 0x03997755u32, 0x03aacc77u32, 0x03eebb77u32, 0x03eeaaaau32, 0x03ee7777u32, 0x03ee7711u32, 0x03775599u32, 0x03777777u32, 0x0366cc33u32, 0x03ee1111u32, 0x0377aaaau32, 0x03ee7711u32, 0x03aacc77u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_t(name: str) -> Option<RawThemePalette> {
+    if name == "tokyo-night" {
+        return .Some(mk_palette(
+            0x031a1b26u32, 0x0316161eu32, 0x03c0caf5u32, 0x03565f89u32, 0x033b4261u32, 0x0324283bu32, 0x03c0caf5u32, 0x037aa2f7u32, 0x031a1b26u32, 0x0333467cu32, 0x03e0af68u32, 0x031a1b26u32, 0x03c0caf5u32, 0x031a1b26u32, 0x03bb9af7u32,
+            0x03bb9af7u32, 0x039ece6au32, 0x03565f89u32, 0x03ff9e64u32, 0x032ac3deu32, 0x037aa2f7u32, 0x0373dacau32, 0x03e0af68u32, 0x03ff9e64u32, 0x0389ddffu32, 0x0389ddffu32, 0x039ece6au32, 0x03f7768eu32, 0x037dcfffu32, 0x037aa2f7u32, 0x03bb9af7u32,
+        ))
+    }
+    if name == "term16_dark" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x01000000u32, 0x0100000fu32, 0x01000008u32, 0x01000008u32, 0x01000008u32, 0x01000007u32, 0x0100000cu32, 0x01000000u32, 0x01000008u32, 0x0100000bu32, 0x01000000u32, 0x01000007u32, 0x01000000u32, 0x01000008u32,
+            0x0100000du32, 0x0100000au32, 0x01000007u32, 0x0100000bu32, 0x01000004u32, 0x0100000cu32, 0x0100000au32, 0x0100000bu32, 0x0100000bu32, 0x0100000cu32, 0x0100000fu32, 0x0100000au32, 0x01000009u32, 0x0100000eu32, 0x0100000cu32, 0x0100000cu32,
+        ))
+    }
+    if name == "term16_light" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x0100000fu32, 0x00000000u32, 0x01000008u32, 0x01000008u32, 0x0100000fu32, 0x00000000u32, 0x01000008u32, 0x0100000fu32, 0x01000007u32, 0x01000003u32, 0x01000000u32, 0x01000000u32, 0x0100000fu32, 0x01000008u32,
+            0x01000005u32, 0x01000002u32, 0x01000008u32, 0x01000003u32, 0x01000004u32, 0x01000004u32, 0x01000002u32, 0x01000001u32, 0x01000003u32, 0x01000004u32, 0x00000000u32, 0x01000002u32, 0x01000001u32, 0x01000004u32, 0x01000004u32, 0x01000004u32,
+        ))
+    }
+    if name == "tokyonight" {
+        return .Some(mk_palette(
+            0x031a1b26u32, 0x0316161eu32, 0x03c0caf5u32, 0x033b4261u32, 0x0315161eu32, 0x0316161eu32, 0x03a9b1d6u32, 0x03343a55u32, 0x03c0caf5u32, 0x03283457u32, 0x03ff9e64u32, 0x031a1b26u32, 0x03c0caf5u32, 0x031a1b26u32, 0x039d7cd8u32,
+            0x039d7cd8u32, 0x039ece6au32, 0x03565f89u32, 0x03ff9e64u32, 0x032ac3deu32, 0x037aa2f7u32, 0x0373dacau32, 0x03e0af68u32, 0x03ff9e64u32, 0x0389ddffu32, 0x0389ddffu32, 0x03449dabu32, 0x03914c54u32, 0x030db9d7u32, 0x037aa2f7u32, 0x031abc9cu32,
+        ))
+    }
+    if name == "tokyonight_day" {
+        return .Some(mk_palette(
+            0x03e1e2e7u32, 0x03e9e9ecu32, 0x033760bfu32, 0x03a8aecbu32, 0x03e9e9edu32, 0x03e9e9ecu32, 0x036172b0u32, 0x03b3b8d1u32, 0x03111111u32, 0x03c4c8dau32, 0x03b15c00u32, 0x03f8f8f8u32, 0x033760bfu32, 0x03e1e2e7u32, 0x037847bdu32,
+            0x037847bdu32, 0x03587539u32, 0x03848cb5u32, 0x03b15c00u32, 0x03188092u32, 0x032e7de9u32, 0x03387068u32, 0x038c6c3eu32, 0x03b15c00u32, 0x03006a83u32, 0x03006a83u32, 0x03aecde6u32, 0x03dfccd4u32, 0x0307879du32, 0x032e7de9u32, 0x03118c74u32,
+        ))
+    }
+    if name == "tokyonight_moon" {
+        return .Some(mk_palette(
+            0x03222436u32, 0x031e2030u32, 0x03c8d3f5u32, 0x033b4261u32, 0x031b1d2bu32, 0x031e2030u32, 0x03828bb8u32, 0x03363c58u32, 0x03c8d3f5u32, 0x032f334du32, 0x03ff966cu32, 0x03222436u32, 0x03c8d3f5u32, 0x03222436u32, 0x03fca7eau32,
+            0x03fca7eau32, 0x03c3e88du32, 0x03636da6u32, 0x03ff966cu32, 0x0365bcffu32, 0x0382aaffu32, 0x034fd6beu32, 0x03ffc777u32, 0x03ff966cu32, 0x0389ddffu32, 0x0389ddffu32, 0x03b8db87u32, 0x03e26a75u32, 0x030db9d7u32, 0x0382aaffu32, 0x034fd6beu32,
+        ))
+    }
+    if name == "tokyonight_storm" {
+        return .Some(mk_palette(
+            0x0324283bu32, 0x031f2335u32, 0x03c0caf5u32, 0x033b4261u32, 0x031d202fu32, 0x031f2335u32, 0x03a9b1d6u32, 0x03343a55u32, 0x03c0caf5u32, 0x03373d5au32, 0x03ff9e64u32, 0x0324283bu32, 0x03c0caf5u32, 0x0324283bu32, 0x039d7cd8u32,
+            0x039d7cd8u32, 0x039ece6au32, 0x03565f89u32, 0x03ff9e64u32, 0x032ac3deu32, 0x037aa2f7u32, 0x0373dacau32, 0x03e0af68u32, 0x03ff9e64u32, 0x0389ddffu32, 0x0389ddffu32, 0x03449dabu32, 0x03914c54u32, 0x030db9d7u32, 0x037aa2f7u32, 0x031abc9cu32,
+        ))
+    }
+    if name == "ttox" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x01000000u32, 0x0100000fu32, 0x01000008u32, 0x01000008u32, 0x01000000u32, 0x0100000fu32, 0x01000007u32, 0x01000000u32, 0x01000008u32, 0x01000000u32, 0x0100000fu32, 0x01000007u32, 0x01000000u32, 0x0100000fu32,
+            0x0100000fu32, 0x01000000u32, 0x01000000u32, 0x01000000u32, 0x0100000fu32, 0x0100000fu32, 0x0100000fu32, 0x01000000u32, 0x01000000u32, 0x0100000fu32, 0x0100000fu32, 0x01000002u32, 0x01000001u32, 0x01000000u32, 0x0100000fu32, 0x0100000fu32,
+        ))
+    }
+    if name == "ttox_soft" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x01000000u32, 0x0100000fu32, 0x01000008u32, 0x01000008u32, 0x01000000u32, 0x0100000fu32, 0x0100000fu32, 0x01000000u32, 0x01000008u32, 0x0100000bu32, 0x01000000u32, 0x01000007u32, 0x01000000u32, 0x0100000fu32,
+            0x0100000fu32, 0x0100000au32, 0x0100000du32, 0x0100000eu32, 0x0100000fu32, 0x0100000fu32, 0x0100000fu32, 0x0100000bu32, 0x0100000eu32, 0x0100000fu32, 0x0100000fu32, 0x01000002u32, 0x01000001u32, 0x0100000cu32, 0x0100000fu32, 0x0100000fu32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_v(name: str) -> Option<RawThemePalette> {
+    if name == "varua" {
+        return .Some(mk_palette(
+            0x03282828u32, 0x0332302fu32, 0x03dfbf8eu32, 0x03928374u32, 0x03928374u32, 0x0332302fu32, 0x03dfbf8eu32, 0x0345403du32, 0x03dfbf8eu32, 0x033c3836u32, 0x03e69875u32, 0x03282828u32, 0x03dfbf8eu32, 0x03282828u32, 0x03859289u32,
+            0x03d699b6u32, 0x03a7c080u32, 0x03928374u32, 0x03d699b6u32, 0x037fbbb3u32, 0x03a7c080u32, 0x03dfbf8eu32, 0x03dfbf8eu32, 0x03d699b6u32, 0x03e69875u32, 0x039da9a0u32, 0x03a7c080u32, 0x03e67e80u32, 0x0383c092u32, 0x03e67e80u32, 0x03d699b6u32,
+        ))
+    }
+    if name == "vesper" {
+        return .Some(mk_palette(
+            0x03101010u32, 0x031c1c1cu32, 0x03ffffffu32, 0x03505050u32, 0x03ffffffu32, 0x031c1c1cu32, 0x03ffffffu32, 0x03505050u32, 0x03ffffffu32, 0x03666666u32, 0x03ffc799u32, 0x03101010u32, 0x03aeafadu32, 0x03101010u32, 0x03ffffffu32,
+            0x03a0a0a0u32, 0x0399ffe4u32, 0x038b8b8bu32, 0x03ffc799u32, 0x03ffc799u32, 0x03ffc799u32, 0x03ffffffu32, 0x03a0a0a0u32, 0x03ffc799u32, 0x03a0a0a0u32, 0x03a0a0a0u32, 0x0399ffe4u32, 0x03ff8080u32, 0x03ffffffu32, 0x03ffc799u32, 0x0399ffe4u32,
+        ))
+    }
+    if name == "vesper-transparent" {
+        return .Some(mk_palette(
+            0x00000000u32, 0x031c1c1cu32, 0x03ffffffu32, 0x03505050u32, 0x03ffffffu32, 0x031c1c1cu32, 0x03ffffffu32, 0x03505050u32, 0x03ffffffu32, 0x03666666u32, 0x03ffc799u32, 0x03111111u32, 0x03aeafadu32, 0x03101010u32, 0x03ffffffu32,
+            0x03a0a0a0u32, 0x0399ffe4u32, 0x038b8b8bu32, 0x03ffc799u32, 0x03ffc799u32, 0x03ffc799u32, 0x03ffffffu32, 0x03a0a0a0u32, 0x03ffc799u32, 0x03a0a0a0u32, 0x03a0a0a0u32, 0x0399ffe4u32, 0x03ff8080u32, 0x03ffffffu32, 0x03ffc799u32, 0x0399ffe4u32,
+        ))
+    }
+    if name == "vim_dark_high_contrast" {
+        return .Some(mk_palette(
+            0x03000000u32, 0x033e4043u32, 0x03c1c9d2u32, 0x03c1c9d2u32, 0x03697386u32, 0x03602864u32, 0x03f0b4e4u32, 0x03602864u32, 0x03f0b4e4u32, 0x033e4043u32, 0x037fd3edu32, 0x03000000u32, 0x0385d996u32, 0x03000000u32, 0x031ea672u32,
+            0x03d97917u32, 0x03ed5f74u32, 0x03697386u32, 0x03ed5f74u32, 0x031ea672u32, 0x037fd3edu32, 0x03c1c9d2u32, 0x03d97917u32, 0x03ed5f74u32, 0x03d97917u32, 0x03c1c9d2u32, 0x031ea672u32, 0x03ed5f74u32, 0x03c1c9d2u32, 0x037fd3edu32, 0x03d97917u32,
+        ))
+    }
+    if name == "vintage" {
+        return .Some(mk_palette(
+            0x031f1f21u32, 0x033b3b3du32, 0x01000007u32, 0x03747575u32, 0x03f1dca7u32, 0x01000008u32, 0x01000000u32, 0x01000008u32, 0x01000000u32, 0x01000008u32, 0x0100000fu32, 0x01000000u32, 0x01000007u32, 0x031f1f21u32, 0x03a4a2b4u32,
+            0x03a4a2b4u32, 0x03d6a560u32, 0x01000007u32, 0x03b577b0u32, 0x03efbe4cu32, 0x03d08c60u32, 0x03778e61u32, 0x039b9b7au32, 0x03a5c4d4u32, 0x03d08c60u32, 0x0100000fu32, 0x034f6f52u32, 0x03b80000u32, 0x03ffcb69u32, 0x03de6468u32, 0x0380a552u32,
+        ))
+    }
+    if name == "voxed" {
+        return .Some(mk_palette(
+            0x031f1f21u32, 0x0325262bu32, 0x0100000fu32, 0x03b7afa8u32, 0x0100000fu32, 0x03b7afa8u32, 0x01000000u32, 0x038c8681u32, 0x0100000fu32, 0x038c8681u32, 0x036c6999u32, 0x03f8f8f8u32, 0x0100000fu32, 0x03706b68u32, 0x03ffcf56u32,
+            0x03ffcf56u32, 0x03e76b74u32, 0x038c8681u32, 0x03b784a3u32, 0x0100000cu32, 0x03b784a3u32, 0x03d5896fu32, 0x03d89182u32, 0x03dab785u32, 0x03458588u32, 0x0100000fu32, 0x037ddf64u32, 0x03f22b29u32, 0x03ffe74cu32, 0x03b784a3u32, 0x03ffcf56u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_w(name: str) -> Option<RawThemePalette> {
+    if name == "wolf-alabaster-dark" {
+        return .Some(mk_palette(
+            0x030e1415u32, 0x03252526u32, 0x03cececeu32, 0x038c8c8cu32, 0x038c8c8cu32, 0x03252526u32, 0x03cececeu32, 0x030e1415u32, 0x03cececeu32, 0x034a7ba7u32, 0x03cd974bu32, 0x030e1415u32, 0x03cd974bu32, 0x030e1415u32, 0x037a5b30u32,
+            0x03cececeu32, 0x0395cb82u32, 0x03dfdf8eu32, 0x03cc8bc9u32, 0x03cececeu32, 0x0371ade7u32, 0x03cececeu32, 0x03cececeu32, 0x03cc8bc9u32, 0x038c8c8cu32, 0x038c8c8cu32, 0x0395cb82u32, 0x03dfdf8eu32, 0x0371ade7u32, 0x0371ade7u32, 0x0371ade7u32,
+        ))
+    }
+    if name == "wolf-alabaster-dark-bg" {
+        return .Some(mk_palette(
+            0x030e1415u32, 0x03252526u32, 0x03cececeu32, 0x038c8c8cu32, 0x038c8c8cu32, 0x03252526u32, 0x03cececeu32, 0x030e1415u32, 0x03cececeu32, 0x035a8fc7u32, 0x03cd974bu32, 0x030e1415u32, 0x03cd974bu32, 0x030e1415u32, 0x037a5b30u32,
+            0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03cc8bc9u32, 0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03cc8bc9u32, 0x038c8c8cu32, 0x038c8c8cu32, 0x03cececeu32, 0x03cececeu32, 0x0371ade7u32, 0x03cececeu32, 0x03cececeu32,
+        ))
+    }
+    if name == "wolf-alabaster-dark-mono" {
+        return .Some(mk_palette(
+            0x030e1415u32, 0x03252526u32, 0x03cececeu32, 0x038c8c8cu32, 0x038c8c8cu32, 0x03252526u32, 0x03cececeu32, 0x030e1415u32, 0x03cececeu32, 0x034a7ba7u32, 0x03cd974bu32, 0x030e1415u32, 0x03cd974bu32, 0x030e1415u32, 0x037a5b30u32,
+            0x03cececeu32, 0x03cececeu32, 0x03777777u32, 0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03cececeu32, 0x03555555u32, 0x03555555u32, 0x0395cb82u32, 0x03dfdf8eu32, 0x0371ade7u32, 0x03cececeu32, 0x03cececeu32,
+        ))
+    }
+    if name == "wolf-alabaster-light" {
+        return .Some(mk_palette(
+            0x03f7f7f7u32, 0x03eeeeeeu32, 0x03000000u32, 0x03777777u32, 0x03777777u32, 0x03eeeeeeu32, 0x03000000u32, 0x03f7f7f7u32, 0x03000000u32, 0x03bfdbfeu32, 0x03007accu32, 0x03000000u32, 0x03007accu32, 0x03f7f7f7u32, 0x035a9dc4u32,
+            0x03000000u32, 0x03448c27u32, 0x03aa3731u32, 0x037a3e9du32, 0x03000000u32, 0x03325cc0u32, 0x03000000u32, 0x03000000u32, 0x037a3e9du32, 0x03777777u32, 0x03777777u32, 0x03448c27u32, 0x03aa3731u32, 0x03325cc0u32, 0x03325cc0u32, 0x03325cc0u32,
+        ))
+    }
+    if name == "wolf-alabaster-light-bg" {
+        return .Some(mk_palette(
+            0x03f7f7f7u32, 0x03eeeeeeu32, 0x03000000u32, 0x03777777u32, 0x03777777u32, 0x03eeeeeeu32, 0x03000000u32, 0x03f7f7f7u32, 0x03000000u32, 0x03b4d8fdu32, 0x03007accu32, 0x03000000u32, 0x03007accu32, 0x03f7f7f7u32, 0x035a9dc4u32,
+            0x03000000u32, 0x03000000u32, 0x03000000u32, 0x037a3e9du32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x037a3e9du32, 0x03777777u32, 0x03777777u32, 0x03000000u32, 0x03000000u32, 0x03325cc0u32, 0x03000000u32, 0x03000000u32,
+        ))
+    }
+    if name == "wolf-alabaster-light-mono" {
+        return .Some(mk_palette(
+            0x03f7f7f7u32, 0x03eeeeeeu32, 0x03000000u32, 0x03777777u32, 0x03777777u32, 0x03eeeeeeu32, 0x03000000u32, 0x03f7f7f7u32, 0x03000000u32, 0x03bfdbfeu32, 0x03007accu32, 0x03000000u32, 0x03007accu32, 0x03f7f7f7u32, 0x035a9dc4u32,
+            0x03000000u32, 0x03000000u32, 0x03999999u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03000000u32, 0x03bbbbbbu32, 0x03bbbbbbu32, 0x035f8700u32, 0x03cc3333u32, 0x03325cc0u32, 0x03000000u32, 0x03000000u32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_y(name: str) -> Option<RawThemePalette> {
+    if name == "yellowed" {
+        return .Some(mk_palette(
+            0x03242424u32, 0x03202020u32, 0x03ffffffu32, 0x03545454u32, 0x03ffffffu32, 0x032a2a2au32, 0x03ffffffu32, 0x03545454u32, 0x03ffffffu32, 0x033f3f3fu32, 0x03ff9c00u32, 0x03242424u32, 0x03ffd900u32, 0x01000000u32, 0x03ffffffu32,
+            0x03ffd900u32, 0x03378b1du32, 0x036b6b6bu32, 0x03ffd900u32, 0x03ffffffu32, 0x03ffffffu32, 0x03ffffffu32, 0x03ffffffu32, 0x03ffffffu32, 0x03ffd900u32, 0x03ffffffu32, 0x01000002u32, 0x01000001u32, 0x030092ffu32, 0x03ffffffu32, 0x03378b1du32,
+        ))
+    }
+    if name == "yo" {
+        return .Some(mk_palette(
+            0x03191919u32, 0x032a2a2au32, 0x03b4b4b4u32, 0x03484848u32, 0x03484848u32, 0x032a2a2au32, 0x03b4b4b4u32, 0x03b4b4b4u32, 0x03191919u32, 0x03313131u32, 0x03eeeeeeu32, 0x03191919u32, 0x03b4b4b4u32, 0x03191919u32, 0x03ae8c7eu32,
+            0x03ae8c7eu32, 0x0333b074u32, 0x033b9effu32, 0x039a5cd0u32, 0x03eeeeeeu32, 0x03b4b4b4u32, 0x037b7b7bu32, 0x037b7b7bu32, 0x039a5cd0u32, 0x03ae8c7eu32, 0x036e6e6eu32, 0x03606060u32, 0x03606060u32, 0x033b9effu32, 0x03eeeeeeu32, 0x037b7b7bu32,
+        ))
+    }
+    if name == "yo_berry" {
+        return .Some(mk_palette(
+            0x031a191bu32, 0x032b292du32, 0x03b5b2bcu32, 0x0349474eu32, 0x0349474eu32, 0x032b292du32, 0x03b5b2bcu32, 0x03b5b2bcu32, 0x031a191bu32, 0x03323035u32, 0x03eeeef0u32, 0x031a191bu32, 0x03b5b2bcu32, 0x031a191bu32, 0x039eb1ffu32,
+            0x039eb1ffu32, 0x030eb39eu32, 0x033b9effu32, 0x03b658c4u32, 0x03eeeef0u32, 0x03b5b2bcu32, 0x037c7a85u32, 0x037c7a85u32, 0x03b658c4u32, 0x039eb1ffu32, 0x036f6d78u32, 0x03625f69u32, 0x03625f69u32, 0x033b9effu32, 0x03eeeef0u32, 0x037c7a85u32,
+        ))
+    }
+    if name == "yo_light" {
+        return .Some(mk_palette(
+            0x03f9f9f9u32, 0x03e8e8e8u32, 0x03646464u32, 0x03cececeu32, 0x03cececeu32, 0x03e8e8e8u32, 0x03646464u32, 0x03646464u32, 0x03f9f9f9u32, 0x03e0e0e0u32, 0x03202020u32, 0x03f9f9f9u32, 0x03646464u32, 0x03f9f9f9u32, 0x03957468u32,
+            0x03957468u32, 0x032b9a66u32, 0x030588f0u32, 0x038347b9u32, 0x03202020u32, 0x03646464u32, 0x03838383u32, 0x03838383u32, 0x038347b9u32, 0x03957468u32, 0x038d8d8du32, 0x03bbbbbbu32, 0x03bbbbbbu32, 0x030588f0u32, 0x03202020u32, 0x038d8d8du32,
+        ))
+    }
+    .None
+}
+
+priv fn lookup_themes_z(name: str) -> Option<RawThemePalette> {
+    if name == "zed_onedark" {
+        return .Some(mk_palette(
+            0x03282c33u32, 0x032f343eu32, 0x03c8ccd4u32, 0x035d636fu32, 0x032f343eu32, 0x032f343eu32, 0x03c8ccd4u32, 0x0373ade9u32, 0x03282c33u32, 0x03293b5bu32, 0x0373ade9u32, 0x03282c33u32, 0x03c8ccd4u32, 0x03282c33u32, 0x03b477cfu32,
+            0x03b477cfu32, 0x03a1c181u32, 0x035d636fu32, 0x03bf956au32, 0x036eb4bfu32, 0x0373ade9u32, 0x03d07277u32, 0x03c8ccd4u32, 0x03dfc184u32, 0x03c8ccd4u32, 0x03c8ccd4u32, 0x03a1c181u32, 0x03d07277u32, 0x0373ade9u32, 0x03d07277u32, 0x03b477cfu32,
+        ))
+    }
+    if name == "zed_onelight" {
+        return .Some(mk_palette(
+            0x03fafafau32, 0x03ebebecu32, 0x03383a41u32, 0x03b0b1b3u32, 0x03ebebecu32, 0x03eaeaedu32, 0x03383a41u32, 0x035b79e3u32, 0x03fafafau32, 0x03d9dceau32, 0x035b79e3u32, 0x03111111u32, 0x034a62dbu32, 0x03fafafau32, 0x03a449abu32,
+            0x03a449abu32, 0x03649f57u32, 0x03a2a3a7u32, 0x03ad6e25u32, 0x033882b7u32, 0x035b79e3u32, 0x03d3604fu32, 0x03383a41u32, 0x03649f57u32, 0x03383a41u32, 0x03383a41u32, 0x03649f57u32, 0x03d36151u32, 0x035b79e3u32, 0x03d3604fu32, 0x03a449abu32,
+        ))
+    }
+    if name == "zenburn" {
+        return .Some(mk_palette(
+            0x033f3f3fu32, 0x032c2e2eu32, 0x03dcdcccu32, 0x039fafafu32, 0x039fafafu32, 0x03313633u32, 0x03ccdc90u32, 0x03242424u32, 0x03d0d0a0u32, 0x032f2f2fu32, 0x03ffffe0u32, 0x033f3f3fu32, 0x038faf9fu32, 0x03000d18u32, 0x03f0dfafu32,
+            0x03f0dfafu32, 0x03cc9393u32, 0x037f9f7fu32, 0x03dca3a3u32, 0x03dfdfbfu32, 0x03efef8fu32, 0x03efdcbcu32, 0x03efdcbcu32, 0x03dca3a3u32, 0x03f0efd0u32, 0x038f8f8fu32, 0x03709080u32, 0x03333333u32, 0x03dfdfdfu32, 0x03dca3a3u32, 0x037f9f7fu32,
+        ))
+    }
+    .None
+}
+
+pub fn find_raw_theme_palette(name: str) -> Option<RawThemePalette> {
+    if name.is_empty() {
+        return .None
+    }
+    let b = name.byte(0)
+    if b == 97u8 { return lookup_themes_a(name) }
+    if b == 98u8 { return lookup_themes_b(name) }
+    if b == 99u8 { return lookup_themes_c(name) }
+    if b == 100u8 { return lookup_themes_d(name) }
+    if b == 101u8 { return lookup_themes_e(name) }
+    if b == 102u8 { return lookup_themes_f(name) }
+    if b == 103u8 { return lookup_themes_g(name) }
+    if b == 104u8 { return lookup_themes_h(name) }
+    if b == 105u8 { return lookup_themes_i(name) }
+    if b == 106u8 { return lookup_themes_j(name) }
+    if b == 107u8 { return lookup_themes_k(name) }
+    if b == 108u8 { return lookup_themes_l(name) }
+    if b == 109u8 { return lookup_themes_m(name) }
+    if b == 110u8 { return lookup_themes_n(name) }
+    if b == 111u8 { return lookup_themes_o(name) }
+    if b == 112u8 { return lookup_themes_p(name) }
+    if b == 113u8 { return lookup_themes_q(name) }
+    if b == 114u8 { return lookup_themes_r(name) }
+    if b == 115u8 { return lookup_themes_s(name) }
+    if b == 116u8 { return lookup_themes_t(name) }
+    if b == 118u8 { return lookup_themes_v(name) }
+    if b == 119u8 { return lookup_themes_w(name) }
+    if b == 121u8 { return lookup_themes_y(name) }
+    if b == 122u8 { return lookup_themes_z(name) }
+    .None
+}
+
+pub fn is_builtin_theme(name: str) -> bool {
+    find_raw_theme_palette(name).is_some()
+}
+
+pub fn default_raw_theme_palette() -> RawThemePalette {
+    mk_palette(
+        0x031a1b26u32, 0x0316161eu32, 0x03c0caf5u32, 0x03565f89u32, 0x033b4261u32, 0x0324283bu32, 0x03c0caf5u32, 0x037aa2f7u32, 0x031a1b26u32, 0x0333467cu32, 0x03e0af68u32, 0x031a1b26u32, 0x03c0caf5u32, 0x031a1b26u32, 0x03bb9af7u32,
+        0x03bb9af7u32, 0x039ece6au32, 0x03565f89u32, 0x03ff9e64u32, 0x032ac3deu32, 0x037aa2f7u32, 0x0373dacau32, 0x03e0af68u32, 0x03ff9e64u32, 0x0389ddffu32, 0x0389ddffu32, 0x039ece6au32, 0x03f7768eu32, 0x037dcfffu32, 0x037aa2f7u32, 0x03bb9af7u32,
+    )
+}
+
+pub fn raw_theme_palette(name: str) -> RawThemePalette {
+    find_raw_theme_palette(name) ?? default_raw_theme_palette()
+}

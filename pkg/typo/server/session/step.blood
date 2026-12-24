@@ -55,11 +55,11 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.confirm_kill_pending = false
             // Route paste into active picker / prompt / search instead of corrupting background buffer!
             if std.mem.take(mut s.picker) is .Some(p) {
-                p.query.push(first_line_only(text))
+                insert_at_cursor(mut p.query, mut p.query_cursor, first_line_only(text))
                 if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
                 s.picker = .Some(move p)
             } else if std.mem.take(mut s.prompt) is .Some(pr) {
-                pr.input.push(first_line_only(text))
+                insert_at_cursor(mut pr.input, mut pr.cursor, first_line_only(text))
                 s.prompt = .Some(move pr)
             } else if std.mem.take(mut s.search) is .Some(st) {
                 st.query.push(first_line_only(text))

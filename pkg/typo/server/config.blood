@@ -17,13 +17,26 @@ pub struct EditorConfig {
     pub tab_width: u64 = 4
     pub use_tabs: bool = false
     pub scrolloff: u64 = 3
-    pub line_numbers: bool = true
+    pub line_numbers: typo.proto.LineNumbers = .Absolute
+    pub invalid_line_numbers: Option<str> = .None
     pub scroll_lines: u64 = 3
     pub git_gutter: bool = true
     pub auto_complete: bool = true
     pub auto_complete_min_chars: u64 = 2
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
+}
+
+pub fn parse_line_numbers(raw: str) -> Option<typo.proto.LineNumbers> {
+    if raw == "absolute" {
+        .Some(.Absolute)
+    } else if raw == "relative" {
+        .Some(.Relative)
+    } else if raw == "none" {
+        .Some(.None)
+    } else {
+        .None
+    }
 }
 
 pub struct ConfigLoadResult {
@@ -64,7 +77,8 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         tab_width: 4
         use_tabs: false
         scrolloff: 3
-        line_numbers: true
+        line_numbers: .Absolute
+        invalid_line_numbers: .None
         scroll_lines: 3
         git_gutter: true
         auto_complete: true
@@ -144,15 +158,16 @@ pub fn default_config_template() -> str {
 # You can also place a project-local `.typo.toml` in any workspace root to override these.
 
 [editor]
-# Built-in themes:
-#   "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark"
-#   "rose-pine"   | "nord"             | "one-light"
+# Built-in themes (225 total, including all Helix themes — press C-x t to preview):
+#   "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "rose-pine" | "nord" | "one-light"
+#   Plus all Helix themes: "default", "dracula", "kanagawa", "everforest_dark", "solarized_light", ...
 theme = "tokyo-night"
 
 tab_width = 4
 use_tabs = false
 scrolloff = 3
-line_numbers = true
+# Line numbers: "absolute" | "relative" | "none"
+line_numbers = "absolute"
 scroll_lines = 3
 git_gutter = true
 # Automatically trigger LSP completion popup on `.` / `::` / `->` and identifier typing:
@@ -212,8 +227,16 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 base.scrolloff = so.to_u64()
             }
         }
-        if ed.get_bool("line_numbers") is .Some(ln) {
-            base.line_numbers = ln
+        if ed.get_str("line_numbers") is .Some(ln) {
+            match parse_line_numbers(ln) {
+                .Some(mode) => {
+                    base.line_numbers = mode
+                    base.invalid_line_numbers = .None
+                }
+                .None => {
+                    base.invalid_line_numbers = .Some(ln.clone())
+                }
+            }
         }
         if ed.get_int("scroll_lines") is .Some(sl) {
             if sl > 0 && sl <= 20 {
@@ -447,18 +470,22 @@ pub fn suggest_closest(needle: str, candidates: Vec<str>, max_dist: u64) -> Opti
 }
 
 priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
-    let valid_themes: Vec<str> = []
-    valid_themes.push("tokyo-night")
-    valid_themes.push("catppuccin-mocha")
-    valid_themes.push("gruvbox-dark")
-    valid_themes.push("rose-pine")
-    valid_themes.push("nord")
-    valid_themes.push("one-light")
-
-    if !valid_themes.contains(config.theme) {
+    if !typo.core.is_builtin_theme(config.theme) {
+        let valid_themes = typo.core.builtin_theme_names()
         return match suggest_closest(config.theme, valid_themes, 3) {
             .Some(hint) => .Some("Unknown theme '${config.theme}' — did you mean '${hint}'?")
             .None => .Some("Unknown theme '${config.theme}' (using tokyo-night fallback)")
+        }
+    }
+
+    if config.invalid_line_numbers is .Some(bad_ln) {
+        let valid_ln: Vec<str> = []
+        valid_ln.push("absolute")
+        valid_ln.push("relative")
+        valid_ln.push("none")
+        return match suggest_closest(bad_ln, valid_ln, 3) {
+            .Some(hint) => .Some("Unknown line_numbers '${bad_ln}' — did you mean '${hint}'?")
+            .None => .Some("Unknown line_numbers '${bad_ln}' (expected \"absolute\", \"relative\", or \"none\")")
         }
     }
 

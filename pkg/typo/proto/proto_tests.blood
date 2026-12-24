@@ -89,7 +89,7 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
         rev: typo.core.Revision { value: 9 }
         cols: 120
         rows: 36
-        show_line_numbers: true
+        line_numbers: .Relative
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
@@ -119,6 +119,7 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
         FrameDecode.Message { msg: ServerMsg.Frame(f), consumed } => {
             assert consumed == out.len()
             assert f.rev.value == 9
+            assert f.line_numbers == .Relative
             assert f.theme_name == "tokyo-night"
             assert f.status.mode_name == "blood"
             match f.layout {

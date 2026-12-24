@@ -82,6 +82,13 @@ pub struct StyledSpan {
 }
 
 @derive(Copy, Eq, bind.Pack)
+pub enum LineNumbers {
+    None
+    Absolute
+    Relative
+}
+
+@derive(Copy, Eq, bind.Pack)
 pub enum GutterMark {
     None
     Added
@@ -165,6 +172,7 @@ pub struct PickerPreview {
 pub struct PickerOverlay {
     pub title: str
     pub query: str
+    pub query_cursor: u64 = 0
     pub total_count: u64
     pub matched_count: u64
     pub selected: u64
@@ -196,6 +204,7 @@ pub struct CompletionOverlay {
 pub struct PromptOverlay {
     pub label: str
     pub input: str
+    pub cursor: u64 = 0
 }
 
 @derive(bind.Pack)
@@ -222,7 +231,7 @@ pub struct ViewFrame {
     pub rev: typo.core.Revision
     pub cols: u32
     pub rows: u32
-    pub show_line_numbers: bool
+    pub line_numbers: LineNumbers
     pub show_git_gutter: bool
     pub theme_name: str
     pub tabs: Vec<BufferTab>

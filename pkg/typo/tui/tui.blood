@@ -69,15 +69,28 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
     }
 }
 
+priv fn display_line_number(line_number: u64, cursor_line: u64, mode: typo.proto.LineNumbers) -> u64 {
+    if mode != .Relative || line_number == cursor_line {
+        return line_number
+    }
+    if line_number > cursor_line {
+        line_number - cursor_line
+    } else {
+        cursor_line - line_number
+    }
+}
+
 priv fn draw_pane(
     pane: typo.proto.PaneView,
     show_header: bool,
-    show_line_numbers: bool,
+    line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
     palette: ThemePalette,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
+    let show_line_numbers = line_numbers != .None
+    let is_relative = line_numbers == .Relative
     let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
     let git_cells: u64 = if show_git_gutter { 1 } else { 0 }
     let gutter_cells = if gw_digits > 0 { gw_digits + 1 + git_cells } else { git_cells }
@@ -125,12 +138,16 @@ priv fn draw_pane(
                         v.text(g_glyph, tui.TextOptions { width: .Fixed { cells: 1 }, foreground: g_color })
                     }
                     if gw_digits > 0 {
+                        let is_cursor_line = line.line_number == pane.cursor.line
+                        let display_num = display_line_number(line.line_number, pane.cursor.line, line_numbers)
+                        let highlight_cur = is_relative && is_cursor_line && pane.active
                         v.text(
-                            "${line.line_number} ",
+                            "${display_num} ",
                             tui.TextOptions {
                                 width: .Fixed { cells: (gw_digits + 1).to_u16() }
                                 align: .End
-                                foreground: palette.gutter_fg
+                                foreground: if highlight_cur { palette.fg } else { palette.gutter_fg }
+                                bold: highlight_cur
                             },
                         )
                     }
@@ -149,7 +166,7 @@ priv fn draw_pane(
 priv fn draw_layout(
     layout: typo.proto.LayoutView,
     is_split: bool,
-    show_line_numbers: bool,
+    line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
     palette: ThemePalette,
     mut v: tui.View<UiMsg>,
@@ -157,7 +174,7 @@ priv fn draw_layout(
 ) {
     match layout {
         typo.proto.LayoutView.Leaf(pane) => {
-            draw_pane(pane, is_split, show_line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+            draw_pane(pane, is_split, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
         }
         typo.proto.LayoutView.Split { axis, children } => {
             match axis {
@@ -168,7 +185,7 @@ priv fn draw_layout(
                             if idx > 0 {
                                 v.divider(tui.DividerOptions { foreground: palette.border })
                             }
-                            draw_layout(child, true, show_line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+                            draw_layout(child, true, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -180,7 +197,7 @@ priv fn draw_layout(
                             if idx > 0 {
                                 v.divider(tui.DividerOptions { axis: .Vertical, foreground: palette.border })
                             }
-                            draw_layout(child, true, show_line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+                            draw_layout(child, true, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -301,6 +318,47 @@ priv fn draw_picker_row_label(
     }
 }
 
+priv fn draw_input_with_cursor(
+    text: str,
+    cursor_byte: u64,
+    palette: ThemePalette,
+    mut v: tui.View<UiMsg>,
+) {
+    let n = text.len()
+    let raw_cur = if cursor_byte > n { n } else { cursor_byte }
+    let cur = text.floor_char_boundary(raw_cur)
+    let normal = tui.Style { foreground: palette.fg }
+    let cursor_st = tui.Style {
+        foreground: palette.cursor_fg
+        background: palette.cursor_bg
+        bold: true
+    }
+    v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
+        if cur > 0 {
+            let pre: view str = text[0..cur]
+            let pbuf = std.bytes.Bytes.with_capacity(cur)
+            pbuf.push_str(pre)
+            v.span(safe_span_text(std.text.from_utf8_lossy(pbuf.view_of())), normal)
+        }
+        if cur < n {
+            let next = std.text.next_grapheme(text, cur)
+            let end = if next > cur && next <= n { next } else { n }
+            let at_v: view str = text[cur..end]
+            let abuf = std.bytes.Bytes.with_capacity(end - cur)
+            abuf.push_str(at_v)
+            v.span(safe_span_text(std.text.from_utf8_lossy(abuf.view_of())), cursor_st)
+            if end < n {
+                let suf: view str = text[end..n]
+                let sbuf = std.bytes.Bytes.with_capacity(n - end)
+                sbuf.push_str(suf)
+                v.span(safe_span_text(std.text.from_utf8_lossy(sbuf.view_of())), normal)
+            }
+        } else {
+            v.span(" ", cursor_st)
+        }
+    }
+}
+
 priv fn draw_picker(
     picker: typo.proto.PickerOverlay,
     frame_cols: u32,
@@ -349,7 +407,7 @@ priv fn draw_picker(
         }
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
             v.text("> ", tui.TextOptions { foreground: palette.keyword, bold: true })
-            v.text_untrusted("${picker.query}_", tui.TextOptions { width: .Fill, foreground: palette.fg })
+            draw_input_with_cursor(picker.query, picker.query_cursor, palette, mut v)
         }
         v.divider(tui.DividerOptions { foreground: palette.border })
 
@@ -669,12 +727,20 @@ pub fn draw_frame_with_hits(
             }
         }
 
-        draw_layout(frame.layout, is_split, frame.show_line_numbers, frame.show_git_gutter, palette, mut v, mut hit_map)
+        draw_layout(
+            frame.layout,
+            is_split,
+            frame.line_numbers,
+            frame.show_git_gutter,
+            palette,
+            mut v,
+            mut hit_map,
+        )
 
         if frame.prompt is .Some(pr) {
             v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface }) { mut v =>
                 v.text(pr.label, tui.TextOptions { foreground: palette.keyword, bold: true })
-                v.text_untrusted("${pr.input}_", tui.TextOptions { width: .Fill, foreground: palette.fg })
+                draw_input_with_cursor(pr.input, pr.cursor, palette, mut v)
             }
         } else if frame.search_prompt is .Some(sp) {
             let label = if sp.forward {

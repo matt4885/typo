@@ -109,7 +109,7 @@ priv fn refresh_visible_git_diffs(mut s: Session) needs { std.sys.Fs } {
 priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
     let total = s.layout.panes[pidx].last_cols
     let git_col: u64 = if s.config.git_gutter { 1 } else { 0 }
-    let gutter: u64 = if s.config.line_numbers {
+    let gutter: u64 = if s.config.line_numbers != .None {
         compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1 + git_col
     } else {
         git_col
@@ -409,7 +409,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let is_active = pane_id == s.layout.active
 
     let lc = buf.rope.line_count()
-    let gutter_digits = if s.config.line_numbers { compute_gutter_digits(lc) } else { 0 }
+    let gutter_digits = if s.config.line_numbers != .None { compute_gutter_digits(lc) } else { 0 }
     let max_cols = pane_text_cols(s, pidx, bidx)
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
 
@@ -591,7 +591,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
     }
 
     let prompt_overlay: Option<typo.proto.PromptOverlay> = match s.prompt {
-        .Some(pr) => .Some(typo.proto.PromptOverlay { label: pr.label.clone(), input: pr.input.clone() })
+        .Some(pr) => .Some(typo.proto.PromptOverlay { label: pr.label.clone(), input: pr.input.clone(), cursor: pr.cursor })
         .None => .None
     }
 
@@ -614,7 +614,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         rev: s.rev
         cols: s.cols
         rows: s.rows
-        show_line_numbers: s.config.line_numbers
+        line_numbers: s.config.line_numbers
         show_git_gutter: s.config.git_gutter
         theme_name: s.config.theme.clone()
         tabs: move tabs

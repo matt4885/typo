@@ -113,8 +113,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.rename" {
         if s.buffers[bidx].path.is_some() {
             let cur_word = word_under_cursor(s.buffers[bidx].rope, sels.primary_sel().head)
+            let cur_len = cur_word.len()
             let label = if cur_word.is_empty() { "Rename symbol to: " } else { "Rename '${cur_word}' to: " }
-            s.prompt = .Some(PromptState { kind: .RenameSymbol, label: move label, input: move cur_word })
+            s.prompt = .Some(PromptState { kind: .RenameSymbol, label: move label, input: move cur_word, cursor: cur_len })
         } else {
             s.message = "Rename requires a file buffer"
         }

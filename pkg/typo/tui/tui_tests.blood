@@ -38,7 +38,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
         rev: typo.core.Revision { value: 1 }
         cols: 60
         rows: 6
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: move tabs
@@ -90,7 +90,7 @@ test "TestApp renders centered two-pane Helix floating picker with live preview"
         rev: typo.core.Revision { value: 3 }
         cols: 80
         rows: 18
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
@@ -171,7 +171,7 @@ test "TestApp renders split panes and Helix prefix hint popup" {
         rev: typo.core.Revision { value: 2 }
         cols: 80
         rows: 14
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
@@ -220,7 +220,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
         rev: typo.core.Revision { value: 1 }
         cols: 40
         rows: 3
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
@@ -254,13 +254,33 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
 }
 
 test "all built-in color themes resolve distinct palettes" {
+    // Verify packed color tag parity with typo.core.RawThemePalette wire encoding
+    assert tui.Color.default().raw() == 0x0000_0000u32
+    assert tui.Color.ansi(5u8).raw() == 0x0100_0005u32
+    assert tui.Color.palette(42u8).raw() == 0x0200_002au32
+    assert tui.Color.hex(0x1a1b26u32).raw() == 0x031a_1b26u32
+
     let names = builtin_theme_names()
-    assert names.len() == 6
+    assert names.len() == 225
     let tn = theme_palette("tokyo-night")
     let ol = theme_palette("one-light")
     assert tn.bg != ol.bg
     assert syntax_tone_color(tn, .Keyword) == tn.keyword
     assert syntax_tone_color(tn, .StringLit) == tn.string_lit
+
+    // Verify Helix dark, light, transparent, and ANSI themes resolve faithfully
+    let hx_default = theme_palette("default")
+    assert hx_default.bg == tui.Color.hex(0x3b224cu32)
+    let dracula = theme_palette("dracula")
+    assert dracula.bg == tui.Color.hex(0x282a36u32)
+    assert dracula.keyword == tui.Color.hex(0xff79c6u32)
+    let sol_light = theme_palette("solarized_light")
+    assert sol_light.bg == tui.Color.hex(0xfdf6e3u32)
+    let eldritch_tr = theme_palette("eldritch_transparent")
+    assert eldritch_tr.bg.is_default()
+    let b16 = theme_palette("base16_default")
+    assert b16.bg.is_default()
+    assert b16.keyword == tui.Color.ansi(5u8)
 }
 
 test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
@@ -426,7 +446,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         rev: typo.core.Revision { value: 1 }
         cols: 80
         rows: 12
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: move tabs
@@ -573,7 +593,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         rev: typo.core.Revision { value: 2 }
         cols: 80
         rows: 18
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
@@ -631,7 +651,7 @@ test "TestApp renders floating two-pane CompletionOverlay with doc preview and c
         rev: typo.core.Revision { value: 4 }
         cols: 96
         rows: 22
-        show_line_numbers: true
+        line_numbers: .Absolute
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
@@ -690,4 +710,95 @@ test "TestApp renders floating two-pane CompletionOverlay with doc preview and c
         }
         _ => assert false
     }
+}
+
+priv fn make_rel_test_frame(mode: typo.proto.LineNumbers) -> typo.proto.ViewFrame {
+    let lines: Vec<typo.proto.VisibleLine> = []
+    let labels = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    let i: u64 = 0
+    while i < labels.len() {
+        let sp: Vec<typo.proto.StyledSpan> = []
+        sp.push(span(labels[i], .Normal))
+        lines.push(typo.proto.VisibleLine { line_number: i + 1, gutter: .None, diag: .None, spans: move sp })
+        i = i + 1
+    }
+    typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 40
+        rows: 6
+        line_numbers: mode
+        show_git_gutter: false
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+            id: typo.core.PaneId { raw: 1 }
+            active: true
+            buffer_name: "demo.blood"
+            dirty: false
+            cursor: typo.core.TextPos { line: 3, col: 1 }
+            selection_count: 1
+            gutter_width: 4
+            scroll_col: 0
+            lines: move lines
+        })
+        status: typo.proto.StatusModel {
+            buffer_name: "demo.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 3, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+}
+
+test "TestApp renders relative, absolute, and hidden line numbers" {
+    // 1. Relative line numbers: cursor on line 3 -> distances 2, 1, absolute 3, distances 1, 2
+    let rel_app = tui.TestApp.new_mono<UiMsg>(40, 6)
+    let _ = rel_app.draw { mut v =>
+        draw_frame(make_rel_test_frame(.Relative), mut v)
+    }
+    assert rel_app.row(0).starts_with("   2 alpha")
+    assert rel_app.row(1).starts_with("   1 beta")
+    assert rel_app.row(2).starts_with("   3 gamma")
+    assert rel_app.row(3).starts_with("   1 delta")
+    assert rel_app.row(4).starts_with("   2 epsilon")
+
+    // 2. Absolute line numbers: 1, 2, 3, 4, 5
+    let abs_app = tui.TestApp.new_mono<UiMsg>(40, 6)
+    let _ = abs_app.draw { mut v =>
+        draw_frame(make_rel_test_frame(.Absolute), mut v)
+    }
+    assert abs_app.row(0).starts_with("   1 alpha")
+    assert abs_app.row(1).starts_with("   2 beta")
+    assert abs_app.row(2).starts_with("   3 gamma")
+    assert abs_app.row(3).starts_with("   4 delta")
+    assert abs_app.row(4).starts_with("   5 epsilon")
+
+    // 3. Hidden line numbers: LineNumbers.None hides gutter
+    let off_app = tui.TestApp.new_mono<UiMsg>(40, 6)
+    let _ = off_app.draw { mut v =>
+        draw_frame(make_rel_test_frame(.None), mut v)
+    }
+    assert off_app.row(0).starts_with("alpha")
+    assert off_app.row(2).starts_with("gamma")
+}
+
+test "TestApp renders picker and prompt inputs with mid-string cursor" {
+    let f = make_rel_test_frame(.Absolute)
+    f.prompt = .Some(typo.proto.PromptOverlay { label: "Goto line: ", input: "1234", cursor: 2 })
+    let app = tui.TestApp.new_mono<UiMsg>(40, 7)
+    let _ = app.draw { mut v =>
+        draw_frame(f, mut v)
+    }
+    assert app.contains("Goto line: 1234")
 }

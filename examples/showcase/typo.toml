@@ -5,7 +5,7 @@ theme = "tokyo-night"
 tab_width = 4
 use_tabs = false
 scrolloff = 3
-line_numbers = true
+line_numbers = "absolute"
 scroll_lines = 3
 git_gutter = true
 
