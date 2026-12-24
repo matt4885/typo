@@ -98,6 +98,12 @@ priv fn dispatch_outgoing_after_init(
             pending_reqs.insert(id, PendingLspReq { kind: .Completion, context: uri.clone() })
             write_lsp_framed(mut child, build_completion_json(id, uri, line, col_u16))
         }
+        LspOutgoing.RequestCompletionResolve { raw_item_json } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .CompletionResolve, context: "" })
+            write_lsp_framed(mut child, build_completion_resolve_json(id, raw_item_json))
+        }
         LspOutgoing.RequestRename { uri, line, col_u16, new_name } => {
             let id = next_req_id
             next_req_id = next_req_id + 1
@@ -332,6 +338,16 @@ pub fn run_lsp_actor(
                                             lang: lang.clone()
                                             items: move items
                                         })
+                                    }
+                                    LspRequestKind.CompletionResolve => {
+                                        if parse_completion_resolve_result(result_json) is .Some(resolved) {
+                                            let _ = events_tx.try_send(LspEvent.CompletionResolved {
+                                                lang: lang.clone()
+                                                label: move resolved.0
+                                                detail: move resolved.1
+                                                documentation: move resolved.2
+                                            })
+                                        }
                                     }
                                     LspRequestKind.Rename => {
                                         let edit = parse_workspace_edit_result(result_json, workspace_abs)

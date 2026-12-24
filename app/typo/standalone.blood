@@ -110,6 +110,11 @@ priv fn forward_lsp_outbox(
                     let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCompletion { uri: move uri, line: line, col_u16: col_u16 })
                 }
             }
+            typo.server.LspDocSync.RequestCompletionResolve { lang, raw_item_json } => {
+                if lang == lsp_lang {
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestCompletionResolve { raw_item_json: move raw_item_json })
+                }
+            }
             typo.server.LspDocSync.RequestRename { lang, path, line, col_u16, new_name } => {
                 if lang == lsp_lang {
                     let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))

@@ -209,6 +209,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
                 move_completion_selection(mut comp, step)
                 s.completion = .Some(move comp)
+                request_resolve_for_selected_completion(mut s)
             } else {
                 let pidx = match pane {
                     .Some(pid) => s.layout.find_pane_index(pid) ?? s.layout.active_index()
@@ -263,6 +264,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             }
             if should_confirm {
                 accept_completion(mut s)
+            } else {
+                request_resolve_for_selected_completion(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))

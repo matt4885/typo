@@ -298,6 +298,7 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                     } else {
                         s.hover = .None
                         s.completion = .Some(move comp)
+                        request_resolve_for_selected_completion(mut s)
                         if !is_auto {
                             s.message = ""
                         }
@@ -306,6 +307,31 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             }
             s.rev = typo.core.Revision.next(s.rev)
             true
+        }
+        LspEvent.CompletionResolved { lang: _, label, detail, documentation } => {
+            let updated = false
+            if std.mem.take(mut s.completion) is .Some(comp) {
+                let i: u64 = 0
+                while i < comp.items.len() {
+                    if comp.items[i].label == label {
+                        if !detail.is_empty() {
+                            comp.items[i].detail = detail.clone()
+                        }
+                        if !documentation.is_empty() {
+                            comp.items[i].documentation = documentation.clone()
+                        }
+                        comp.items[i].raw_json = ""
+                        comp.items[i].resolved = true
+                        updated = true
+                    }
+                    i = i + 1
+                }
+                s.completion = .Some(move comp)
+            }
+            if updated {
+                s.rev = typo.core.Revision.next(s.rev)
+            }
+            updated
         }
         LspEvent.RenameResult { lang: _, edit } => {
             if edit.files.is_empty() {

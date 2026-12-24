@@ -497,15 +497,44 @@ test "Auto-complete triggers on dot/ident, respects config.toml, and keeps Enter
         }
         assert saw_comp
 
-        // Deliver auto-completion result -> popup opens, Enter without navigating inserts newline instead of accepting!
-        let items = parse_completion_result(r#"[{"label":"log","kind":2,"detail":"(...data: any[]): void"},{"label":"warn","kind":2}]"#)
+        // Deliver lightweight TS7-style completion result -> queues completionItem/resolve AND shows loading card!
+        let items = parse_completion_result(r#"[{"label":"log","kind":2,"data":{"name":"log"}},{"label":"warn","kind":2,"data":{"name":"warn"}}]"#)
         let _ = session.apply_lsp_event(LspEvent.CompletionResult { lang: "typescript", items: move items })
         assert session.snapshot().completion.is_some()
+        // Verify RequestCompletionResolve was queued for "log"
+        let out_res = session.drain_lsp_outbox()
+        assert out_res.len() == 1
+        match out_res[0] {
+            LspDocSync.RequestCompletionResolve { lang, raw_item_json } => {
+                assert lang == "typescript"
+                assert raw_item_json.contains("\"log\"")
+            }
+            _ => assert false
+        }
+        // Apply CompletionResolved -> live doc preview populates with wrapped signature & description!
+        let _ = session.apply_lsp_event(LspEvent.CompletionResolved {
+            lang: "typescript"
+            label: "log"
+            detail: "(method) Console.log(...data: any[]): void"
+            documentation: "The **`console.log()`** method outputs a message to the console.\n\n[MDN Reference](https://developer.mozilla.org/)"
+        })
+        if session.snapshot().completion is .Some(comp_doc) {
+            if comp_doc.doc is .Some(doc) {
+                assert doc.title == "method  log"
+                assert doc.lines.len() >= 3
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        // Pressing Enter accepts `log` cleanly!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
         assert session.snapshot().completion.is_none()
-        assert session.buffers[session.active_buffer_index()].rope.to_str().starts_with("console.\n")
+        assert session.buffers[session.active_buffer_index()].rope.to_str().starts_with("console.log\n")
 
-        // Typing '.' after digit '3' on line 3 does NOT auto-trigger completion!
+        // Typing '.' after digit '3' on line 2 does NOT auto-trigger completion!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
         let _ = session.drain_lsp_outbox()
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(46)))

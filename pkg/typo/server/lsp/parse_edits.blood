@@ -322,6 +322,8 @@ priv fn parse_one_completion_item(item: std.json.Value) -> Option<LspCompletionI
             .None => label.clone()
         }
     }
+    let has_info = !detail.is_empty() || !doc.is_empty()
+    let raw_json = if has_info { "" } else { item.encode() }
     .Some(LspCompletionItem {
         label: move label
         kind_label: completion_kind_label(kind_num)
@@ -330,7 +332,38 @@ priv fn parse_one_completion_item(item: std.json.Value) -> Option<LspCompletionI
         insert_text: move insert_text
         filter_text: move filter_text
         text_edit: move text_edit_opt
+        raw_json: move raw_json
+        resolved: has_info
     })
+}
+
+/// Parse a `completionItem/resolve` response JSON into `(label, detail, documentation)`.
+pub fn parse_completion_resolve_result(result_json: str) -> Option<(str, str, str)> {
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let val = match move val_opt {
+        .Some(v) => v
+        .None => return .None
+    }
+    if val.is_null() {
+        return .None
+    }
+    let label = match val.get_view("label") {
+        .Some(lv) => lv.as_str() ?? ""
+        .None => return .None
+    }
+    let detail = match val.get_view("detail") {
+        .Some(dv) => dv.as_str() ?? ""
+        .None => ""
+    }
+    let doc = match val.get_view("documentation") {
+        .Some(dv) => extract_marked_string(dv)
+        .None => ""
+    }
+    .Some((move label, move detail, move doc))
 }
 
 /// Parse `textDocument/completion` result JSON (`CompletionItem[] | CompletionList | null`).

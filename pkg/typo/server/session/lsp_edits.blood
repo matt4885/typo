@@ -233,6 +233,138 @@ priv fn move_completion_selection(mut comp: CompletionState, delta: i64) {
     }
 }
 
+priv fn request_resolve_for_selected_completion(mut s: Session) {
+    if std.mem.take(mut s.completion) is .Some(comp) {
+        if comp.selected < comp.filtered.len() {
+            let idx = comp.filtered[comp.selected].index
+            if !comp.items[idx].resolved && !comp.items[idx].raw_json.is_empty() {
+                comp.items[idx].resolved = true
+                s.lsp_outbox.push(LspDocSync.RequestCompletionResolve {
+                    lang: comp.lang.clone()
+                    raw_item_json: comp.items[idx].raw_json.clone()
+                })
+            }
+        }
+        s.completion = .Some(move comp)
+    }
+}
+
+/// Strip verbose `[Label](https://...)` URLs into clean `Label` text and remove `**` noise for compact cards.
+priv fn clean_doc_markdown_line(line: str) -> str {
+    let n = line.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = line.byte(i)
+        // Collapse `**` emphasis markers so **`console.log()`** renders cleanly
+        if b == 42u8 && i + 1 < n && line.byte(i + 1) == 42u8 {
+            i = i + 2
+            continue
+        }
+        // Turn `[Link Text](https://...)` into `Link Text`
+        if b == 91u8 {
+            let j = i + 1
+            while j < n && line.byte(j) != 93u8 {
+                j = j + 1
+            }
+            if j + 2 < n && line.byte(j) == 93u8 && line.byte(j + 1) == 40u8 {
+                let k = j + 2
+                while k < n && line.byte(k) != 41u8 {
+                    k = k + 1
+                }
+                if k < n && line.byte(k) == 41u8 {
+                    let lv: view str = line[(i + 1)..j]
+                    out.push_str(lv)
+                    i = k + 1
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn str_disp_width(s: str) -> u64 {
+    let w: u64 = 0
+    let pos: u64 = 0
+    let n = s.len()
+    while pos < n {
+        let next = std.text.next_grapheme(s, pos)
+        if next <= pos {
+            break
+        }
+        let gv: view str = s[pos..next]
+        w = w + std.text.grapheme_width(gv)
+        pos = next
+    }
+    w
+}
+
+/// Word-wrap a single line to at most `max_cols` columns without breaking words mid-token when avoidable.
+priv fn wrap_line_words(line: str, max_cols: u64, mut out_lines: Vec<str>) {
+    if line.is_empty() || max_cols < 8 {
+        out_lines.push(line.clone())
+        return
+    }
+    if str_disp_width(line) <= max_cols {
+        out_lines.push(line.clone())
+        return
+    }
+    let words = line.split(" ")
+    let cur = ""
+    let cur_w: u64 = 0
+    for w in words {
+        let ww = str_disp_width(w)
+        if cur.is_empty() {
+            cur = w.clone()
+            cur_w = ww
+        } else if cur_w + 1 + ww <= max_cols {
+            cur.push(" ")
+            cur.push(w)
+            cur_w = cur_w + 1 + ww
+        } else {
+            out_lines.push(move cur)
+            cur = w.clone()
+            cur_w = ww
+        }
+    }
+    if !cur.is_empty() {
+        out_lines.push(move cur)
+    }
+}
+
+priv fn format_completion_doc_markdown(lang: str, detail: str, documentation: str, max_cols: u64) -> str {
+    let lines: Vec<str> = []
+    if !detail.is_empty() {
+        lines.push("```${lang}")
+        for dl in detail.lines() {
+            wrap_line_words(dl.trim(), max_cols, mut lines)
+        }
+        lines.push("```")
+    }
+    if !documentation.is_empty() {
+        if !lines.is_empty() {
+            lines.push("")
+        }
+        let in_fence = false
+        for raw_line in documentation.lines() {
+            let trimmed = raw_line.trim()
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence
+                lines.push(raw_line.clone())
+            } else if in_fence {
+                lines.push(raw_line.clone())
+            } else {
+                let cleaned = clean_doc_markdown_line(raw_line)
+                wrap_line_words(cleaned, max_cols, mut lines)
+            }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
 priv fn current_completion_prefix(s: Session, comp: CompletionState) -> str {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
@@ -272,18 +404,25 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
 
     let doc_opt: Option<typo.proto.HoverOverlay> = if comp.selected < comp.filtered.len() {
         let sel_item = comp.items[comp.filtered[comp.selected].index]
-        let md = ""
-        if !sel_item.detail.is_empty() {
-            md.push("```${comp.lang}\n${sel_item.detail}\n```")
+        let doc_title = if !sel_item.kind_label.is_empty() {
+            "${sel_item.kind_label}  ${sel_item.label}"
+        } else {
+            sel_item.label.clone()
         }
-        if !sel_item.documentation.is_empty() {
-            if !md.is_empty() {
-                md.push("\n\n")
-            }
-            md.push(sel_item.documentation)
-        }
+        let wrap_cols: u64 = if s.cols >= 84 { 42 } else if s.cols >= 72 { 34 } else { 30 }
+        let md = format_completion_doc_markdown(comp.lang, sel_item.detail, sel_item.documentation, wrap_cols)
         if !md.is_empty() {
-            .Some(build_markdown_hover_overlay(sel_item.label, md, 14, s.config.tab_width))
+            .Some(build_markdown_hover_overlay(doc_title, md, 14, s.config.tab_width))
+        } else if !sel_item.raw_json.is_empty() {
+            let loading_spans: Vec<typo.proto.StyledSpan> = []
+            loading_spans.push(typo.proto.StyledSpan {
+                text: "Loading documentation..."
+                kind: .Normal
+                tone: .Comment
+            })
+            let loading_lines: Vec<typo.proto.PreviewLine> = []
+            loading_lines.push(typo.proto.PreviewLine { line_number: 1, spans: move loading_spans, highlight: false })
+            .Some(typo.proto.HoverOverlay { title: move doc_title, lines: move loading_lines })
         } else {
             .None
         }
@@ -385,28 +524,16 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
         s.message = ""
         return true
     }
-    if key == typo.core.KeyEvent.plain(.Tab) {
+    if key == typo.core.KeyEvent.plain(.Tab) || key == typo.core.KeyEvent.plain(.Enter) {
         accept_completion(mut s)
         return true
-    }
-    if key == typo.core.KeyEvent.plain(.Enter) {
-        let should_accept = match s.completion {
-            .Some(c) => c.user_navigated
-            .None => false
-        }
-        if should_accept {
-            accept_completion(mut s)
-            return true
-        }
-        // Auto-triggered popup that the user didn't navigate: dismiss and insert a normal newline!
-        s.completion = .None
-        return false
     }
     if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
         if std.mem.take(mut s.completion) is .Some(comp) {
             comp.user_navigated = true
             move_completion_selection(mut comp, 1)
             s.completion = .Some(move comp)
+            request_resolve_for_selected_completion(mut s)
         }
         return true
     }
@@ -415,6 +542,7 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
             comp.user_navigated = true
             move_completion_selection(mut comp, -1)
             s.completion = .Some(move comp)
+            request_resolve_for_selected_completion(mut s)
         }
         return true
     }
@@ -436,6 +564,7 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
                 let prefix = current_completion_prefix(s, comp)
                 refilter_completion(mut comp, prefix)
                 s.completion = .Some(move comp)
+                request_resolve_for_selected_completion(mut s)
             }
         }
         return true
@@ -459,6 +588,7 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
                     let prefix = current_completion_prefix(s, comp)
                     refilter_completion(mut comp, prefix)
                     s.completion = .Some(move comp)
+                    request_resolve_for_selected_completion(mut s)
                 }
                 return true
             }

@@ -441,10 +441,38 @@ priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u
     typo.proto.PickerPreview { title: title.clone(), lines: move out }
 }
 
-/// Render LSP Markdown hover documentation into a syntax-highlighted `HoverOverlay`.
+/// Render LSP Markdown hover / completion documentation into a syntax-highlighted `HoverOverlay`,
+/// delegating fenced code blocks to their language highlighter while hiding raw ``` fence markers.
 pub fn build_markdown_hover_overlay(title: str, markdown: str, max_lines: u64, tab_width: u64) -> typo.proto.HoverOverlay {
-    let preview = build_text_preview("${title}.md", markdown, 0, max_lines, tab_width)
-    typo.proto.HoverOverlay { title: title.clone(), lines: move preview.lines }
+    let raw_lines = markdown.lines()
+    let lang_info = detect_language("${title}.md")
+    let hl = LineHighlighter.new(lang_info)
+    let tones: Vec<ToneSpan> = []
+    let out: Vec<typo.proto.PreviewLine> = []
+    let i: u64 = 0
+    while i < raw_lines.len() && out.len() < max_lines {
+        let line = raw_lines[i]
+        let is_fence = line.trim().starts_with("```")
+        hl.step_line(line, !is_fence, mut tones)
+        if !is_fence {
+            // Avoid redundant leading blank line right after hiding a fence marker
+            if !(out.is_empty() && line.trim().is_empty()) {
+                let spans = build_highlighted_preview_spans(line, tones, tab_width, false)
+                out.push(typo.proto.PreviewLine {
+                    line_number: out.len() + 1
+                    spans: move spans
+                    highlight: false
+                })
+            }
+        }
+        i = i + 1
+    }
+    if out.is_empty() {
+        let empty_spans: Vec<typo.proto.StyledSpan> = []
+        empty_spans.push(typo.proto.StyledSpan { text: "(no documentation)", kind: .Normal, tone: .Comment })
+        out.push(typo.proto.PreviewLine { line_number: 1, spans: move empty_spans, highlight: false })
+    }
+    typo.proto.HoverOverlay { title: title.clone(), lines: move out }
 }
 
 pub fn build_picker_overlay(

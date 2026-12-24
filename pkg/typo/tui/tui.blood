@@ -430,6 +430,28 @@ priv fn draw_picker(
     }
 }
 
+priv fn completion_badge_color(badge: str, palette: ThemePalette) -> tui.Color {
+    if badge == "method" || badge == "fn" || badge == "ctor" {
+        return palette.function
+    }
+    if badge == "field" || badge == "prop" || badge == "var" {
+        return palette.property
+    }
+    if badge == "class" || badge == "struct" || badge == "iface" || badge == "enum" || badge == "type" || badge == "tparam" {
+        return palette.type_name
+    }
+    if badge == "kw" {
+        return palette.keyword
+    }
+    if badge == "const" || badge == "val" || badge == "variant" {
+        return palette.constant
+    }
+    if badge == "mod" || badge == "file" || badge == "dir" {
+        return palette.string_lit
+    }
+    palette.gutter_fg
+}
+
 priv fn draw_completion(
     comp: typo.proto.CompletionOverlay,
     frame_cols: u32,
@@ -439,8 +461,8 @@ priv fn draw_completion(
 ) {
     let fc = frame_cols.to_u16()
     let fr = frame_rows.to_u16()
-    let has_doc = comp.doc.is_some() && fc >= 72u16
-    let want_w: u16 = if has_doc { 78u16 } else { 42u16 }
+    let has_doc = comp.doc.is_some() && fc >= 68u16
+    let want_w: u16 = if has_doc { 86u16 } else { 42u16 }
     let max_w = if fc > 4u16 { fc - 2u16 } else { fc }
     let popup_w = if want_w < max_w { want_w } else { max_w }
 
@@ -450,7 +472,8 @@ priv fn draw_completion(
         .None => 0u16
     }
     let body_rows = if has_doc && doc_rows > row_count { doc_rows } else { row_count }
-    let want_h: u16 = (if body_rows < 3u16 { 3u16 } else { body_rows }) + 4u16
+    let min_body: u16 = if has_doc { 6u16 } else { 3u16 }
+    let want_h: u16 = (if body_rows < min_body { min_body } else { body_rows }) + 4u16
     let max_h = if fr > 6u16 { fr - 4u16 } else { fr }
     let popup_h = if want_h < max_h { want_h } else { max_h }
 
@@ -474,7 +497,7 @@ priv fn draw_completion(
     }
 
     let sel_num = if comp.total_count == 0 { 0 } else { comp.selected + 1 }
-    let header_right = "${sel_num}/${comp.total_count}  Tab/Ret"
+    let header_right = "${sel_num}/${comp.total_count}  Tab/Ret · Esc"
 
     v.overlay(
         "lsp-completion",
@@ -500,13 +523,14 @@ priv fn draw_completion(
         v.divider(tui.DividerOptions { foreground: palette.border })
         v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
             // Left list of completion candidates
-            v.col(tui.Box { width: if has_doc { .Percent { percent: 50u8 } } else { .Fill }, height: .Fill, clip: true }) { mut v =>
+            v.col(tui.Box { width: if has_doc { .Percent { percent: 42u8 } } else { .Fill }, height: .Fill, clip: true }) { mut v =>
                 let idx: u64 = 0
                 for row in comp.rows {
                     let abs_idx = comp.scroll_offset + idx
                     let is_sel = abs_idx == comp.selected
                     let row_bg = if is_sel { palette.selection_bg } else { palette.surface }
                     let prefix_str = if is_sel { "▸ " } else { "  " }
+                    let badge_fg = completion_badge_color(row.badge, palette)
                     v.row_keyed(
                         "comp-row-${idx}",
                         tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: row_bg },
@@ -518,8 +542,9 @@ priv fn draw_completion(
                                 row.badge,
                                 tui.TextOptions {
                                     align: .End
-                                    foreground: if is_sel { palette.keyword } else { palette.type_name }
+                                    foreground: badge_fg
                                     background: row_bg
+                                    bold: is_sel
                                 },
                             )
                         }
@@ -531,7 +556,7 @@ priv fn draw_completion(
             if has_doc {
                 if comp.doc is .Some(doc) {
                     v.col(tui.Box {
-                        width: .Percent { percent: 50u8 }
+                        width: .Percent { percent: 58u8 }
                         height: .Fill
                         background: palette.bg
                         padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
