@@ -109,6 +109,8 @@ pub struct PickerState {
     pub scroll_offset: u64
     pub prev_theme: Option<str> = .None
     pub prev_language: Option<LanguageBeforePicker> = .None
+    pub cached_preview_path: str = ""
+    pub cached_preview_text: Option<str> = .None
 }
 
 priv fn should_skip_dir_default(name: str) -> bool {
@@ -627,7 +629,7 @@ pub fn build_picker_overlay(
     buffers: Vec<typo.core.Buffer>,
     visible_rows: u64,
     tab_width: u64,
-) -> typo.proto.PickerOverlay needs { std.sys.Fs } {
+) -> typo.proto.PickerOverlay {
     let vis = if visible_rows == 0 { 1 } else { visible_rows }
     let rows: Vec<typo.proto.PickerRow> = []
     let matcher = fuzzy.Matcher.new(.Smart)
@@ -706,10 +708,13 @@ pub fn build_picker_overlay(
                     match open_idx {
                         .Some(bidx) => .Some(build_rope_preview_with_lang(path, buffers[bidx].rope, buffer_language(buffers[bidx]), line, vis, tab_width))
                         .None => {
-                            match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
-                                SafeFileRead.Text(content) => .Some(build_text_preview(path, content, line, vis, tab_width))
-                                SafeFileRead.Binary => .Some(build_text_preview(path, "(binary file — preview skipped)", 0, vis, tab_width))
-                                SafeFileRead.TooLargeOrUnreadable => .Some(build_text_preview(path, "(file too large or unreadable)", 0, vis, tab_width))
+                            if p.cached_preview_path == path {
+                                match p.cached_preview_text {
+                                    .Some(content) => .Some(build_text_preview(path, content, line, vis, tab_width))
+                                    .None => .None
+                                }
+                            } else {
+                                .None
                             }
                         }
                     }

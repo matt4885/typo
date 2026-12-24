@@ -638,13 +638,22 @@ priv fn exit_detail_text(status: CompileExitStatus) -> str {
 
 /// Drive a single compilation job in the background, streaming sanitized merged stdout+stderr
 /// chunks via `ev_tx` + `on_wake`. Returns `Some(next_req)` if preempted by a new `Start` or `Shutdown`.
+priv struct ShellPipeJob {
+    buffer_id: typo.core.BufferId
+    buffer_rev: typo.core.Revision
+    command: str
+    cwd: str
+    slices: Vec<ShellPipeSlice>
+    insert_only: bool
+}
+
 priv fn run_one_compile_job(
     job_id: u64,
     command: str,
     cwd: str,
     req_ch: std.sync.Channel<CompileReq>,
     ev_tx: std.sync.Sink<CompileEvent>,
-    on_wake: || -> (),
+    pipe_tx: std.sync.Sink<ShellPipeJob>,
 ) -> Option<CompileReq> needs { std.sys.Process, std.sys.Clock } {
     let start_ns = std.sys.Clock.now()
     let sh_args: Vec<str> = []
@@ -681,7 +690,6 @@ priv fn run_one_compile_job(
                 elapsed_ms: 0
                 detail: "Failed to run command in ${cwd}"
             })
-            on_wake()
             return .None
         }
     }
@@ -718,9 +726,14 @@ priv fn run_one_compile_job(
                     break
                 }
                 .Ok(CompileReq.ShellPipe { buffer_id: sp_bid, buffer_rev: sp_rev, command: sp_cmd, cwd: sp_cwd, slices: sp_slices, insert_only: sp_ins }) => {
-                    let done_ev = execute_shell_pipe_batch(sp_bid, sp_rev, sp_cmd, sp_cwd, move sp_slices, sp_ins)
-                    let _ = ev_tx.try_send(move done_ev)
-                    on_wake()
+                    let _ = pipe_tx.try_send(ShellPipeJob {
+                        buffer_id: sp_bid
+                        buffer_rev: sp_rev
+                        command: move sp_cmd
+                        cwd: move sp_cwd
+                        slices: move sp_slices
+                        insert_only: sp_ins
+                    })
                 }
                 .Err(std.sync.TryRecvError.Empty) => break
                 .Err(std.sync.TryRecvError.Closed) => {
@@ -751,14 +764,12 @@ priv fn run_one_compile_job(
                         job_id: job_id
                         text: "\n[output truncated after 4 MB]\n"
                     })
-                    on_wake()
                 } else {
                     total_emitted = total_emitted + text.len()
                     let _ = ev_tx.try_send(CompileEvent.OutputChunk {
                         job_id: job_id
                         text: move text
                     })
-                    on_wake()
                 }
             }
         } else {
@@ -824,7 +835,6 @@ priv fn run_one_compile_job(
                 elapsed_ms: elapsed_ms
                 detail: exit_detail_text(st)
             })
-            on_wake()
         }
         .None => {
             // Abort the entire child process group (`own_group: true`)
@@ -836,7 +846,6 @@ priv fn run_one_compile_job(
                     elapsed_ms: elapsed_ms
                     detail: "killed"
                 })
-                on_wake()
             }
         }
     }
@@ -844,29 +853,85 @@ priv fn run_one_compile_job(
     next_req
 }
 
-/// Long-lived background actor that runs shell/CLI commands for `M-x compile` without blocking UI.
+priv fn run_compile_coordinator(
+    req_ch: std.sync.Channel<CompileReq>,
+    ev_tx: std.sync.Sink<CompileEvent>,
+) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let pipe_ch = std.sync.Channel.new<ShellPipeJob>(16)
+    defer std.sync.Channel.release(move pipe_ch)
+    let pipe_tx = pipe_ch.sink()
+    defer std.sync.Sink.release(move pipe_tx)
+
+    scope {
+        let pipe_worker = fork {
+            let worker_ev_tx = ev_tx.share()
+            defer std.sync.Sink.release(move worker_ev_tx)
+            loop {
+                let job = try { pipe_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+                let done_ev = execute_shell_pipe_batch(
+                    job.buffer_id,
+                    job.buffer_rev,
+                    job.command,
+                    job.cwd,
+                    move job.slices,
+                    job.insert_only,
+                )
+                let _ = worker_ev_tx.try_send(move done_ev)
+            }
+        }
+        defer std.tasks.Task.join_ok(move pipe_worker)
+        defer std.sync.Channel.close(pipe_ch)
+
+        let pending: Option<CompileReq> = .None
+        loop {
+            let req = match std.mem.take(mut pending) {
+                .Some(r) => r
+                .None => try { req_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            }
+            match move req {
+                CompileReq.Shutdown => break
+                CompileReq.Kill { .. } => {}
+                CompileReq.Start { job_id, command, cwd } => {
+                    pending = run_one_compile_job(job_id, command, cwd, req_ch, ev_tx, pipe_tx)
+                }
+                CompileReq.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
+                    let _ = pipe_tx.try_send(ShellPipeJob {
+                        buffer_id: buffer_id
+                        buffer_rev: buffer_rev
+                        command: move command
+                        cwd: move cwd
+                        slices: move slices
+                        insert_only: insert_only
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// Long-lived background actor that runs shell/CLI commands for `M-x compile` and
+/// offloads `M-|` / `M-!` shell pipes onto an independent worker without blocking compile streaming.
 pub fn run_compile_actor(
     req_ch: std.sync.Channel<CompileReq>,
     ev_tx: std.sync.Sink<CompileEvent>,
     on_wake: || -> (),
-) needs { std.sys.Process, std.sys.Clock } {
-    let pending: Option<CompileReq> = .None
-    loop {
-        let req = match std.mem.take(mut pending) {
-            .Some(r) => r
-            .None => try { req_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let done_ch = std.sync.Channel.new<CompileEvent>(64)
+    defer std.sync.Channel.release(move done_ch)
+
+    scope {
+        let coord_task = fork {
+            defer std.sync.Channel.close(done_ch)
+            let coord_tx = done_ch.sink()
+            defer std.sync.Sink.release(move coord_tx)
+            run_compile_coordinator(req_ch, coord_tx)
         }
-        match move req {
-            CompileReq.Shutdown => break
-            CompileReq.Kill { .. } => {}
-            CompileReq.Start { job_id, command, cwd } => {
-                pending = run_one_compile_job(job_id, command, cwd, req_ch, ev_tx, on_wake)
-            }
-            CompileReq.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
-                let done_ev = execute_shell_pipe_batch(buffer_id, buffer_rev, command, cwd, move slices, insert_only)
-                let _ = ev_tx.try_send(move done_ev)
-                on_wake()
-            }
+        defer std.tasks.Task.join_ok(move coord_task)
+
+        loop {
+            let ev = try { done_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            let _ = ev_tx.try_send(move ev)
+            on_wake()
         }
     }
 }
@@ -1444,7 +1509,7 @@ priv fn jump_compile_error_at_cursor(mut s: Session) -> bool needs { std.sys.Fs 
     true
 }
 
-priv fn open_compile_errors_picker(mut s: Session) {
+priv fn open_compile_errors_picker(mut s: Session) needs { std.sys.Fs } {
     if s.compile_locations.is_empty() {
         s.message = "No parsed error/file locations in *compilation*"
         return
@@ -1481,4 +1546,5 @@ priv fn open_compile_errors_picker(mut s: Session) {
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
 }

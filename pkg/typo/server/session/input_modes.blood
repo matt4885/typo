@@ -255,7 +255,6 @@ priv fn apply_line_edit_key(
 priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape) {
         close_picker_and_cancel(mut s)
-        restore_picker_preview_if_cancelled(mut s)
         s.message = "Quit"
         return
     }

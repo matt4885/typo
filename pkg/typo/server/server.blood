@@ -634,7 +634,6 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     s.pending_keys.clear()
     s.ui.search = .None
     close_picker_and_cancel(mut s)
-    restore_picker_preview_if_cancelled(mut s)
     s.ui.prompt = .None
     s.ui.confirm_exit_pending = false
     s.ui.confirm_kill_pending = false

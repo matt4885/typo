@@ -99,7 +99,6 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 switch_active_pane_to_buffer(mut s, buffer_id)
                 s.pending_keys.clear()
                 close_picker_and_cancel(mut s)
-                restore_picker_preview_if_cancelled(mut s)
                 s.ui.completion = .None
                 s.ui.prompt = .None
                 s.ui.search = .None

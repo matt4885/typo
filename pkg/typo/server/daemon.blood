@@ -243,7 +243,7 @@ pub fn DaemonHub.apply_picker_event(
 priv fn DaemonHub.broadcast_to_authed(
     mut hub: DaemonHub,
     msg_opt: Option<str>,
-) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+) -> Vec<ClientDelivery> {
     let deliveries: Vec<ClientDelivery> = []
     let cids: Vec<u64> = []
     hub.clients.for_each { cid, _ =>
@@ -300,7 +300,7 @@ pub fn DaemonHub.apply_watch_event(
 pub fn DaemonHub.apply_compile_event(
     mut hub: DaemonHub,
     move ev: CompileEvent,
-) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+) -> Vec<ClientDelivery> {
     if hub.stopped {
         return []
     }
@@ -317,7 +317,7 @@ pub fn DaemonHub.apply_compile_event(
 pub fn DaemonHub.apply_term_event(
     mut hub: DaemonHub,
     move ev: TermEvent,
-) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+) -> Vec<ClientDelivery> {
     if hub.stopped {
         return []
     }

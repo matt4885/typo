@@ -211,7 +211,6 @@ priv fn start_jump_mode(mut s: Session, add_cursor: bool) {
     s.ui.prompt = .None
     s.ui.query_replace = .None
     close_picker_and_cancel(mut s)
-    restore_picker_preview_if_cancelled(mut s)
 
     let active_pid = s.layout.active
     let candidates: Vec<typo.core.JumpCandidate> = []

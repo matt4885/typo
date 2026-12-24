@@ -196,7 +196,7 @@ priv fn jump_to_lsp_location(mut s: Session, path: str, line_0: u64, col_u16: u6
     s.message = "Jumped to ${path}:${line_0 + 1} (M-, to go back)"
 }
 
-priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLocation>) {
+priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLocation>) needs { std.sys.Fs } {
     let cands: Vec<PickerCandidate> = []
     for loc in locations {
         let line1 = loc.line + 1
@@ -217,9 +217,10 @@ priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLoca
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
 }
 
-priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>) {
+priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>) needs { std.sys.Fs } {
     let cands: Vec<PickerCandidate> = []
     for sym in symbols {
         let line1 = sym.line + 1
@@ -247,6 +248,7 @@ priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>)
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
 }
 
 priv fn jump_diagnostic(mut s: Session, forward: bool) {

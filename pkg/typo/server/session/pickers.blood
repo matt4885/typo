@@ -100,7 +100,7 @@ pub fn Session.drain_picker_outbox(mut s: Session) -> Vec<PickerSearchReq> {
 
 /// Apply an asynchronous `PickerSearchEvent` delivered by the background search actor.
 /// Stale events whose `req_id` does not match `s.picker_req_id` are discarded.
-pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) -> bool {
+pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) -> bool needs { std.sys.Fs } {
     match move ev {
         PickerSearchEvent.WorkspaceIndexed { req_id, files } => {
             if req_id != s.picker_req_id {
@@ -126,6 +126,7 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                         p.refilter()
                     }
                     s.ui.picker = .Some(move p)
+                    refresh_picker_disk_preview(mut s)
                     s.rev = typo.core.Revision.next(s.rev)
                     return true
                 }
@@ -151,6 +152,7 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                     p.selected = 0
                     p.scroll_offset = 0
                     s.ui.picker = .Some(move p)
+                    refresh_picker_disk_preview(mut s)
                     s.rev = typo.core.Revision.next(s.rev)
                     return true
                 }
@@ -257,6 +259,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
         }
         p.refilter()
         s.ui.picker = .Some(move p)
+        refresh_picker_disk_preview(mut s)
         return
     }
     let files = walk_workspace_files(s.workspace_root)
@@ -273,6 +276,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
 }
 
 priv fn open_project_grep_picker(mut s: Session) {
@@ -371,7 +375,7 @@ priv fn severity_badge(sev: typo.proto.DiagSeverity) -> str {
     }
 }
 
-priv fn open_diagnostics_picker(mut s: Session) {
+priv fn open_diagnostics_picker(mut s: Session) needs { std.sys.Fs } {
     let cands: Vec<PickerCandidate> = []
     s.diagnostics.for_each { path, list =>
         for d in list {
@@ -406,6 +410,7 @@ priv fn open_diagnostics_picker(mut s: Session) {
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
 }
 
 priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
@@ -627,7 +632,38 @@ priv fn apply_live_theme_preview(mut s: Session) {
     }
 }
 
-priv fn apply_live_picker_preview(mut s: Session) {
+/// Preload disk preview text into `PickerState` when the selected candidate points to an
+/// unopened file so `Session.snapshot()` stays completely pure and zero-I/O.
+priv fn refresh_picker_disk_preview(mut s: Session) needs { std.sys.Fs } {
+    let p = match std.mem.take(mut s.ui.picker) {
+        .Some(v) => v
+        .None => return
+    }
+    if p.selected_candidate_index() is .Some(cidx) {
+        let cand = p.candidates[cidx]
+        if cand.preview_text.is_none() {
+            if cand.target is PickerTarget.File { path, line: _, col_u16: _ } {
+                let is_open = for b in s.buffers {
+                    if b.path is .Some(bp) {
+                        if bp == path { break true }
+                    }
+                } else { false }
+                if !is_open && p.cached_preview_path != path {
+                    let loaded = match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
+                        SafeFileRead.Text(content) => move content
+                        SafeFileRead.Binary => "(binary file — preview skipped)"
+                        SafeFileRead.TooLargeOrUnreadable => "(file too large or unreadable)"
+                    }
+                    p.cached_preview_path = path.clone()
+                    p.cached_preview_text = .Some(move loaded)
+                }
+            }
+        }
+    }
+    s.ui.picker = .Some(move p)
+}
+
+priv fn apply_live_picker_preview(mut s: Session) needs { std.sys.Fs } {
     apply_live_theme_preview(mut s)
     if s.ui.picker is .Some(p) {
         if p.kind == .Languages {
@@ -646,11 +682,7 @@ priv fn apply_live_picker_preview(mut s: Session) {
             }
         }
     }
-}
-
-priv fn restore_picker_preview_if_cancelled(mut s: Session) {
-    // Rollback is now handled automatically inside `close_picker_and_cancel` from `PickerState`.
-    let _ = s.rev
+    refresh_picker_disk_preview(mut s)
 }
 
 priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
