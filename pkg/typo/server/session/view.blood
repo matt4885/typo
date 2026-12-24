@@ -334,8 +334,8 @@ priv fn build_visible_line_slice(
     is_active_pane: bool,
     search: Option<SearchState>,
     line_idx: u64,
-    line_start: u64,
     line_end: u64,
+    tone_base_byte: u64,
     slice_start_byte: u64,
     slice_start_col: u64,
     text: str,
@@ -353,7 +353,7 @@ priv fn build_visible_line_slice(
     let pos: u64 = 0
     let text_len = text.len()
     let tw = if tab_width == 0 { 4 } else { tab_width }
-    let slice_line_off = slice_start_byte - line_start
+    let slice_tone_off = if slice_start_byte >= tone_base_byte { slice_start_byte - tone_base_byte } else { 0 }
     let tone_idx: u64 = 0
 
     while pos < text_len && col < win_end {
@@ -385,7 +385,7 @@ priv fn build_visible_line_slice(
                 slice_start_byte + pos,
                 slice_start_byte + next,
             )
-            let tone = tone_at_byte_cursor(tones, slice_line_off + pos, mut tone_idx)
+            let tone = tone_at_byte_cursor(tones, slice_tone_off + pos, mut tone_idx)
             if is_tab {
                 let vis_lo = if win_start > col { win_start - col } else { 0 }
                 let vis_hi = if col + w > win_end { win_end - col } else { w }
@@ -468,8 +468,8 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 is_active,
                 s.search,
                 line_idx,
-                line_start,
                 line_end,
+                line_start,
                 line_start,
                 0,
                 ltxt,
@@ -481,8 +481,8 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 max_cols,
             ))
         } else {
-            // Ultra-long line (e.g. minified JSON): skip full-line lexing & slice only the visible viewport window!
-            tones.clear()
+            // Ultra-long line (e.g. minified JSON): slice only a bounded local context + visible viewport
+            // and run an isolated local-window highlight pass so colors stay vibrant without O(N) cost!
             let win_start = pane.scroll_col
             let raw_vis = buf.rope.display_col_to_byte(line_idx, win_start, tw) ?? line_start
             let vis_start_byte = if raw_vis > line_start {
@@ -514,17 +514,45 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             if vis_end_byte > line_end {
                 vis_end_byte = line_end
             }
-            let slice_txt = buf.rope.slice(vis_start_byte, vis_end_byte) ?? ""
+
+            // Look back up to 2 KB (or exact start of line if within 4 KB) to resync lexer state
+            let raw_ctx_start = if vis_start_byte - line_start <= 4096 {
+                line_start
+            } else {
+                let back = buf.rope.floor_char_boundary(vis_start_byte - 2048)
+                if back < line_start { line_start } else { back }
+            }
+            let ctx_txt = buf.rope.slice(raw_ctx_start, vis_end_byte) ?? ""
+            let vis_rel = if vis_start_byte >= raw_ctx_start && vis_start_byte - raw_ctx_start <= ctx_txt.len() {
+                vis_start_byte - raw_ctx_start
+            } else {
+                0
+            }
+            let resync_local: u64 = if raw_ctx_start > line_start && vis_rel > 0 {
+                let pfx: view str = ctx_txt[0..vis_rel]
+                find_long_line_resync_offset(pfx)
+            } else {
+                0
+            }
+            let lex_start_byte = raw_ctx_start + resync_local
+            let lex_view: view str = ctx_txt[resync_local..ctx_txt.len()]
+            let vis_view: view str = ctx_txt[vis_rel..ctx_txt.len()]
+
+            // Use an isolated highlighter so partial-line lexing never corrupts multiline state for later lines
+            let local_hl = LineHighlighter.new(detect_language(buf.name))
+            tones.clear()
+            local_hl.step_line(lex_view, true, mut tones)
+
             lines.push(build_visible_line_slice(
                 pane,
                 is_active,
                 s.search,
                 line_idx,
-                line_start,
                 line_end,
+                lex_start_byte,
                 vis_start_byte,
                 vis_start_col,
-                slice_txt,
+                vis_view,
                 gutter,
                 diag_sev,
                 diag_ranges,

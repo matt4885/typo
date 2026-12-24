@@ -279,6 +279,53 @@ pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
 
 pub const MAX_HIGHLIGHT_LINE_BYTES: u64 = 16384
 
+/// Pick a safe structural token boundary inside `prefix` (the lookback window immediately before
+/// a horizontally scrolled viewport on an ultra-long line) so local-window syntax lexing starts
+/// outside string literals whenever possible. Always returns a valid UTF-8 char boundary.
+pub fn find_long_line_resync_offset(prefix: str) -> u64 {
+    let n = prefix.len()
+    if n < 2 {
+        return 0
+    }
+    // Pass 1: JSON/JS object boundary `},{` -> start right at `{`
+    let i: u64 = 0
+    while i + 2 < n {
+        if prefix.byte(i) == 125u8 && prefix.byte(i + 1) == 44u8 && prefix.byte(i + 2) == 123u8 {
+            return i + 2
+        }
+        i = i + 1
+    }
+    // Pass 2: object/key start `{"` -> start at `{`
+    i = 0
+    while i + 1 < n {
+        if prefix.byte(i) == 123u8 && prefix.byte(i + 1) == 34u8 {
+            return i
+        }
+        i = i + 1
+    }
+    // Pass 3: comma before string/object/array `,"` / `,{` / `,[` -> start after `,`
+    i = 0
+    while i + 1 < n {
+        if prefix.byte(i) == 44u8 {
+            let nxt = prefix.byte(i + 1)
+            if nxt == 34u8 || nxt == 123u8 || nxt == 91u8 {
+                return i + 1
+            }
+        }
+        i = i + 1
+    }
+    // Pass 4: statement / separator boundary `;` or `}` -> start right after it
+    i = 0
+    while i + 1 < n {
+        let b = prefix.byte(i)
+        if b == 59u8 || b == 125u8 {
+            return i + 1
+        }
+        i = i + 1
+    }
+    0
+}
+
 /// Advance highlighter across `line` and optionally collect `ToneSpan`s (pass `emit: false` to
 /// fast-forward multiline lexer state before the viewport start with zero span allocations!).
 pub fn LineHighlighter.step_line(

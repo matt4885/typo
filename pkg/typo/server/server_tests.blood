@@ -1000,7 +1000,7 @@ test "ultra-long minified single-line JSON renders visible slice at col 0 and EO
         let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 16 })
         session.open_file("minified.json")?
 
-        // Initial frame at col 0 renders the beginning of the line cleanly
+        // Initial frame at col 0 renders the beginning of the line cleanly WITH syntax highlighting!
         let snap0 = session.snapshot()
         assert snap0.status.cursor.line == 1
         assert snap0.status.cursor.col == 1
@@ -1008,15 +1008,22 @@ test "ultra-long minified single-line JSON renders visible slice at col 0 and EO
             typo.proto.LayoutView.Leaf(pv) => {
                 assert pv.lines.len() == 1
                 let rendered = std.bytes.Bytes.new()
-                for sp in pv.lines[0].spans { rendered.push_str(sp.text) }
+                let has_color = false
+                for sp in pv.lines[0].spans {
+                    rendered.push_str(sp.text)
+                    if sp.tone != .Plain {
+                        has_color = true
+                    }
+                }
                 let rtxt = std.text.from_utf8_lossy(rendered.view_of())
                 assert rtxt.starts_with("{\"items\":[{\"id\":0")
                 assert rtxt.len() <= 80
+                assert has_color
             }
             _ => assert false
         }
 
-        // Jump to EOL (C-e), verify horizontal scroll + cursor at EOL + tail text visible
+        // Jump to EOL (C-e), verify horizontal scroll + cursor at EOL + tail text visible & highlighted!
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
         let snap_eol = session.snapshot()
         assert snap_eol.status.cursor.col == total_len + 1
@@ -1024,10 +1031,22 @@ test "ultra-long minified single-line JSON renders visible slice at col 0 and EO
             typo.proto.LayoutView.Leaf(pv) => {
                 assert pv.scroll_col > 20000
                 let rendered = std.bytes.Bytes.new()
-                for sp in pv.lines[0].spans { rendered.push_str(sp.text) }
+                let has_string_or_prop = false
+                let has_number = false
+                for sp in pv.lines[0].spans {
+                    rendered.push_str(sp.text)
+                    if sp.tone == .StringLit || sp.tone == .Property {
+                        has_string_or_prop = true
+                    }
+                    if sp.tone == .Number {
+                        has_number = true
+                    }
+                }
                 let rtxt = std.text.from_utf8_lossy(rendered.view_of())
                 assert rtxt.contains("\"id\":799")
                 assert rtxt.contains("]}")
+                assert has_string_or_prop
+                assert has_number
             }
             _ => assert false
         }
