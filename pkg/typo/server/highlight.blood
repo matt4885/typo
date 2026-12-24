@@ -7,6 +7,7 @@ pub enum HighlightLang {
     Markdown
     Toml
     Yaml
+    Compilation
 }
 
 @derive(Copy, Eq)
@@ -133,6 +134,9 @@ pub fn language_from_mode_name(name: str) -> LangInfo {
 
 /// Detect major-mode name and syntax highlighter from a file path or buffer name.
 pub fn detect_language(path: str) -> LangInfo {
+    if path == "*compilation*" {
+        return LangInfo { mode_name: "compilation", lang: .Compilation, syntax_key: "" }
+    }
     if path.starts_with("*diff:") || path.ends_with(".diff") || path.ends_with(".patch") {
         return LangInfo { mode_name: "diff", lang: .Code(.Diff), syntax_key: "diff" }
     }
@@ -808,6 +812,65 @@ pub fn find_long_line_resync_offset(prefix: str) -> u64 {
     0
 }
 
+priv fn lex_compilation_line(line: str, mut out: Vec<ToneSpan>) {
+    let n = line.len()
+    if n == 0 {
+        return
+    }
+    if line.starts_with("-*- compilation -*-") {
+        out.push(ToneSpan { start: 0, end: n, tone: .Comment })
+        return
+    }
+    if line.starts_with("Directory: ") {
+        out.push(ToneSpan { start: 0, end: 10, tone: .Comment })
+        out.push(ToneSpan { start: 11, end: n, tone: .Info })
+        return
+    }
+    if line.starts_with("Command: ") {
+        out.push(ToneSpan { start: 0, end: 8, tone: .Comment })
+        out.push(ToneSpan { start: 9, end: n, tone: .Heading })
+        return
+    }
+    if line.starts_with("Compilation finished with exit code 0") {
+        out.push(ToneSpan { start: 0, end: n, tone: .Addition })
+        return
+    }
+    if line.starts_with("Compilation exited")
+        || line.starts_with("Compilation terminated")
+        || line.starts_with("Compilation killed")
+        || line.starts_with("Compilation failed")
+    {
+        out.push(ToneSpan { start: 0, end: n, tone: .Deletion })
+        return
+    }
+    let lower = ascii_lower(line)
+    if lower.contains("error:")
+        || lower.contains("error[")
+        || lower.contains("fatal:")
+        || lower.contains("failed")
+        || lower.starts_with("fail ")
+        || lower.contains("panicked at")
+    {
+        out.push(ToneSpan { start: 0, end: n, tone: .Deletion })
+        return
+    }
+    if lower.contains("warning:") || lower.contains("warning[") || lower.contains("warn:") {
+        out.push(ToneSpan { start: 0, end: n, tone: .Type })
+        return
+    }
+    if lower.contains("note:") || lower.contains("help:") || line.trim().starts_with("-->") {
+        out.push(ToneSpan { start: 0, end: n, tone: .Info })
+        return
+    }
+    if lower.starts_with("ok ") || lower.starts_with("pass ") || lower.contains("... ok") {
+        out.push(ToneSpan { start: 0, end: n, tone: .Addition })
+        return
+    }
+    if parse_compile_line(line, 0, ".").is_some() {
+        out.push(ToneSpan { start: 0, end: n, tone: .Function })
+    }
+}
+
 /// Advance highlighter across `line` and optionally collect `ToneSpan`s (pass `emit: false` to
 /// fast-forward multiline lexer state before the viewport start with zero span allocations!).
 pub fn LineHighlighter.step_line(
@@ -844,6 +907,11 @@ pub fn LineHighlighter.step_line(
         HighlightLang.Yaml => {
             if emit {
                 lex_yaml_line(line, mut out)
+            }
+        }
+        HighlightLang.Compilation => {
+            if emit {
+                lex_compilation_line(line, mut out)
             }
         }
         HighlightLang.Markdown => {
@@ -894,7 +962,7 @@ pub fn LineHighlighter.step_line(
                             lex_yaml_line(line, mut out)
                         }
                     }
-                    HighlightLang.Plain | HighlightLang.Markdown => {
+                    HighlightLang.Plain | HighlightLang.Markdown | HighlightLang.Compilation => {
                         if emit {
                             out.push(ToneSpan { start: 0, end: line.len(), tone: .StringLit })
                         }

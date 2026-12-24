@@ -170,6 +170,16 @@ priv fn forward_picker_outbox(
     }
 }
 
+priv fn forward_compile_outbox(
+    mut session: typo.server.Session,
+    to_compile_tx: std.sync.Sink<typo.server.CompileReq>,
+) {
+    let items = session.drain_compile_outbox()
+    for req in move items {
+        let _ = to_compile_tx.try_send(move req)
+    }
+}
+
 /// Run the standalone in-process TUI editor (`typo [FILES...]`) with live background LSP and watcher support.
 priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.sys.Fs,
@@ -187,6 +197,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let cfg_res = typo.server.load_layered_config(user_cfg, ".")
     let session = typo.server.Session.new_with_config(move cfg_res.config)
     session.user_config_path = move user_cfg
+    session.home_dir = std.sys.Env.var("HOME") ?? ""
     session.memory_dir = typo.server.default_memory_dir()
     let _ = session.load_workspace_memory()
     session.state_dir = typo.server.default_state_dir()
@@ -277,6 +288,16 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let from_watch_tx = from_watch_ch.sink()
     defer std.sync.Sink.release(move from_watch_tx)
 
+    let to_compile_ch = std.sync.Channel.new<typo.server.CompileReq>(32)
+    defer std.sync.Channel.release(move to_compile_ch)
+    let to_compile_tx = to_compile_ch.sink()
+    defer std.sync.Sink.release(move to_compile_tx)
+
+    let from_compile_ch = std.sync.Channel.new<typo.server.CompileEvent>(128)
+    defer std.sync.Channel.release(move from_compile_ch)
+    let from_compile_tx = from_compile_ch.sink()
+    defer std.sync.Sink.release(move from_compile_tx)
+
     let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
     let _ = watch_init_ch.try_send((
@@ -364,6 +385,15 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         defer std.tasks.Task.join_ok(move watch_task)
         defer watch_cancel.cancel()
 
+        let compile_task = fork {
+            let cev_tx = from_compile_tx.share()
+            defer std.sync.Sink.release(move cev_tx)
+            typo.server.run_compile_actor(to_compile_ch, cev_tx) {
+                let _ = waker.wake()
+            }
+        }
+        defer std.tasks.Task.join_ok(move compile_task)
+
         if has_lsp {
             forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
         }
@@ -428,7 +458,18 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                 forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
             }
 
-            if lsp_changed || picker_changed || watch_changed {
+            // Drain incoming live compilation output & exit events
+            let compile_changed = false
+            let drained_compile: Vec<typo.server.CompileEvent> = []
+            let _ = from_compile_ch.drain(mut drained_compile)
+            for cev in move drained_compile {
+                if session.apply_compile_event(move cev) {
+                    compile_changed = true
+                }
+            }
+            forward_compile_outbox(mut session, to_compile_tx)
+
+            if lsp_changed || picker_changed || watch_changed || compile_changed {
                 frame = session.snapshot()
                 rt.mark_dirty()
             }
@@ -502,6 +543,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                         forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
                     }
                     forward_picker_outbox(mut session, to_picker_tx)
+                    forward_compile_outbox(mut session, to_compile_tx)
                     if session.has_pending_debounce() {
                         debounce_deadline_ns = h.now() + 150000000u64
                     } else {
@@ -528,6 +570,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.Shutdown)
         }
         let _ = to_picker_tx.try_send(typo.server.PickerSearchReq.Shutdown)
+        let _ = to_compile_tx.try_send(typo.server.CompileReq.Shutdown)
     }
 
     let close_rc = terminal.Host.close(move h)

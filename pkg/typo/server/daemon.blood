@@ -248,6 +248,51 @@ pub fn DaemonHub.apply_watch_event(
     deliveries
 }
 
+/// Apply an asynchronous `CompileEvent` to shared session state and broadcast fresh `ViewFrame`s
+/// to every authenticated attached client so `*compilation*` streams live across all clients.
+pub fn DaemonHub.apply_compile_event(
+    mut hub: DaemonHub,
+    move ev: CompileEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    let deliveries: Vec<ClientDelivery> = []
+    if hub.stopped {
+        return deliveries
+    }
+    let prev_msg = hub.session.message.clone()
+    let changed = hub.session.apply_compile_event(move ev)
+    if !changed {
+        return deliveries
+    }
+    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
+        .Some(hub.session.message.clone())
+    } else {
+        .None
+    }
+    let cids: Vec<u64> = []
+    hub.clients.for_each { cid, _ =>
+        if hub.authed.contains(cid) {
+            cids.push(cid)
+        }
+    }
+    for cid in cids {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            if new_msg_opt is .Some(cmsg) {
+                hub.session.message = cmsg.clone()
+            }
+            let fresh = hub.session.snapshot()
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            deliveries.push(ClientDelivery {
+                client_id: cid
+                msg: typo.proto.ServerMsg.Frame(move fresh)
+            })
+        }
+    }
+    deliveries
+}
+
 // --- Session endpoint file & auth token helpers ---
 
 pub fn session_dir() -> str needs { std.sys.Env } {
@@ -418,6 +463,7 @@ priv enum HubCommand {
     Disconnected { client_id: u64 }
     PickerResult { ev: PickerSearchEvent }
     WatchChanged { ev: WatchEvent }
+    CompileResult { ev: CompileEvent }
 }
 
 priv struct ClientSinkSlot {
@@ -457,7 +503,8 @@ priv fn drop_hub_cmd(move cmd: HubCommand) {
         HubCommand.Event { .. }
         | HubCommand.Disconnected { .. }
         | HubCommand.PickerResult { .. }
-        | HubCommand.WatchChanged { .. } => {}
+        | HubCommand.WatchChanged { .. }
+        | HubCommand.CompileResult { .. } => {}
     }
 }
 
@@ -567,8 +614,8 @@ pub fn run_tcp_daemon(
     auth_token: str,
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(".", user_cfg_path, auth_token, session_path, .None, move ready_port_tx)?
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in_with_state(".", user_cfg_path, "", auth_token, session_path, .None, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon with an explicit state directory for persistent undo/recovery.
@@ -578,8 +625,8 @@ pub fn run_tcp_daemon_with_state(
     session_path: str,
     state_dir: Option<str>,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(".", user_cfg_path, auth_token, session_path, state_dir, move ready_port_tx)?
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in_with_state(".", user_cfg_path, "", auth_token, session_path, state_dir, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live filesystem watching.
@@ -589,19 +636,20 @@ pub fn run_tcp_daemon_in(
     auth_token: str,
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(workspace_root, user_cfg_path, auth_token, session_path, .None, move ready_port_tx)?
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in_with_state(workspace_root, user_cfg_path, "", auth_token, session_path, .None, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live watching and persistent state.
 pub fn run_tcp_daemon_in_with_state(
     workspace_root: str,
     user_cfg_path: str,
+    home_dir: str,
     auth_token: str,
     session_path: str,
     state_dir: Option<str>,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
         .Some(ptx) => std.sync.Sink.release(move ptx)
         .None => {}
@@ -642,6 +690,10 @@ pub fn run_tcp_daemon_in_with_state(
     defer std.sync.Channel.release(move tok_ch)
     let _ = tok_ch.try_send(auth_token.clone())
 
+    let home_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move home_ch)
+    let _ = home_ch.try_send(home_dir.clone())
+
     let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
     let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(user_cfg_path, ws_root)))
@@ -666,6 +718,10 @@ pub fn run_tcp_daemon_in_with_state(
     defer std.sync.Channel.release(move to_picker_ch)
     let to_picker_tx = to_picker_ch.sink()
     defer std.sync.Sink.release(move to_picker_tx)
+    let to_compile_ch = std.sync.Channel.new<CompileReq>(32)
+    defer std.sync.Channel.release(move to_compile_ch)
+    let to_compile_tx = to_compile_ch.sink()
+    defer std.sync.Sink.release(move to_compile_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
 
     scope {
@@ -719,18 +775,46 @@ pub fn run_tcp_daemon_in_with_state(
         defer std.tasks.Task.join_ok(move watch_task)
         defer watch_cancel.cancel()
 
+        let compile_task = fork {
+            let compile_ev_ch = std.sync.Channel.unbounded<CompileEvent>()
+            defer std.sync.Channel.release(move compile_ev_ch)
+            let compile_ev_tx = compile_ev_ch.sink()
+            defer std.sync.Sink.release(move compile_ev_tx)
+            let compile_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move compile_hub_tx)
+            run_compile_actor(to_compile_ch, compile_ev_tx) {
+                let drained: Vec<CompileEvent> = []
+                let _ = compile_ev_ch.drain(mut drained)
+                for cev in move drained {
+                    match compile_hub_tx.try_send(HubCommand.CompileResult { ev: move cev }) {
+                        .Ok(()) => {}
+                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
+                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move compile_task)
+
         let hub_task = fork {
             let hub_picker_tx = to_picker_tx.share()
             defer std.sync.Sink.release(move hub_picker_tx)
             defer {
                 let _ = hub_picker_tx.try_send(PickerSearchReq.Shutdown)
             }
+            let hub_compile_tx = to_compile_tx.share()
+            defer std.sync.Sink.release(move hub_compile_tx)
+            defer {
+                let _ = hub_compile_tx.try_send(CompileReq.Shutdown)
+            }
             let cfg = try { cfg_ch.recv()? } catch { std.sync.ChannelClosed => EditorConfig.default_config() }
             let ucp = ucp_ch.recv() ?? ""
             let ws = ws_ch.recv() ?? "."
             let tok = tok_ch.recv() ?? "typo-local-session"
+            let home = home_ch.recv() ?? ""
             let hub = DaemonHub.new(move cfg, move tok)
             hub.session.user_config_path = move ucp
+            hub.session.home_dir = move home
             hub.session.watch_root = ws.clone()
             if ws != "." && !ws.is_empty() {
                 hub.session.workspace_root = move ws
@@ -780,11 +864,28 @@ pub fn run_tcp_daemon_in_with_state(
                             }
                         }
                     }
+                    HubCommand.CompileResult { ev } => {
+                        let deliveries = hub.apply_compile_event(move ev)
+                        for del in move deliveries {
+                            let i: u64 = 0
+                            while i < client_sinks.len() {
+                                if client_sinks[i].client_id == del.client_id {
+                                    let _ = client_sinks[i].sink.try_send(move del.msg)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                        }
+                    }
                     HubCommand.Event { client_id, ev } => {
                         let deliveries = hub.handle_event(client_id, move ev)
                         let picker_reqs = hub.session.drain_picker_outbox()
                         for preq in move picker_reqs {
                             let _ = hub_picker_tx.try_send(move preq)
+                        }
+                        let compile_reqs = hub.session.drain_compile_outbox()
+                        for creq in move compile_reqs {
+                            let _ = hub_compile_tx.try_send(move creq)
                         }
                         for del in move deliveries {
                             let is_end = match del.msg {

@@ -1,0 +1,168 @@
+namespace typo.server
+
+test "CompileStreamSanitizer strips ANSI CSI/OSC, normalizes CR/LF, and preserves split UTF-8" {
+    let san = CompileStreamSanitizer.new()
+    // CSI colors + OSC title + CRLF
+    let raw1 = std.bytes.of_str("\u{1b}[31merror\u{1b}[0m: bad\r\n\u{1b}]0;title\u{07}ok\rnext\n")
+    let out1 = san.feed(raw1.view_of())
+    assert out1 == "error: bad\nok\nnext\n"
+
+    // Split a 3-byte UTF-8 character (`→` = E2 86 92) across two chunks
+    let part_a: [u8; 2] = [226u8, 134u8]
+    let part_b: [u8; 2] = [146u8, 10u8]
+    let s_a = san.feed(part_a)
+    let s_b = san.feed(part_b)
+    assert s_a == ""
+    assert s_b == "→\n"
+    assert san.flush() == ""
+}
+
+test "parse_compile_locations_from_text parses Blood, Rust, GCC, Python, TypeScript, and make dirs" {
+    let sample = """
+make: Entering directory '/work/sub'
+  --> src/main.blood:14:9
+src/lib.rs:42:3: warning: unused variable
+File "scripts/check.py", line 19, in <module>
+web/app.ts(7,12): error TS2322: type mismatch
+not a file http://example.com:8080/foo
+"""
+    let locs = parse_compile_locations_from_text(sample, "/work")
+    assert locs.len() == 4
+
+    assert locs[0].display_path == "src/main.blood"
+    assert locs[0].path == "/work/sub/src/main.blood"
+    assert locs[0].line == 14
+    assert locs[0].col == 9
+
+    assert locs[1].display_path == "src/lib.rs"
+    assert locs[1].line == 42
+    assert locs[1].col == 3
+    assert locs[1].severity == "warning"
+
+    assert locs[2].display_path == "scripts/check.py"
+    assert locs[2].line == 19
+    assert locs[2].col == 0
+
+    assert locs[3].display_path == "web/app.ts"
+    assert locs[3].line == 7
+    assert locs[3].col == 12
+    assert locs[3].severity == "error"
+}
+
+test "expand_compile_dir and detect_default_compile_command" {
+    assert expand_compile_dir("", "/ws", "/home/u") == "/ws"
+    assert expand_compile_dir("~", "/ws", "/home/u") == "/home/u"
+    assert expand_compile_dir("~/proj", "/ws", "/home/u") == "/home/u/proj"
+    assert expand_compile_dir("sub/dir", "/ws", "/home/u") == "/ws/sub/dir"
+    assert expand_compile_dir("/etc", "/ws", "/home/u") == "/etc"
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("workspace.blood", "")?
+        assert detect_default_compile_command(".", "") == "blood check"
+        assert detect_default_compile_command(".", "custom cmd") == "custom cmd"
+    }
+}
+
+test "M-x compile runs live command in custom directory, streams output, parses errors, and jumps with C-x `" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-compile")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let ws = tmp.path()
+        let sub = std.path.join(ws, "sub")
+        std.sys.Fs.make_dir_all(sub)?
+        let target_file = std.path.join(sub, "demo.blood")
+        std.sys.write_text(target_file, "line 1\nline 2\nline 3 target\nline 4\n")?
+
+        let s = Session.new()
+        s.workspace_root = ws.clone()
+        s.home_dir = ws.clone()
+
+        let to_compile_ch = std.sync.Channel.new<CompileReq>(16)
+        defer std.sync.Channel.release(move to_compile_ch)
+        let to_compile_tx = to_compile_ch.sink()
+        defer std.sync.Sink.release(move to_compile_tx)
+
+        let from_compile_ch = std.sync.Channel.new<CompileEvent>(64)
+        defer std.sync.Channel.release(move from_compile_ch)
+        let from_compile_tx = from_compile_ch.sink()
+        defer std.sync.Sink.release(move from_compile_tx)
+
+        scope {
+            let actor = fork {
+                let ev_tx = from_compile_tx.share()
+                defer std.sync.Sink.release(move ev_tx)
+                run_compile_actor(to_compile_ch, ev_tx) {}
+            }
+            defer std.tasks.Task.join_ok(move actor)
+            defer {
+                let _ = to_compile_tx.try_send(CompileReq.Shutdown)
+            }
+
+            // Trigger C-x p d (compile.in-dir), type `sub` + Enter, then command + Enter
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(100)))
+            assert s.snapshot().prompt.is_some()
+            // Clear pre-filled directory (C-a C-k), type `sub`, press Enter
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+            let _ = s.step(typo.proto.ClientEvent.Paste("sub"))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+            // Now at CompileCommand prompt — clear and run a command emitting a Blood-style error location
+            assert s.snapshot().prompt.is_some()
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+            let _ = s.step(typo.proto.ClientEvent.Paste("printf 'error: boom\\n  --> demo.blood:3:8\\n'"))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+            assert s.compile_running
+            let reqs = s.drain_compile_outbox()
+            for req in move reqs {
+                let _ = to_compile_tx.try_send(move req)
+            }
+
+            // Wait for streaming chunks + Finished event from background actor
+            let done = false
+            let spins: u64 = 0
+            while !done && spins < 200 {
+                let ev = from_compile_ch.recv()?
+                let is_fin = match ev {
+                    CompileEvent.Finished { .. } => true
+                    _ => false
+                }
+                let _ = s.apply_compile_event(move ev)
+                if is_fin {
+                    done = true
+                }
+                spins = spins + 1
+            }
+            assert done
+            assert !s.compile_running
+            assert s.compile_locations.len() == 1
+            assert s.compile_locations[0].line == 3
+            assert s.compile_locations[0].col == 8
+
+            // Press C-x ` (compile.next-error) -> opens sub/demo.blood at line 3, col 8!
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(96)))
+            let snap = s.snapshot()
+            assert snap.status.buffer_name.ends_with("sub/demo.blood")
+            assert snap.status.cursor.line == 3
+            assert snap.status.cursor.col == 8
+
+            // Open compile prompt again (C-x p c) and verify Up recalls command history
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(99)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Up)))
+            if s.snapshot().prompt is .Some(pr) {
+                assert pr.input.contains("demo.blood:3:8")
+            } else {
+                assert false
+            }
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+        }
+    }
+}

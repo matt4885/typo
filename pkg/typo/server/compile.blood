@@ -1,0 +1,1481 @@
+namespace typo.server
+
+/// Maximum total sanitized bytes streamed into `*compilation*` per compile job (4 MB).
+priv const MAX_COMPILE_OUTPUT_BYTES: u64 = 4194304
+
+/// Maximum number of recent compile commands kept in history.
+priv const MAX_COMPILE_HISTORY: u64 = 64
+
+/// Maximum number of parsed error/location entries kept per compile run.
+priv const MAX_COMPILE_LOCATIONS: u64 = 2000
+
+/// Requests sent from `Session` / `DaemonHub` to the background compilation actor.
+pub enum CompileReq {
+    Start {
+        job_id: u64
+        command: str
+        cwd: str
+    }
+    Kill {
+        job_id: u64
+    }
+    Shutdown
+}
+
+@derive(Copy, Eq)
+pub enum CompileExitStatus {
+    Exited { code: u8 }
+    Signaled { number: u8 }
+    Killed
+    SpawnFailed
+    Unknown
+}
+
+/// Asynchronous streaming output and completion events emitted by `run_compile_actor`.
+pub enum CompileEvent {
+    OutputChunk {
+        job_id: u64
+        text: str
+    }
+    Finished {
+        job_id: u64
+        status: CompileExitStatus
+        elapsed_ms: u64
+        detail: str
+    }
+}
+
+/// A parsed `file:line(:col)` location from `*compilation*` output.
+pub struct CompileLocation {
+    pub compile_line: u64
+    pub path: str
+    pub display_path: str
+    pub line: u64
+    pub col: u64
+    pub severity: str
+    pub summary: str
+}
+
+// --- Streaming ANSI & UTF-8 sanitizer ---
+
+@derive(Copy, Eq)
+priv enum AnsiState {
+    Normal
+    Esc
+    Csi
+    Osc
+    OscEsc
+}
+
+/// Stateful stream sanitizer that strips ANSI CSI/OSC/ESC control sequences, normalizes `\r\n`,
+/// drops non-printable C0 control bytes (preserving `\n` and `\t`), and buffers incomplete trailing
+/// UTF-8 multi-byte sequences cleanly across arbitrary chunk boundaries.
+pub struct CompileStreamSanitizer {
+    priv ansi: AnsiState
+    priv utf8_pending: Vec<u8>
+    priv pending_cr: bool
+}
+
+pub fn CompileStreamSanitizer.new() -> CompileStreamSanitizer {
+    CompileStreamSanitizer {
+        ansi: .Normal
+        utf8_pending: []
+        pending_cr: false
+    }
+}
+
+priv fn utf8_seq_len(first: u8) -> u64 {
+    if first < 128u8 {
+        1u64
+    } else if first >= 194u8 && first <= 223u8 {
+        2u64
+    } else if first >= 224u8 && first <= 239u8 {
+        3u64
+    } else if first >= 240u8 && first <= 244u8 {
+        4u64
+    } else {
+        0u64
+    }
+}
+
+priv fn flush_utf8_pending(mut san: CompileStreamSanitizer, mut out: std.bytes.Bytes) {
+    if san.utf8_pending.is_empty() {
+        return
+    }
+    let decoded = std.text.from_utf8_lossy(san.utf8_pending.view_of())
+    out.push_str(decoded)
+    san.utf8_pending.clear()
+}
+
+/// Feed a raw byte chunk from child stdout/stderr and return sanitized valid UTF-8 text.
+pub fn CompileStreamSanitizer.feed(mut san: CompileStreamSanitizer, chunk: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(chunk.len() + 8)
+    let i: u64 = 0
+    while i < chunk.len() {
+        let b = chunk[i]
+        i = i + 1
+
+        match san.ansi {
+            AnsiState.Esc => {
+                if b == 91u8 {
+                    // '[' -> CSI sequence
+                    san.ansi = .Csi
+                } else if b == 93u8 {
+                    // ']' -> OSC sequence
+                    san.ansi = .Osc
+                } else {
+                    // 2-byte ESC sequence (e.g. ESC =, ESC >, ESC c)
+                    san.ansi = .Normal
+                }
+                continue
+            }
+            AnsiState.Csi => {
+                // CSI final byte is in 0x40..=0x7E
+                if b >= 64u8 && b <= 126u8 {
+                    san.ansi = .Normal
+                }
+                continue
+            }
+            AnsiState.Osc => {
+                if b == 7u8 {
+                    // BEL terminates OSC
+                    san.ansi = .Normal
+                } else if b == 27u8 {
+                    san.ansi = .OscEsc
+                }
+                continue
+            }
+            AnsiState.OscEsc => {
+                if b == 92u8 {
+                    // ESC \ (ST) terminates OSC
+                    san.ansi = .Normal
+                } else if b == 27u8 {
+                    san.ansi = .OscEsc
+                } else {
+                    san.ansi = .Osc
+                }
+                continue
+            }
+            AnsiState.Normal => {}
+        }
+
+        if b == 27u8 {
+            flush_utf8_pending(mut san, mut out)
+            san.ansi = .Esc
+            continue
+        }
+
+        if b == 13u8 {
+            // '\r' — defer until we see whether '\n' follows
+            flush_utf8_pending(mut san, mut out)
+            san.pending_cr = true
+            continue
+        }
+
+        if san.pending_cr {
+            san.pending_cr = false
+            if b == 10u8 {
+                out.push_byte(10u8)
+                continue
+            } else {
+                // Standalone '\r' (e.g. progress bar overwrite): render cleanly as newline
+                out.push_byte(10u8)
+            }
+        }
+
+        if !san.utf8_pending.is_empty() {
+            if (b & 192u8) == 128u8 {
+                san.utf8_pending.push(b)
+                let expected = utf8_seq_len(san.utf8_pending[0])
+                if expected > 0 && san.utf8_pending.len() >= expected {
+                    flush_utf8_pending(mut san, mut out)
+                }
+                continue
+            } else {
+                // Incomplete multi-byte sequence interrupted by non-continuation byte
+                flush_utf8_pending(mut san, mut out)
+            }
+        }
+
+        if b < 128u8 {
+            if b == 10u8 || b == 9u8 || (b >= 32u8 && b != 127u8) {
+                out.push_byte(b)
+            }
+        } else {
+            let expected = utf8_seq_len(b)
+            if expected >= 2 {
+                san.utf8_pending.push(b)
+            } else {
+                // Invalid leading/stray continuation byte -> replacement char
+                out.push_str("\u{FFFD}")
+            }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Flush any buffered trailing UTF-8 / CR state once the child stream hits EOF.
+pub fn CompileStreamSanitizer.flush(mut san: CompileStreamSanitizer) -> str {
+    let out = std.bytes.Bytes.new()
+    flush_utf8_pending(mut san, mut out)
+    san.pending_cr = false
+    san.ansi = .Normal
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// --- Path & formatting helpers ---
+
+priv fn slice_owned(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = if lo > n { n } else { lo }
+    let b = if hi > n { n } else if hi < a { a } else { hi }
+    if a >= b {
+        return ""
+    }
+    let v: view str = s[a..b]
+    let buf = std.bytes.Bytes.with_capacity(b - a)
+    buf.push_str(v)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn parse_digits_u64(s: str, start: u64) -> Option<(u64, u64)> {
+    let n = s.len()
+    let i = start
+    if i >= n || !is_ascii_digit(s.byte(i)) {
+        return .None
+    }
+    let val: u64 = 0
+    while i < n && is_ascii_digit(s.byte(i)) {
+        if val > 1000000000u64 {
+            return .None
+        }
+        val = val * 10u64 + (s.byte(i) - 48u8).to_u64()
+        i = i + 1
+    }
+    .Some((val, i))
+}
+
+/// Format elapsed duration cleanly (e.g. `42ms`, `1.4s`, `2m 5s`).
+pub fn format_elapsed_ms(ms: u64) -> str {
+    if ms < 1000u64 {
+        "${ms}ms"
+    } else if ms < 60000u64 {
+        let secs = ms / 1000u64
+        let tenths = (ms % 1000u64) / 100u64
+        "${secs}.${tenths}s"
+    } else {
+        let mins = ms / 60000u64
+        let secs = (ms % 60000u64) / 1000u64
+        "${mins}m ${secs}s"
+    }
+}
+
+/// Expand `~`, relative paths, or empty input into a normalized compilation working directory.
+pub fn expand_compile_dir(raw: str, workspace_root: str, home_dir: str) -> str {
+    let trimmed = raw.trim()
+    let base_root = if workspace_root.is_empty() { "." } else { workspace_root }
+    if trimmed.is_empty() {
+        return std.path.normalize(base_root)
+    }
+    let expanded = if trimmed == "~" && !home_dir.is_empty() {
+        home_dir.clone()
+    } else if trimmed.starts_with("~/") && !home_dir.is_empty() {
+        let rest = trimmed.strip_prefix("~/") ?? ""
+        std.path.join(home_dir, rest)
+    } else if trimmed.starts_with("/") {
+        trimmed.clone()
+    } else if base_root == "." {
+        trimmed.clone()
+    } else {
+        std.path.join(base_root, trimmed)
+    }
+    let norm = std.path.normalize(expanded)
+    if norm.is_empty() { "." } else { norm }
+}
+
+/// Resolve a file path emitted inside compilation output relative to `base_dir` (and workspace).
+priv fn resolve_compile_target_path(raw_path: str, base_dir: str) -> str {
+    let cleaned = raw_path.trim()
+    if cleaned.starts_with("/") {
+        return std.path.normalize(cleaned)
+    }
+    if base_dir.is_empty() || base_dir == "." {
+        return normalize_file_path(cleaned)
+    }
+    normalize_file_path(std.path.join(base_dir, cleaned))
+}
+
+/// Detect a helpful default compile command for `dir` if no prior command or config override is set.
+pub fn detect_default_compile_command(dir: str, configured: str) -> str needs { std.sys.Fs } {
+    let cfg = configured.trim()
+    if !cfg.is_empty() {
+        return cfg
+    }
+    let d = if dir.is_empty() { "." } else { dir }
+    if (std.sys.Fs.exists(std.path.join(d, "workspace.blood")) ?? false)
+        || (std.sys.Fs.exists(std.path.join(d, "package.blood")) ?? false)
+    {
+        return "blood check"
+    }
+    if (std.sys.Fs.exists(std.path.join(d, "Cargo.toml")) ?? false) {
+        return "cargo check"
+    }
+    if (std.sys.Fs.exists(std.path.join(d, "go.mod")) ?? false) {
+        return "go test ./..."
+    }
+    if (std.sys.Fs.exists(std.path.join(d, "pyproject.toml")) ?? false) {
+        return "pytest"
+    }
+    if (std.sys.Fs.exists(std.path.join(d, "package.json")) ?? false) {
+        return "npm test"
+    }
+    if (std.sys.Fs.exists(std.path.join(d, "Makefile")) ?? false)
+        || (std.sys.Fs.exists(std.path.join(d, "makefile")) ?? false)
+    {
+        return "make"
+    }
+    ""
+}
+
+// --- Compilation output location parser ---
+
+priv fn detect_compile_severity(line: str) -> str {
+    let lower = ascii_lower(line)
+    if lower.contains("error") || lower.contains("fatal") || lower.contains("panic") || lower.contains("failed") {
+        "error"
+    } else if lower.contains("warning") || lower.contains("warn:") || lower.contains("warn[") {
+        "warning"
+    } else if lower.contains("note:") || lower.contains("help:") || lower.contains("info:") {
+        "note"
+    } else {
+        ""
+    }
+}
+
+priv fn is_plausible_file_path(p: str) -> bool {
+    let n = p.len()
+    if n == 0 || n > 512 {
+        return false
+    }
+    if p.starts_with("http://")
+        || p.starts_with("https://")
+        || p.starts_with("ftp://")
+        || p.starts_with("file://")
+        || p.starts_with("ws://")
+        || p.starts_with("wss://")
+    {
+        return false
+    }
+    let has_slash = false
+    let has_dot = false
+    let has_alpha = false
+    let i: u64 = 0
+    while i < n {
+        let b = p.byte(i)
+        if b == 47u8 {
+            has_slash = true
+        } else if b == 46u8 {
+            has_dot = true
+        } else if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) {
+            has_alpha = true
+        } else if b <= 31u8 || b == 127u8 || b == 60u8 || b == 62u8 || b == 124u8 || b == 34u8 || b == 39u8 {
+            return false
+        }
+        i = i + 1
+    }
+    if !has_alpha {
+        return false
+    }
+    if has_slash || has_dot {
+        return true
+    }
+    p == "Makefile" || p == "makefile" || p == "Dockerfile" || p == "Justfile" || p == "Rakefile"
+}
+
+priv fn is_path_token_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 47u8 // '/'
+        || b == 46u8 // '.'
+        || b == 45u8 // '-'
+        || b == 95u8 // '_'
+        || b == 43u8 // '+'
+        || b == 64u8 // '@'
+        || b == 126u8 // '~'
+}
+
+/// Parse GNU make `Entering directory '/path/to/dir'` lines so relative errors inside sub-makes resolve accurately.
+pub fn parse_compile_entering_dir(line: str) -> Option<str> {
+    let marker = "Entering directory '"
+    let idx_opt: Option<u64> = try { .Some(std.text.find(line, marker)?) } catch { NotFound => .None }
+    if idx_opt is .Some(idx) {
+        let start = idx + marker.len()
+        let end_opt: Option<u64> = try { .Some(std.text.find_from(line, "'", start)?) } catch { NotFound => .None }
+        if end_opt is .Some(end_i) {
+            if end_i > start {
+                return .Some(slice_owned(line, start, end_i))
+            }
+        }
+    }
+    let marker2 = "Entering directory `"
+    let idx2_opt: Option<u64> = try { .Some(std.text.find(line, marker2)?) } catch { NotFound => .None }
+    if idx2_opt is .Some(idx2) {
+        let start = idx2 + marker2.len()
+        let end_opt: Option<u64> = try { .Some(std.text.find_from(line, "'", start)?) } catch { NotFound => .None }
+        if end_opt is .Some(end_i) {
+            if end_i > start {
+                return .Some(slice_owned(line, start, end_i))
+            }
+        }
+    }
+    .None
+}
+
+/// Parse a single line of compilation output for a `file:line(:col)`, `file(line,col)`,
+/// or Python `File "...", line N` source location.
+pub fn parse_compile_line(line: str, compile_line: u64, base_dir: str) -> Option<CompileLocation> {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    // Skip our own header/footer lines
+    if trimmed.starts_with("-*- compilation -*-")
+        || trimmed.starts_with("Directory: ")
+        || trimmed.starts_with("Command: ")
+        || trimmed.starts_with("Compilation finished")
+        || trimmed.starts_with("Compilation exited")
+        || trimmed.starts_with("Compilation killed")
+        || trimmed.starts_with("Compilation failed")
+    {
+        return .None
+    }
+
+    let sev = detect_compile_severity(trimmed)
+
+    // 1. Python traceback: File "path/to/file.py", line 42
+    let py_marker = "File \""
+    let py_idx: Option<u64> = try { .Some(std.text.find(trimmed, py_marker)?) } catch { NotFound => .None }
+    if py_idx is .Some(pi) {
+        let p_start = pi + py_marker.len()
+        let q_end: Option<u64> = try { .Some(std.text.find_from(trimmed, "\"", p_start)?) } catch { NotFound => .None }
+        if q_end is .Some(pe) {
+            let line_marker = ", line "
+            let lm_idx: Option<u64> = try { .Some(std.text.find_from(trimmed, line_marker, pe)?) } catch { NotFound => .None }
+            if lm_idx is .Some(li) {
+                let num_start = li + line_marker.len()
+                if parse_digits_u64(trimmed, num_start) is .Some((ln, _)) {
+                    if ln >= 1 {
+                        let raw_p = slice_owned(trimmed, p_start, pe)
+                        if is_plausible_file_path(raw_p) {
+                            return .Some(CompileLocation {
+                                compile_line: compile_line
+                                path: resolve_compile_target_path(raw_p, base_dir)
+                                display_path: move raw_p
+                                line: ln
+                                col: 0
+                                severity: move sev
+                                summary: trimmed.clone()
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Standard `path:line(:col)` (GCC, Clang, Blood, Rust `--> path:line:col`, Go, grep/rg, ESLint)
+    let n = trimmed.len()
+    let i: u64 = 0
+    while i < n {
+        if trimmed.byte(i) == 58u8 {
+            // ':' found — check if followed by line number
+            if parse_digits_u64(trimmed, i + 1) is .Some((ln, after_ln)) {
+                // Next char after line number must be ':', whitespace, ')', ',', ']', or end-of-line
+                let valid_after = after_ln >= n
+                    || trimmed.byte(after_ln) == 58u8
+                    || trimmed.byte(after_ln) == 32u8
+                    || trimmed.byte(after_ln) == 9u8
+                    || trimmed.byte(after_ln) == 41u8
+                    || trimmed.byte(after_ln) == 44u8
+                    || trimmed.byte(after_ln) == 93u8
+                if ln >= 1 && valid_after {
+                    // Walk backward from `i` to find the start of the path token
+                    let ps = i
+                    while ps > 0 && is_path_token_byte(trimmed.byte(ps - 1)) {
+                        ps = ps - 1
+                    }
+                    // Trim any leading punctuation like `(` or `[` already excluded by `is_path_token_byte`
+                    if ps < i {
+                        // Make sure we didn't match right after `://` (URL)
+                        let is_url_colon = i + 2 < n && trimmed.byte(i + 1) == 47u8 && trimmed.byte(i + 2) == 47u8
+                        let preceded_by_scheme = ps >= 3
+                            && trimmed.byte(ps - 1) == 47u8
+                            && trimmed.byte(ps - 2) == 47u8
+                            && trimmed.byte(ps - 3) == 58u8
+                        if !is_url_colon && !preceded_by_scheme {
+                            let raw_p = slice_owned(trimmed, ps, i)
+                            if is_plausible_file_path(raw_p) {
+                                let col: u64 = 0
+                                if after_ln < n && trimmed.byte(after_ln) == 58u8 {
+                                    if parse_digits_u64(trimmed, after_ln + 1) is .Some((c_val, after_col)) {
+                                        let ok_col = after_col >= n
+                                            || trimmed.byte(after_col) == 58u8
+                                            || trimmed.byte(after_col) == 32u8
+                                            || trimmed.byte(after_col) == 9u8
+                                            || trimmed.byte(after_col) == 41u8
+                                            || trimmed.byte(after_col) == 44u8
+                                            || trimmed.byte(after_col) == 45u8
+                                            || trimmed.byte(after_col) == 93u8
+                                        if ok_col {
+                                            col = c_val
+                                        }
+                                    }
+                                }
+                                return .Some(CompileLocation {
+                                    compile_line: compile_line
+                                    path: resolve_compile_target_path(raw_p, base_dir)
+                                    display_path: move raw_p
+                                    line: ln
+                                    col: col
+                                    severity: move sev
+                                    summary: trimmed.clone()
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        } else if trimmed.byte(i) == 40u8 {
+            // 3. TypeScript / MSVC `path(line,col)` or `path(line)`
+            if parse_digits_u64(trimmed, i + 1) is .Some((ln, after_ln)) {
+                let col: u64 = 0
+                let closed_at: Option<u64> = if after_ln < n && trimmed.byte(after_ln) == 41u8 {
+                    .Some(after_ln)
+                } else if after_ln < n && trimmed.byte(after_ln) == 44u8 {
+                    match parse_digits_u64(trimmed, after_ln + 1) {
+                        .Some((c_val, after_col)) => {
+                            if after_col < n && trimmed.byte(after_col) == 41u8 {
+                                col = c_val
+                                .Some(after_col)
+                            } else {
+                                .None
+                            }
+                        }
+                        .None => .None
+                    }
+                } else {
+                    .None
+                }
+                if ln >= 1 && closed_at.is_some() {
+                    let ps = i
+                    while ps > 0 && is_path_token_byte(trimmed.byte(ps - 1)) {
+                        ps = ps - 1
+                    }
+                    if ps < i {
+                        let raw_p = slice_owned(trimmed, ps, i)
+                        if is_plausible_file_path(raw_p) {
+                            return .Some(CompileLocation {
+                                compile_line: compile_line
+                                path: resolve_compile_target_path(raw_p, base_dir)
+                                display_path: move raw_p
+                                line: ln
+                                col: col
+                                severity: move sev
+                                summary: trimmed.clone()
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    .None
+}
+
+/// Parse all compilation locations from a multi-line text buffer (useful for tests & full re-parse).
+pub fn parse_compile_locations_from_text(text: str, initial_dir: str) -> Vec<CompileLocation> {
+    let out: Vec<CompileLocation> = []
+    let cur_dir = initial_dir.clone()
+    let lines = text.lines()
+    let idx: u64 = 0
+    for line in lines {
+        if parse_compile_entering_dir(line) is .Some(entered) {
+            cur_dir = move entered
+        } else if parse_compile_line(line, idx, cur_dir) is .Some(loc) {
+            out.push(move loc)
+        }
+        idx = idx + 1
+    }
+    out
+}
+
+// --- Background compilation process actor ---
+
+priv fn map_sys_exit(ex: std.sys.Exit) -> CompileExitStatus {
+    match ex {
+        std.sys.Exit.Code { code } => .Exited { code: code }
+        std.sys.Exit.Signal { number } => .Signaled { number: number }
+        std.sys.Exit.Unknown => .Unknown
+    }
+}
+
+priv fn exit_detail_text(status: CompileExitStatus) -> str {
+    match status {
+        CompileExitStatus.Exited { code } => "exit code ${code}"
+        CompileExitStatus.Signaled { number } => "killed by signal ${number}"
+        CompileExitStatus.Killed => "killed"
+        CompileExitStatus.SpawnFailed => "failed to start command"
+        CompileExitStatus.Unknown => "unknown exit status"
+    }
+}
+
+/// Drive a single compilation job in the background, streaming sanitized merged stdout+stderr
+/// chunks via `ev_tx` + `on_wake`. Returns `Some(next_req)` if preempted by a new `Start` or `Shutdown`.
+priv fn run_one_compile_job(
+    job_id: u64,
+    command: str,
+    cwd: str,
+    req_ch: std.sync.Channel<CompileReq>,
+    ev_tx: std.sync.Sink<CompileEvent>,
+    on_wake: || -> (),
+) -> Option<CompileReq> needs { std.sys.Process, std.sys.Clock } {
+    let start_ns = std.sys.Clock.now()
+    let sh_args: Vec<str> = []
+    sh_args.push("-c")
+    sh_args.push(command.clone())
+    let cmd = std.sys.Command {
+        program: "/bin/sh"
+        args: move sh_args
+        cwd: if !cwd.is_empty() && cwd != "." { cwd.clone() } else { "" }
+        env: .None
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 0u64
+        raw_win_args: .None
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .MergeStdout
+        own_group: true
+        reset_sigpipe: true
+    }
+    let child_opt: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let child = match move child_opt {
+        .Some(c) => c
+        .None => {
+            let _ = ev_tx.try_send(CompileEvent.Finished {
+                job_id: job_id
+                status: .SpawnFailed
+                elapsed_ms: 0
+                detail: "Failed to run command in ${cwd}"
+            })
+            on_wake()
+            return .None
+        }
+    }
+
+    let san = CompileStreamSanitizer.new()
+    let rx = std.bytes.Bytes.with_capacity(8192)
+    let total_emitted: u64 = 0
+    let truncated = false
+    let next_req: Option<CompileReq> = .None
+    let killed = false
+    let exited_status: Option<CompileExitStatus> = .None
+
+    loop {
+        // Check for Kill, Shutdown, or preempting Start request
+        let preempted = false
+        loop {
+            match req_ch.try_recv() {
+                .Ok(CompileReq.Shutdown) => {
+                    next_req = .Some(.Shutdown)
+                    preempted = true
+                    break
+                }
+                .Ok(CompileReq.Kill { job_id: kill_id }) => {
+                    if kill_id == 0 || kill_id == job_id {
+                        killed = true
+                        preempted = true
+                        break
+                    }
+                }
+                .Ok(CompileReq.Start { job_id: nid, command: ncmd, cwd: ncwd }) => {
+                    next_req = .Some(CompileReq.Start { job_id: nid, command: move ncmd, cwd: move ncwd })
+                    killed = true
+                    preempted = true
+                    break
+                }
+                .Err(std.sync.TryRecvError.Empty) => break
+                .Err(std.sync.TryRecvError.Closed) => {
+                    next_req = .Some(.Shutdown)
+                    preempted = true
+                    break
+                }
+            }
+        }
+        if preempted {
+            break
+        }
+
+        // Wait up to 15ms for merged stdout+stderr bytes
+        rx.clear()
+        let got = try {
+            child.read_stdout_within(mut rx, 15000000u64)?
+        } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+
+        if got > 0 {
+            let text = san.feed(rx.view_of())
+            if !text.is_empty() && !truncated {
+                if total_emitted + text.len() > MAX_COMPILE_OUTPUT_BYTES {
+                    truncated = true
+                    let _ = ev_tx.try_send(CompileEvent.OutputChunk {
+                        job_id: job_id
+                        text: "\n[output truncated after 4 MB]\n"
+                    })
+                    on_wake()
+                } else {
+                    total_emitted = total_emitted + text.len()
+                    let _ = ev_tx.try_send(CompileEvent.OutputChunk {
+                        job_id: job_id
+                        text: move text
+                    })
+                    on_wake()
+                }
+            }
+        } else {
+            // Check whether the child process has exited
+            let wait_res: Option<std.sys.Exit> = try {
+                child.try_wait()?
+            } catch {
+                std.sys.IoError { .. } => .Some(.Unknown)
+            }
+            if wait_res is .Some(ex) {
+                // Drain any final bytes still buffered in the kernel pipe
+                let drain_iters: u64 = 0
+                while drain_iters < 32 {
+                    rx.clear()
+                    let more = try {
+                        child.read_stdout_within(mut rx, 1000000u64)?
+                    } catch {
+                        std.sys.IoError { .. } => 0u64
+                    }
+                    if more == 0 {
+                        break
+                    }
+                    let text = san.feed(rx.view_of())
+                    if !text.is_empty() && !truncated {
+                        if total_emitted + text.len() > MAX_COMPILE_OUTPUT_BYTES {
+                            truncated = true
+                            let _ = ev_tx.try_send(CompileEvent.OutputChunk {
+                                job_id: job_id
+                                text: "\n[output truncated after 4 MB]\n"
+                            })
+                        } else {
+                            total_emitted = total_emitted + text.len()
+                            let _ = ev_tx.try_send(CompileEvent.OutputChunk {
+                                job_id: job_id
+                                text: move text
+                            })
+                        }
+                    }
+                    drain_iters = drain_iters + 1
+                }
+                let tail = san.flush()
+                if !tail.is_empty() && !truncated {
+                    let _ = ev_tx.try_send(CompileEvent.OutputChunk {
+                        job_id: job_id
+                        text: move tail
+                    })
+                }
+                exited_status = .Some(map_sys_exit(ex))
+                break
+            }
+        }
+    }
+
+    let elapsed_ns = std.sys.Clock.now() - start_ns
+    let elapsed_ms = elapsed_ns / 1000000u64
+
+    match exited_status {
+        .Some(st) => {
+            std.sys.IoChild.abort(move child)
+            let _ = ev_tx.try_send(CompileEvent.Finished {
+                job_id: job_id
+                status: st
+                elapsed_ms: elapsed_ms
+                detail: exit_detail_text(st)
+            })
+            on_wake()
+        }
+        .None => {
+            // Abort the entire child process group (`own_group: true`)
+            std.sys.IoChild.abort(move child)
+            if killed {
+                let _ = ev_tx.try_send(CompileEvent.Finished {
+                    job_id: job_id
+                    status: .Killed
+                    elapsed_ms: elapsed_ms
+                    detail: "killed"
+                })
+                on_wake()
+            }
+        }
+    }
+
+    next_req
+}
+
+/// Long-lived background actor that runs shell/CLI commands for `M-x compile` without blocking UI.
+pub fn run_compile_actor(
+    req_ch: std.sync.Channel<CompileReq>,
+    ev_tx: std.sync.Sink<CompileEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Process, std.sys.Clock } {
+    let pending: Option<CompileReq> = .None
+    loop {
+        let req = match std.mem.take(mut pending) {
+            .Some(r) => r
+            .None => try { req_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+        }
+        match move req {
+            CompileReq.Shutdown => break
+            CompileReq.Kill { .. } => {}
+            CompileReq.Start { job_id, command, cwd } => {
+                pending = run_one_compile_job(job_id, command, cwd, req_ch, ev_tx, on_wake)
+            }
+        }
+    }
+}
+
+// --- Session integration for M-x compile ---
+
+/// Drain pending asynchronous compilation requests queued for the background actor.
+pub fn Session.drain_compile_outbox(mut s: Session) -> Vec<CompileReq> {
+    std.mem.take(mut s.compile_outbox)
+}
+
+priv fn active_buffer_dir(s: Session) -> str {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].path is .Some(p) {
+        let parent_opt: Option<str> = try { .Some(std.path.parent(p)?) } catch { NotFound => .None }
+        if parent_opt is .Some(parent) {
+            let norm = std.path.normalize(parent)
+            if !norm.is_empty() {
+                return norm
+            }
+        }
+    }
+    if s.workspace_root.is_empty() { "." } else { s.workspace_root.clone() }
+}
+
+priv fn find_compilation_buffer_index(s: Session) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].name == "*compilation*" {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn push_compile_history(mut s: Session, cmd: str) {
+    let trimmed = cmd.trim()
+    if trimmed.is_empty() {
+        return
+    }
+    // Remove any previous duplicate so the latest run moves to the end (most recent)
+    let i: u64 = 0
+    while i < s.compile_history.len() {
+        if s.compile_history[i] == trimmed {
+            let _ = s.compile_history.remove(i) ?? ""
+            break
+        }
+        i = i + 1
+    }
+    if s.compile_history.len() >= MAX_COMPILE_HISTORY {
+        let _ = s.compile_history.remove(0) ?? ""
+    }
+    s.compile_history.push(move trimmed)
+}
+
+priv fn display_dir_label(cwd: str, workspace_root: str) -> str {
+    let norm_cwd = std.path.normalize(if cwd.is_empty() { "." } else { cwd })
+    let norm_ws = std.path.normalize(if workspace_root.is_empty() { "." } else { workspace_root })
+    if norm_cwd == norm_ws {
+        return norm_cwd
+    }
+    if norm_ws != "." && norm_cwd.starts_with("${norm_ws}/") {
+        return norm_cwd.strip_prefix("${norm_ws}/") ?? norm_cwd
+    }
+    norm_cwd
+}
+
+priv fn open_compile_prompt(mut s: Session, cwd: str) needs { std.sys.Fs } {
+    let target_cwd = if cwd.is_empty() {
+        if s.workspace_root.is_empty() { "." } else { s.workspace_root.clone() }
+    } else {
+        cwd.clone()
+    }
+    let initial_cmd = if !s.compile_command.is_empty() {
+        s.compile_command.clone()
+    } else {
+        detect_default_compile_command(target_cwd, s.config.compile_command)
+    }
+    let dir_lbl = display_dir_label(target_cwd, s.workspace_root)
+    let cur_len = initial_cmd.len()
+    s.pending_compile_cwd = move target_cwd
+    s.prompt_history_idx = .None
+    s.prompt_draft = initial_cmd.clone()
+    s.prompt = .Some(PromptState {
+        kind: .CompileCommand
+        label: "Compile [${dir_lbl}]: "
+        input: move initial_cmd
+        cursor: cur_len
+    })
+}
+
+priv fn open_compile_dir_prompt(mut s: Session) {
+    let default_dir = active_buffer_dir(s)
+    let cur_len = default_dir.len()
+    s.prompt_history_idx = .None
+    s.prompt_draft = ""
+    s.prompt = .Some(PromptState {
+        kind: .CompileDir
+        label: "Compile directory: "
+        input: move default_dir
+        cursor: cur_len
+    })
+}
+
+/// Ensure `*compilation*` is displayed cleanly:
+/// - If already shown in a pane, keep it there (and optionally focus it if `focus_it`).
+/// - If there is 1 pane and `focus_it` is false, split horizontally so source stays visible above
+///   and `*compilation*` streams in the bottom pane!
+/// - If there are 2+ panes and `focus_it` is false, reuse the next non-active pane so the active
+///   editing pane stays undisturbed.
+priv fn display_compilation_buffer(mut s: Session, comp_id: typo.core.BufferId, focus_it: bool) {
+    // Check if already displayed in any pane
+    let existing_pane_idx: Option<u64> = for i: u64 in 0..s.layout.panes.len() {
+        if s.layout.panes[i].buffer_id == comp_id {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+
+    if existing_pane_idx is .Some(pi) {
+        if focus_it {
+            s.layout.active = s.layout.panes[pi].id
+        }
+        sync_pane_dimensions(mut s)
+        return
+    }
+
+    if focus_it {
+        switch_active_pane_to_buffer(mut s, comp_id)
+        sync_pane_dimensions(mut s)
+        return
+    }
+
+    let orig_active = s.layout.active
+    if s.layout.panes.len() == 1 {
+        let new_pane_id = s.layout.split_active(.Horizontal)
+        if s.layout.find_pane_index(new_pane_id) is .Some(npi) {
+            s.layout.panes[npi].buffer_id = comp_id
+            s.layout.panes[npi].selections = typo.core.Selections.single(0)
+            s.layout.panes[npi].scroll_line = 0
+            s.layout.panes[npi].scroll_col = 0
+        }
+        // Keep user focus in their original editing pane so they can keep reading/editing while build runs
+        s.layout.active = orig_active
+    } else {
+        let cur_idx = s.layout.active_index()
+        let other_idx = (cur_idx + 1) % s.layout.panes.len()
+        save_pane_view_state(mut s, other_idx)
+        s.layout.panes[other_idx].buffer_id = comp_id
+        s.layout.panes[other_idx].selections = typo.core.Selections.single(0)
+        s.layout.panes[other_idx].scroll_line = 0
+        s.layout.panes[other_idx].scroll_col = 0
+    }
+    sync_pane_dimensions(mut s)
+}
+
+priv fn ensure_compilation_buffer_reset(mut s: Session, header: str) -> typo.core.BufferId {
+    match find_compilation_buffer_index(s) {
+        .Some(idx) => {
+            let bid = s.buffers[idx].id
+            s.buffers[idx] = typo.core.Buffer.new_readonly(bid, "*compilation*", header)
+            let end_off = s.buffers[idx].rope.byte_len()
+            // Reset all panes viewing `*compilation*` to the end of the fresh header so auto-scroll engages
+            let pi: u64 = 0
+            while pi < s.layout.panes.len() {
+                if s.layout.panes[pi].buffer_id == bid {
+                    s.layout.panes[pi].selections = typo.core.Selections.single(end_off)
+                    s.layout.panes[pi].scroll_line = 0
+                    s.layout.panes[pi].scroll_col = 0
+                }
+                pi = pi + 1
+            }
+            bid
+        }
+        .None => {
+            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            s.buffers.push(typo.core.Buffer.new_readonly(new_id, "*compilation*", header))
+            new_id
+        }
+    }
+}
+
+priv fn start_compile_command(mut s: Session, command: str, cwd: str) {
+    let trimmed = command.trim()
+    if trimmed.is_empty() {
+        s.message = "Compile cancelled (empty command)"
+        return
+    }
+    let resolved_cwd = if cwd.is_empty() {
+        if s.workspace_root.is_empty() { "." } else { s.workspace_root.clone() }
+    } else {
+        std.path.normalize(cwd)
+    }
+
+    s.compile_job_id = s.compile_job_id + 1
+    let job_id = s.compile_job_id
+    s.compile_running = true
+    s.compile_command = trimmed.clone()
+    s.compile_cwd = resolved_cwd.clone()
+    s.compile_locations.clear()
+    s.compile_location_idx = .None
+    s.compile_parse_dir = resolved_cwd.clone()
+    s.compile_parsed_lines = 4u64
+    s.compile_pending_line = ""
+    push_compile_history(mut s, trimmed)
+
+    let header = "-*- compilation -*-\nDirectory: ${resolved_cwd}\nCommand: ${trimmed}\n\n"
+    let comp_id = ensure_compilation_buffer_reset(mut s, header)
+    display_compilation_buffer(mut s, comp_id, false)
+
+    // Position the compilation pane cursor at the end of header so streaming auto-scrolls smoothly
+    if find_compilation_buffer_index(s) is .Some(cbidx) {
+        let end_off = s.buffers[cbidx].rope.byte_len()
+        let pi: u64 = 0
+        while pi < s.layout.panes.len() {
+            if s.layout.panes[pi].buffer_id == comp_id {
+                s.layout.panes[pi].selections = typo.core.Selections.single(end_off)
+                s.layout.panes[pi].scroll_line = 0
+                s.layout.panes[pi].scroll_col = 0
+            }
+            pi = pi + 1
+        }
+    }
+
+    s.compile_outbox.push(CompileReq.Start {
+        job_id: job_id
+        command: trimmed.clone()
+        cwd: resolved_cwd.clone()
+    })
+    log_message(mut s, "Compiling in ${display_dir_label(resolved_cwd, s.workspace_root)}: ${trimmed}")
+}
+
+priv fn recompile_last(mut s: Session) needs { std.sys.Fs } {
+    if s.compile_command.is_empty() {
+        open_compile_prompt(mut s, s.workspace_root.clone())
+        return
+    }
+    let cmd = s.compile_command.clone()
+    let cwd = if s.compile_cwd.is_empty() { s.workspace_root.clone() } else { s.compile_cwd.clone() }
+    start_compile_command(mut s, cmd, cwd)
+}
+
+priv fn kill_running_compilation(mut s: Session) {
+    if !s.compile_running {
+        s.message = "No compilation is currently running"
+        return
+    }
+    let jid = s.compile_job_id
+    s.compile_outbox.push(CompileReq.Kill { job_id: jid })
+    log_message(mut s, "Killing compilation (${s.compile_command})...")
+}
+
+priv fn show_compilation_buffer(mut s: Session) {
+    match find_compilation_buffer_index(s) {
+        .Some(idx) => {
+            let cid = s.buffers[idx].id
+            display_compilation_buffer(mut s, cid, true)
+            s.message = "*compilation*"
+        }
+        .None => {
+            s.message = "No *compilation* buffer yet — run M-x compile (C-x p c)"
+        }
+    }
+}
+
+priv fn ingest_compile_output_lines(mut s: Session, chunk: str, flush_trailing: bool) {
+    let combined = "${s.compile_pending_line}${chunk}"
+    let n = combined.len()
+    let line_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if combined.byte(i) == 10u8 {
+            let line = slice_owned(combined, line_start, i)
+            let line_idx = s.compile_parsed_lines
+            s.compile_parsed_lines = s.compile_parsed_lines + 1
+            if parse_compile_entering_dir(line) is .Some(entered) {
+                s.compile_parse_dir = move entered
+            } else if s.compile_locations.len() < MAX_COMPILE_LOCATIONS {
+                if parse_compile_line(line, line_idx, s.compile_parse_dir) is .Some(loc) {
+                    s.compile_locations.push(move loc)
+                }
+            }
+            line_start = i + 1
+        }
+        i = i + 1
+    }
+    let rem = slice_owned(combined, line_start, n)
+    if flush_trailing && !rem.is_empty() {
+        let line_idx = s.compile_parsed_lines
+        s.compile_parsed_lines = s.compile_parsed_lines + 1
+        if parse_compile_entering_dir(rem) is .Some(entered) {
+            s.compile_parse_dir = move entered
+        } else if s.compile_locations.len() < MAX_COMPILE_LOCATIONS {
+            if parse_compile_line(rem, line_idx, s.compile_parse_dir) is .Some(loc) {
+                s.compile_locations.push(move loc)
+            }
+        }
+        s.compile_pending_line = ""
+    } else {
+        s.compile_pending_line = move rem
+    }
+}
+
+priv fn append_to_compilation_buffer(mut s: Session, text: str) {
+    if text.is_empty() {
+        return
+    }
+    let cbidx = match find_compilation_buffer_index(s) {
+        .Some(idx) => idx
+        .None => return
+    }
+    let comp_id = s.buffers[cbidx].id
+    let old_lines = s.buffers[cbidx].rope.line_count()
+
+    // Track which panes are following the tail before appending
+    let follow_panes: Vec<u64> = []
+    let pi: u64 = 0
+    while pi < s.layout.panes.len() {
+        if s.layout.panes[pi].buffer_id == comp_id {
+            let head = s.layout.panes[pi].selections.primary_sel().head
+            let cur_line = s.buffers[cbidx].rope.byte_to_line(head) ?? 0
+            if cur_line + 2 >= old_lines {
+                follow_panes.push(pi)
+            }
+        }
+        pi = pi + 1
+    }
+
+    s.buffers[cbidx].append_readonly_log(text)
+    let new_end = s.buffers[cbidx].rope.byte_len()
+    let new_lines = s.buffers[cbidx].rope.line_count()
+
+    for fpi in follow_panes {
+        if fpi < s.layout.panes.len() && s.layout.panes[fpi].buffer_id == comp_id {
+            s.layout.panes[fpi].selections = typo.core.Selections.single(new_end)
+            let rows = if s.layout.panes[fpi].last_rows > 0 { s.layout.panes[fpi].last_rows } else { 10 }
+            if new_lines > rows {
+                s.layout.panes[fpi].scroll_line = new_lines - rows
+            } else {
+                s.layout.panes[fpi].scroll_line = 0
+            }
+        }
+    }
+}
+
+/// Apply an asynchronous `CompileEvent` delivered by `run_compile_actor`.
+/// Returns `true` when session state changed and UI frames should be refreshed.
+pub fn Session.apply_compile_event(mut s: Session, move ev: CompileEvent) -> bool {
+    match move ev {
+        CompileEvent.OutputChunk { job_id, text } => {
+            if job_id != s.compile_job_id || text.is_empty() {
+                return false
+            }
+            ingest_compile_output_lines(mut s, text, false)
+            append_to_compilation_buffer(mut s, text)
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        CompileEvent.Finished { job_id, status, elapsed_ms, detail } => {
+            if job_id != s.compile_job_id {
+                return false
+            }
+            s.compile_running = false
+            ingest_compile_output_lines(mut s, "", true)
+            let elapsed_str = format_elapsed_ms(elapsed_ms)
+            let needs_nl = match find_compilation_buffer_index(s) {
+                .Some(cbidx) => {
+                    let blen = s.buffers[cbidx].rope.byte_len()
+                    if blen == 0 {
+                        false
+                    } else {
+                        let last = s.buffers[cbidx].rope.slice(blen - 1, blen) ?? "\n"
+                        last != "\n"
+                    }
+                }
+                .None => false
+            }
+            let prefix = if needs_nl { "\n\n" } else { "\n" }
+            let footer = match status {
+                CompileExitStatus.Exited { code } => {
+                    if code == 0u8 {
+                        "${prefix}Compilation finished with exit code 0 in ${elapsed_str}\n"
+                    } else {
+                        "${prefix}Compilation exited abnormally with code ${code} in ${elapsed_str}\n"
+                    }
+                }
+                CompileExitStatus.Signaled { number } => {
+                    "${prefix}Compilation terminated by signal ${number} in ${elapsed_str}\n"
+                }
+                CompileExitStatus.Killed => {
+                    "${prefix}Compilation killed after ${elapsed_str}\n"
+                }
+                CompileExitStatus.SpawnFailed => {
+                    "${prefix}Compilation failed to start: ${detail}\n"
+                }
+                CompileExitStatus.Unknown => {
+                    "${prefix}Compilation finished (${detail}) in ${elapsed_str}\n"
+                }
+            }
+            append_to_compilation_buffer(mut s, footer)
+
+            let loc_count = s.compile_locations.len()
+            let loc_note = if loc_count > 0 {
+                " — ${loc_count} location(s) (C-x ` / M-x next-error)"
+            } else {
+                ""
+            }
+            let summary = match status {
+                CompileExitStatus.Exited { code } => {
+                    if code == 0u8 {
+                        "Compilation finished (exit 0, ${elapsed_str})${loc_note}"
+                    } else {
+                        "Compilation exited with code ${code} (${elapsed_str})${loc_note}"
+                    }
+                }
+                CompileExitStatus.Signaled { number } => "Compilation killed by signal ${number} (${elapsed_str})"
+                CompileExitStatus.Killed => "Compilation killed (${elapsed_str})"
+                CompileExitStatus.SpawnFailed => "Compile failed: ${detail}"
+                CompileExitStatus.Unknown => "Compilation finished (${elapsed_str})${loc_note}"
+            }
+            log_message(mut s, summary)
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+    }
+}
+
+priv fn focus_source_pane_for_compile_jump(mut s: Session) {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].name == "*compilation*" && s.layout.panes.len() > 1 {
+        // Jump in another pane so `*compilation*` stays visible side-by-side / top-bottom!
+        let cur_idx = s.layout.active_index()
+        let next_idx = (cur_idx + 1) % s.layout.panes.len()
+        s.layout.active = s.layout.panes[next_idx].id
+    }
+}
+
+priv fn sync_compilation_pane_to_line(mut s: Session, compile_line: u64) {
+    let cbidx = match find_compilation_buffer_index(s) {
+        .Some(idx) => idx
+        .None => return
+    }
+    let comp_id = s.buffers[cbidx].id
+    let lc = s.buffers[cbidx].rope.line_count()
+    let target = if compile_line >= lc { if lc > 0 { lc - 1 } else { 0 } } else { compile_line }
+    let off = s.buffers[cbidx].rope.line_to_byte(target) ?? 0
+    let pi: u64 = 0
+    while pi < s.layout.panes.len() {
+        if s.layout.panes[pi].buffer_id == comp_id {
+            s.layout.panes[pi].selections = typo.core.Selections.single(off)
+            let rows = if s.layout.panes[pi].last_rows > 0 { s.layout.panes[pi].last_rows } else { 10 }
+            if target < s.layout.panes[pi].scroll_line {
+                s.layout.panes[pi].scroll_line = target
+            } else if target >= s.layout.panes[pi].scroll_line + rows {
+                s.layout.panes[pi].scroll_line = target - rows + 1
+            }
+        }
+        pi = pi + 1
+    }
+}
+
+priv fn jump_to_compile_location(mut s: Session, loc: CompileLocation, label_suffix: str) needs { std.sys.Fs } {
+    sync_compilation_pane_to_line(mut s, loc.compile_line)
+    focus_source_pane_for_compile_jump(mut s)
+    push_jump_mark(mut s)
+    let target = if loc.path.starts_with("/") || s.workspace_root == "." || s.workspace_root.is_empty() {
+        loc.path.clone()
+    } else if loc.path.starts_with("${s.workspace_root}/") {
+        loc.path.clone()
+    } else {
+        std.path.join(s.workspace_root, loc.path)
+    }
+    let exists = std.sys.Fs.exists(target) ?? false
+    if !exists {
+        s.message = "File not found: ${loc.display_path}"
+        return
+    }
+    let opened = try {
+        s.open_file(target)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+    if !opened {
+        log_message(mut s, "Could not open ${loc.display_path}")
+        return
+    }
+    let line_0 = if loc.line > 0 { loc.line - 1 } else { 0 }
+    let col_0 = if loc.col > 0 { loc.col - 1 } else { 0 }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let off = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: line_0, col: col_0 })
+        ?? (s.buffers[bidx].rope.line_to_byte(line_0) ?? 0)
+    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
+    ensure_cursor_visible(mut s)
+    s.message = "${loc.display_path}:${loc.line}${label_suffix}"
+}
+
+priv fn jump_compile_error(mut s: Session, forward: bool) needs { std.sys.Fs } {
+    let total = s.compile_locations.len()
+    if total == 0 {
+        s.message = "No parsed error/file locations in *compilation*"
+        return
+    }
+    let next_idx: u64 = match s.compile_location_idx {
+        .None => if forward { 0 } else { total - 1 }
+        .Some(cur) => {
+            if forward {
+                (cur + 1) % total
+            } else if cur == 0 {
+                total - 1
+            } else {
+                cur - 1
+            }
+        }
+    }
+    s.compile_location_idx = .Some(next_idx)
+    let loc = CompileLocation {
+        compile_line: s.compile_locations[next_idx].compile_line
+        path: s.compile_locations[next_idx].path.clone()
+        display_path: s.compile_locations[next_idx].display_path.clone()
+        line: s.compile_locations[next_idx].line
+        col: s.compile_locations[next_idx].col
+        severity: s.compile_locations[next_idx].severity.clone()
+        summary: s.compile_locations[next_idx].summary.clone()
+    }
+    jump_to_compile_location(mut s, loc, " [${next_idx + 1}/${total}]")
+}
+
+/// If the active buffer is `*compilation*`, jump to the `file:line(:col)` location on the cursor line.
+priv fn jump_compile_error_at_cursor(mut s: Session) -> bool needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].name != "*compilation*" {
+        return false
+    }
+    let pidx = s.layout.active_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let cur_line = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+
+    // First check cached parsed locations on this line
+    let i: u64 = 0
+    while i < s.compile_locations.len() {
+        if s.compile_locations[i].compile_line == cur_line {
+            s.compile_location_idx = .Some(i)
+            let total = s.compile_locations.len()
+            let loc = CompileLocation {
+                compile_line: s.compile_locations[i].compile_line
+                path: s.compile_locations[i].path.clone()
+                display_path: s.compile_locations[i].display_path.clone()
+                line: s.compile_locations[i].line
+                col: s.compile_locations[i].col
+                severity: s.compile_locations[i].severity.clone()
+                summary: s.compile_locations[i].summary.clone()
+            }
+            jump_to_compile_location(mut s, loc, " [${i + 1}/${total}]")
+            return true
+        }
+        i = i + 1
+    }
+
+    // Fallback: parse the current line directly
+    let ls = s.buffers[bidx].rope.line_to_byte(cur_line) ?? 0
+    let le = s.buffers[bidx].rope.line_end_byte(cur_line) ?? ls
+    let line_str = s.buffers[bidx].rope.slice(ls, le) ?? ""
+    let base = if s.compile_cwd.is_empty() { s.workspace_root } else { s.compile_cwd }
+    if parse_compile_line(line_str, cur_line, base) is .Some(loc) {
+        jump_to_compile_location(mut s, loc, "")
+        return true
+    }
+
+    s.message = "No file:line location on this line"
+    true
+}
+
+priv fn open_compile_errors_picker(mut s: Session) {
+    if s.compile_locations.is_empty() {
+        s.message = "No parsed error/file locations in *compilation*"
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    for loc in s.compile_locations {
+        let badge = if loc.severity == "error" {
+            "[ERR]"
+        } else if loc.severity == "warning" {
+            "[WARN]"
+        } else if loc.severity == "note" {
+            "[NOTE]"
+        } else {
+            ""
+        }
+        let col_part = if loc.col > 0 { ":${loc.col}" } else { "" }
+        let col_u16 = if loc.col > 0 { loc.col - 1 } else { 0 }
+        cands.push(PickerCandidate {
+            label: "${loc.display_path}:${loc.line}${col_part}"
+            detail: loc.summary.clone()
+            badge: badge
+            search_text: "${loc.display_path}:${loc.line}${col_part} ${loc.severity} ${loc.summary}"
+            target_path: .Some(loc.path.clone())
+            target_buffer: .None
+            target_line: loc.line
+            target_col_u16: col_u16
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .Locations
+        title: "Compilation Errors (${cands.len()})"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}

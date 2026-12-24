@@ -430,6 +430,9 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cxp.insert(KeyEvent.char_key(102), KeyBinding.Command { name: "project.find-file", title: "Find project file" })
     cxp.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "project.grep", title: "Project grep" })
     cxp.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
+    cxp.insert(KeyEvent.char_key(99), KeyBinding.Command { name: "compile", title: "Compile" })
+    cxp.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "compile.in-dir", title: "Compile in dir" })
+    cxp.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "compile.recompile", title: "Recompile" })
 
     // Nested C-x v Git submenu
     let cxv = std.OrderedMap.new<KeyEvent, KeyBinding>()
@@ -461,6 +464,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ctrl(120), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
     cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
+    cx.insert(KeyEvent.char_key(96), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
     cx.insert(KeyEvent.ctrl(99), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
     km.bind_prefix(KeyEvent.ctrl(120), "Global (C-x)", move cx)
 
@@ -499,6 +503,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cc.insert(KeyEvent.char_key(69), KeyBinding.Command { name: "ast.shrink-selection", title: "Shrink AST selection" })
     cc.insert(KeyEvent.char_key(102), KeyBinding.Command { name: "lsp.format", title: "Format buffer" })
     cc.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
+    cc.insert(KeyEvent.char_key(107), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
     cc.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
     cc.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "lsp.rename", title: "Rename symbol" })
     km.bind_prefix(KeyEvent.ctrl(99), "LSP & Code (C-c)", move cc)

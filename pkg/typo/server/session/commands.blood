@@ -287,6 +287,30 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "project.grep" {
         open_project_grep_picker(mut s)
         return
+    } else if name == "compile" {
+        open_compile_prompt(mut s, s.workspace_root.clone())
+        return
+    } else if name == "compile.in-dir" {
+        open_compile_dir_prompt(mut s)
+        return
+    } else if name == "compile.recompile" {
+        recompile_last(mut s)
+        return
+    } else if name == "compile.kill" {
+        kill_running_compilation(mut s)
+        return
+    } else if name == "compile.next-error" {
+        jump_compile_error(mut s, true)
+        return
+    } else if name == "compile.prev-error" {
+        jump_compile_error(mut s, false)
+        return
+    } else if name == "compile.errors" {
+        open_compile_errors_picker(mut s)
+        return
+    } else if name == "compile.show" {
+        show_compilation_buffer(mut s)
+        return
     } else if name == "search.occur" {
         open_occur_picker(mut s)
         return
@@ -418,6 +442,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         ensure_cursor_visible(mut s)
         return
     } else if name == "edit.newline" {
+        if jump_compile_error_at_cursor(mut s) {
+            return
+        }
         s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, "\n") ?? sels
         mutated_buffer = true
         s.message = ""

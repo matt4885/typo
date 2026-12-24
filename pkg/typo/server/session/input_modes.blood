@@ -392,10 +392,60 @@ priv fn apply_select_regex(mut s: Session, pattern: str) {
 priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         s.prompt = .None
+        s.prompt_history_idx = .None
+        s.prompt_draft = ""
         s.message = "Quit"
         return
     }
+    if key == typo.core.KeyEvent.plain(.Up)
+        || key == typo.core.KeyEvent.meta(112)
+        || key == typo.core.KeyEvent.ctrl(112)
+    {
+        if std.mem.take(mut s.prompt) is .Some(pr) {
+            if pr.kind == .CompileCommand && !s.compile_history.is_empty() {
+                let hlen = s.compile_history.len()
+                let next_idx: u64 = match s.prompt_history_idx {
+                    .None => {
+                        s.prompt_draft = pr.input.clone()
+                        hlen - 1
+                    }
+                    .Some(cur) => if cur > 0 { cur - 1 } else { 0 }
+                }
+                s.prompt_history_idx = .Some(next_idx)
+                pr.input = s.compile_history[next_idx].clone()
+                pr.cursor = pr.input.len()
+            }
+            s.prompt = .Some(move pr)
+        }
+        return
+    }
+    if key == typo.core.KeyEvent.plain(.Down)
+        || key == typo.core.KeyEvent.meta(110)
+        || key == typo.core.KeyEvent.ctrl(110)
+    {
+        if std.mem.take(mut s.prompt) is .Some(pr) {
+            if pr.kind == .CompileCommand {
+                if s.prompt_history_idx is .Some(cur) {
+                    let hlen = s.compile_history.len()
+                    if cur + 1 < hlen {
+                        let next_idx = cur + 1
+                        s.prompt_history_idx = .Some(next_idx)
+                        pr.input = s.compile_history[next_idx].clone()
+                        pr.cursor = pr.input.len()
+                    } else {
+                        s.prompt_history_idx = .None
+                        pr.input = s.prompt_draft.clone()
+                        pr.cursor = pr.input.len()
+                    }
+                }
+            }
+            s.prompt = .Some(move pr)
+        }
+        return
+    }
     if key == typo.core.KeyEvent.plain(.Enter) {
+        s.prompt_history_idx = .None
+        s.prompt_draft = ""
         if std.mem.take(mut s.prompt) is .Some(pr) {
             match pr.kind {
                 PromptKind.GotoLine => {
@@ -462,6 +512,27 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                             s.message = "Rename requires a file buffer"
                         }
                     }
+                }
+                PromptKind.CompileDir => {
+                    let target_dir = expand_compile_dir(pr.input, s.workspace_root, s.home_dir)
+                    let is_dir_ok = try {
+                        std.sys.Fs.stat(target_dir)?.kind == .Dir
+                    } catch {
+                        std.sys.IoError { .. } => false
+                    }
+                    if !is_dir_ok {
+                        s.message = "Directory not found: ${target_dir}"
+                    } else {
+                        open_compile_prompt(mut s, target_dir)
+                    }
+                }
+                PromptKind.CompileCommand => {
+                    let cwd = if s.pending_compile_cwd.is_empty() {
+                        s.workspace_root.clone()
+                    } else {
+                        s.pending_compile_cwd.clone()
+                    }
+                    start_compile_command(mut s, pr.input, cwd)
                 }
             }
         }

@@ -31,6 +31,7 @@ pub struct EditorConfig {
     pub auto_complete_min_chars: u64 = 2
     pub persistent_undo: bool = true
     pub crash_recovery: bool = true
+    pub compile_command: str = ""
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
@@ -95,6 +96,7 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         auto_complete_min_chars: 2
         persistent_undo: true
         crash_recovery: true
+        compile_command: ""
         key_overrides: []
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
@@ -192,6 +194,8 @@ auto_complete_min_chars = 2
 # Persist Zstd-compressed undo trees across restarts and write dirty crash-recovery snapshots:
 persistent_undo = true
 crash_recovery = true
+# Default command pre-filled by `M-x compile` (auto-detects blood/cargo/go/pytest/npm/make if empty):
+# compile_command = "blood check"
 
 [keys]
 # Override or add Emacs-style chords and prefix sequences to any command in M-x:
@@ -285,6 +289,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("crash_recovery") is .Some(cr) {
             base.crash_recovery = cr
+        }
+        if ed.get_str("compile_command") is .Some(cc) {
+            base.compile_command = cc.trim()
         }
     }
 

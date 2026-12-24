@@ -15,6 +15,8 @@ priv enum PromptKind {
     SaveAs
     WorkspaceSymbol
     RenameSymbol
+    CompileCommand
+    CompileDir
 }
 
 @derive(Copy, Eq)
@@ -60,6 +62,9 @@ pub struct ClientViewState {
     priv code_actions_lang: str
     priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
+    priv pending_compile_cwd: str
+    priv prompt_history_idx: Option<u64>
+    priv prompt_draft: str
     priv jump_stack: Vec<JumpMark>
     priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     priv confirm_exit_pending: bool
@@ -86,6 +91,7 @@ pub struct Session {
     pub workspace_root: str
     pub watch_root: str
     pub user_config_path: str
+    pub home_dir: str = ""
     pub memory_dir: str = ""
     pub memory: WorkspaceMemory
     pub state_dir: str = ""
@@ -100,6 +106,17 @@ pub struct Session {
     pub picker_loading: bool
     pub cached_workspace_files: Option<Vec<str>>
     pub picker_outbox: Vec<PickerSearchReq>
+    pub compile_job_id: u64
+    pub compile_running: bool
+    pub compile_command: str
+    pub compile_cwd: str
+    pub compile_history: Vec<str>
+    pub compile_locations: Vec<CompileLocation>
+    pub compile_location_idx: Option<u64>
+    pub compile_outbox: Vec<CompileReq>
+    priv compile_parse_dir: str
+    priv compile_parsed_lines: u64
+    priv compile_pending_line: str
     priv next_picker_req_id: u64
     priv lsp_dirty_buffers: Set<u64>
     priv lsp_diag_dirty_buffers: Set<u64>
@@ -114,6 +131,9 @@ pub struct Session {
     priv code_actions_lang: str
     priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
+    priv pending_compile_cwd: str
+    priv prompt_history_idx: Option<u64>
+    priv prompt_draft: str
     priv jump_stack: Vec<JumpMark>
     priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     priv saved_views: Map<u64, SavedView>
@@ -157,6 +177,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         workspace_root: "."
         watch_root: ""
         user_config_path: ""
+        home_dir: ""
         memory_dir: ""
         memory: WorkspaceMemory.new()
         state_dir: ""
@@ -171,6 +192,17 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         picker_loading: false
         cached_workspace_files: .None
         picker_outbox: []
+        compile_job_id: 0
+        compile_running: false
+        compile_command: ""
+        compile_cwd: ""
+        compile_history: []
+        compile_locations: []
+        compile_location_idx: .None
+        compile_outbox: []
+        compile_parse_dir: ""
+        compile_parsed_lines: 0
+        compile_pending_line: ""
         next_picker_req_id: 0
         lsp_dirty_buffers: Set.new<u64>()
         lsp_diag_dirty_buffers: Set.new<u64>()
@@ -185,6 +217,9 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         code_actions_lang: ""
         hover: .None
         prompt: .None
+        pending_compile_cwd: ""
+        prompt_history_idx: .None
+        prompt_draft: ""
         jump_stack: []
         ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         saved_views: Map.new<u64, SavedView>()
@@ -237,6 +272,9 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         code_actions_lang: ""
         hover: .None
         prompt: .None
+        pending_compile_cwd: ""
+        prompt_history_idx: .None
+        prompt_draft: ""
         jump_stack: []
         ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         confirm_exit_pending: false
@@ -306,6 +344,15 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     let tmp_prompt = std.mem.take(mut s.prompt)
     s.prompt = std.mem.replace(mut view.prompt, move tmp_prompt)
 
+    let tmp_pcc = std.mem.replace(mut s.pending_compile_cwd, "")
+    s.pending_compile_cwd = std.mem.replace(mut view.pending_compile_cwd, move tmp_pcc)
+
+    let tmp_phi = std.mem.take(mut s.prompt_history_idx)
+    s.prompt_history_idx = std.mem.replace(mut view.prompt_history_idx, move tmp_phi)
+
+    let tmp_pd = std.mem.replace(mut s.prompt_draft, "")
+    s.prompt_draft = std.mem.replace(mut view.prompt_draft, move tmp_pd)
+
     let tmp_jumps = std.mem.take(mut s.jump_stack)
     s.jump_stack = std.mem.replace(mut view.jump_stack, move tmp_jumps)
 
@@ -348,7 +395,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         typo.proto.LineNumbers.Absolute => 521
         typo.proto.LineNumbers.Relative => 1031
     }
-    acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 }) + (if s.config.soft_wrap { 4099 } else { 0 })
+    acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 }) + (if s.config.soft_wrap { 4099 } else { 0 }) + (if s.compile_running { 8191 } else { 0 })
     acc
 }
 

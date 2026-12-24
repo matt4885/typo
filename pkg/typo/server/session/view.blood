@@ -1204,6 +1204,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
 
     let mode_label = if active_buf.language_override is .Some(_) {
         buffer_language(active_buf).mode_name
+    } else if active_buf.name == "*compilation*" {
+        if s.compile_running { "compilation [running]" } else { "compilation" }
     } else if active_buf.read_only {
         "read-only"
     } else {
