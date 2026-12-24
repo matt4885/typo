@@ -158,9 +158,9 @@ pub fn default_config_template() -> str {
 # You can also place a project-local `.typo.toml` in any workspace root to override these.
 
 [editor]
-# Built-in themes (225 total, including all Helix themes — press C-x t to preview):
+# Built-in themes (223 total, kebab-case — press C-x t to preview):
 #   "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "rose-pine" | "nord" | "one-light"
-#   Plus all Helix themes: "default", "dracula", "kanagawa", "everforest_dark", "solarized_light", ...
+#   Plus all Helix themes: "default", "dracula", "kanagawa", "everforest-dark", "solarized-light", ...
 theme = "tokyo-night"
 
 tab_width = 4

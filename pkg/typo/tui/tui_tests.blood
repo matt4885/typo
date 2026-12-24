@@ -261,7 +261,7 @@ test "all built-in color themes resolve distinct palettes" {
     assert tui.Color.hex(0x1a1b26u32).raw() == 0x031a_1b26u32
 
     let names = builtin_theme_names()
-    assert names.len() == 225
+    assert names.len() == 223
     let tn = theme_palette("tokyo-night")
     let ol = theme_palette("one-light")
     assert tn.bg != ol.bg
@@ -274,11 +274,11 @@ test "all built-in color themes resolve distinct palettes" {
     let dracula = theme_palette("dracula")
     assert dracula.bg == tui.Color.hex(0x282a36u32)
     assert dracula.keyword == tui.Color.hex(0xff79c6u32)
-    let sol_light = theme_palette("solarized_light")
+    let sol_light = theme_palette("solarized-light")
     assert sol_light.bg == tui.Color.hex(0xfdf6e3u32)
-    let eldritch_tr = theme_palette("eldritch_transparent")
+    let eldritch_tr = theme_palette("eldritch-transparent")
     assert eldritch_tr.bg.is_default()
-    let b16 = theme_palette("base16_default")
+    let b16 = theme_palette("base16-default")
     assert b16.bg.is_default()
     assert b16.keyword == tui.Color.ansi(5u8)
 }
