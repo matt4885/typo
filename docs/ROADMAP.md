@@ -115,7 +115,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq_for`)
   - [x] Wavy diagnostic undercurls (`ui.tokens.ATTR_UNDERCURL`) for LSP errors and warnings
   - [x] Dynamic window title (`rt.set_title`) & per-mode cursor shapes (`rt.set_cursor_shape`)
-  - [ ] Perceptually uniform surface tinting & contrast-checked theme derivation (`color`)
+  - [x] Perceptually uniform surface tinting & contrast-checked theme derivation (`color` Oklab + WCAG 2.1 AA across all 223 themes)
 - **Extended Workspace Capabilities (`pty`/`vt`, `kv`/`bsqlite`)**:
   - [ ] Integrated terminal pane (`pty` + `vt`) (`M-x term` / split terminal buffer inside `typo` panes and daemon sessions)
   - [x] Persistent MRU/frecency ranking in pickers, cross-session cursor/scroll memory, and workspace caches (`kv`)
