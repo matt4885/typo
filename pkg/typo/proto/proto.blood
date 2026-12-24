@@ -211,6 +211,7 @@ pub struct ViewFrame {
     pub picker: Option<PickerOverlay>
     pub prompt: Option<PromptOverlay>
     pub search_prompt: Option<SearchPrompt>
+    pub clipboard_copy: Option<str>
 }
 
 @derive(bind.Pack)

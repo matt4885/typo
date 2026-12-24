@@ -73,13 +73,18 @@ test "buffer multi-cursor edit, kill ring, and undo tree" {
     assert b.is_dirty()
 }
 
-test "buffer incremental search forward and backward with wrap" {
-    let b = Buffer.from_file(BufferId { raw: 2 }, "s.txt", "one two one three one")
+test "buffer incremental search forward and backward with wrap and smart-case" {
+    let b = Buffer.from_file(BufferId { raw: 2 }, "s.txt", "One two one three ONE")
+    // Lowercase query = case-insensitive (matches "One", "one", "ONE")
     assert b.find_next("one", 0) == .Some((0, 3))
     assert b.find_next("one", 1) == .Some((8, 11))
+    assert b.find_next("one", 12) == .Some((18, 21))
     assert b.find_next("one", 19) == .Some((0, 3))
     assert b.find_prev("one", 18) == .Some((8, 11))
     assert b.find_prev("one", 0) == .Some((18, 21))
+    // Uppercase query = case-sensitive
+    assert b.find_next("ONE", 0) == .Some((18, 21))
+    assert b.find_next("One", 1) == .Some((0, 3))
 }
 
 test "keymap trie resolves Emacs chords and generates prefix hints" {

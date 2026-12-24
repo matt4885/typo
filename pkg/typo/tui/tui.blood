@@ -316,12 +316,12 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
         }
         typo.proto.SpanKind.DiagError => tui.Style {
             foreground: palette.deletion
-            underline: true
+            attributes: ui.tokens.ATTR_UNDERCURL
             bold: true
         }
         typo.proto.SpanKind.DiagWarning => tui.Style {
             foreground: palette.parameter
-            underline: true
+            attributes: ui.tokens.ATTR_UNDERCURL
         }
         typo.proto.SpanKind.PrimaryCursor => tui.Style {
             foreground: palette.cursor_fg

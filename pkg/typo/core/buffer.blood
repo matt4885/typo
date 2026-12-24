@@ -405,7 +405,29 @@ pub fn Buffer.redo(mut b: Buffer) -> Option<Selections> fails { Error } {
     res
 }
 
-/// Forward substring search (wrapping around to start of buffer if needed).
+priv fn has_uppercase_ascii(s: str) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn find_smart_from(hay: str, query: str, from: u64, case_sensitive: bool) -> u64 fails { NotFound } {
+    if case_sensitive {
+        hay.find_from(query, from)?
+    } else {
+        std.text.find_fold_from(hay, query, from)?
+    }
+}
+
+/// Forward smart-case substring search (lowercase = case-insensitive, any uppercase = case-sensitive;
+/// wraps around to start of buffer if needed).
 pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64, u64)> {
     if query.is_empty() {
         return .None
@@ -413,8 +435,9 @@ pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64,
     let full = b.rope.to_str()
     let raw_pos = if from_offset <= full.len() { from_offset } else { full.len() }
     let start_pos = full.floor_char_boundary(raw_pos)
+    let cs = has_uppercase_ascii(query)
     let hit: Option<(u64, u64)> = try {
-        let idx = full.find_from(query, start_pos)?
+        let idx = find_smart_from(full, query, start_pos, cs)?
         .Some((idx, idx + query.len()))
     } catch {
         NotFound => .None
@@ -423,14 +446,14 @@ pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64,
         return hit
     }
     try {
-        let idx = full.find(query)?
+        let idx = find_smart_from(full, query, 0, cs)?
         .Some((idx, idx + query.len()))
     } catch {
         NotFound => .None
     }
 }
 
-/// Backward substring search (wrapping around to end of buffer if needed, UTF-8 boundary safe).
+/// Backward smart-case substring search (wrapping around to end of buffer if needed, UTF-8 safe).
 pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u64, u64)> {
     if query.is_empty() {
         return .None
@@ -438,6 +461,7 @@ pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u6
     let full = b.rope.to_str()
     let full_len = full.len()
     let limit = if before_offset <= full_len { before_offset } else { full_len }
+    let cs = has_uppercase_ascii(query)
     let best: Option<u64> = .None
     let last_overall: Option<u64> = .None
     let pos: u64 = 0
@@ -446,7 +470,7 @@ pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u6
             break
         }
         let found: Option<u64> = try {
-            let idx = full.find_from(query, pos)?
+            let idx = find_smart_from(full, query, pos, cs)?
             .Some(idx)
         } catch {
             NotFound => .None
@@ -456,7 +480,6 @@ pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u6
                 if idx < limit {
                     best = .Some(idx)
                 } else if best.is_some() {
-                    // Already found the closest match strictly before `limit`
                     break
                 }
                 last_overall = .Some(idx)

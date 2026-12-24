@@ -75,8 +75,8 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [ ] Non-blocking, cancellable parallel grep & workspace indexing (`std.tasks.par_map_dynamic` + `scope` + `CancelToken`)
   - [ ] Replace hardcoded directory skip list in `picker.blood` with real `.gitignore`-aware project walking (`walk`)
   - [ ] Highlight matched characters in picker rows (`fuzzy.Matcher.match_indices`) and support `fzf` extended query syntax (`fuzzy.parse_terms` / `rank_lines`)
-  - [ ] Smart-case incremental search (`std.text.find_fold_from`) for `C-s` / `C-r`
-  - [ ] Typo-tolerant *"Did you mean?"* suggestions (`std.text.damerau_levenshtein`) for `config.toml` warnings and unknown `M-x` commands
+  - [x] Smart-case incremental search (`std.text.find_fold_from`) for `C-s` / `C-r`
+  - [x] Typo-tolerant *"Did you mean?"* suggestions (`std.text.damerau_levenshtein`) for `config.toml` warnings and unknown `M-x` commands
   - [ ] Optional soft line wrapping & middle-ellipsis truncation (`ui.tokens.wrap_break` / `next_wrapped_line` / `fit`)
 
 ---
@@ -105,13 +105,14 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 **Goal**: Leverage Blood's built-in `std` and first-party packages for data safety, terminal ergonomics, persistence, and power-user workflows.
 
 - **Data Safety & Persistence (`std`)**:
-  - [ ] Crash-safe atomic/durable saves (`std.sys.Fs.write_atomic` / `write_durable` / `AtomicFile`) for buffer writes and daemon session files
-  - [ ] External-modification guard (`std.sys.Fs.lstat` mtime/size tracking before save) and safe bounded previews / binary skipping (`std.sys.Fs.read_regular_bounded` + `diff.is_binary`)
+  - [x] Crash-safe atomic saves (`std.sys.Fs.write_atomic`) for buffer writes, config creation, and daemon session files
+  - [ ] External-modification guard (`std.sys.Fs.lstat` mtime/size tracking before save)
+  - [x] Safe bounded previews & binary skipping (`std.sys.Fs.read_regular_bounded` + `diff.is_binary`)
   - [ ] Persistent compressed undo trees & crash-recovery snapshots (`std.compress.zstd` / `gzip` + `bind.Pack`)
   - [ ] Debounced LSP `didChange` / Git diff refresh & undo-tree timestamps (`std.sys.Clock` + `std.time`)
 - **Terminal & Theme Ergonomics (`terminal`, `ui.tokens`, `color`)**:
-  - [ ] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq` / `clip_seq_for`)
-  - [ ] Wavy diagnostic undercurls (`ui.tokens.ATTR_UNDERCURL`) for LSP errors and warnings
+  - [x] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq_for`)
+  - [x] Wavy diagnostic undercurls (`ui.tokens.ATTR_UNDERCURL`) for LSP errors and warnings
   - [ ] Dynamic window title (`terminal.write_title`), per-mode/prompt cursor shapes (`terminal.Host.set_cursor_shape`), OSC 9;4 terminal progress bar (`terminal.Host.set_progress`), and desktop notifications (`terminal.write_notification`)
   - [ ] Perceptually uniform surface tinting & contrast-checked theme derivation (`color`)
 - **Extended Workspace Capabilities (`pty`/`vt`, `kv`/`bsqlite`)**:

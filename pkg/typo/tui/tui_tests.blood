@@ -57,6 +57,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
         picker: .None
         prompt: .None
         search_prompt: .None
+        clipboard_copy: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(90, 6)
@@ -118,6 +119,7 @@ test "TestApp renders centered two-pane Helix floating picker with live preview"
         })
         prompt: .None
         search_prompt: .None
+        clipboard_copy: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(80, 18)
@@ -188,6 +190,7 @@ test "TestApp renders split panes and Helix prefix hint popup" {
         picker: .None
         prompt: .None
         search_prompt: .None
+        clipboard_copy: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(80, 14)
@@ -230,6 +233,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
         picker: .None
         prompt: .None
         search_prompt: .None
+        clipboard_copy: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(40, 3)
@@ -391,6 +395,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         picker: .None
         prompt: .None
         search_prompt: .None
+        clipboard_copy: .None
     }
 
     let app = tui.TestApp.new_mono<UiMsg>(80, 12)
@@ -544,6 +549,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         })
         prompt: .None
         search_prompt: .None
+        clipboard_copy: .None
     }
     let papp = tui.TestApp.new_mono<UiMsg>(80, 18)
     let _ = papp.draw { mut v =>

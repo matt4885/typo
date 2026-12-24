@@ -415,7 +415,54 @@ pub fn parse_config_toml(text: str) -> EditorConfig fails { toml.Error } {
     cfg
 }
 
-/// Load global `user_path` then layer project-local `.typo.toml` on top, returning any parse warning.
+/// Find the closest match to `needle` within Damerau-Levenshtein edit distance `max_dist`.
+pub fn suggest_closest(needle: str, candidates: Vec<str>, max_dist: u64) -> Option<str> {
+    let best: Option<str> = .None
+    let best_d = max_dist + 1
+    for cand in candidates {
+        if std.text.damerau_levenshtein(needle, cand, max_dist) is .Some(d) {
+            if d < best_d {
+                best_d = d
+                best = .Some(cand.clone())
+            }
+        }
+    }
+    best
+}
+
+priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
+    let valid_themes: Vec<str> = []
+    valid_themes.push("tokyo-night")
+    valid_themes.push("catppuccin-mocha")
+    valid_themes.push("gruvbox-dark")
+    valid_themes.push("rose-pine")
+    valid_themes.push("nord")
+    valid_themes.push("one-light")
+
+    if !valid_themes.contains(config.theme) {
+        return match suggest_closest(config.theme, valid_themes, 3) {
+            .Some(hint) => .Some("Unknown theme '${config.theme}' — did you mean '${hint}'?")
+            .None => .Some("Unknown theme '${config.theme}' (using tokyo-night fallback)")
+        }
+    }
+
+    let cmds = typo.core.builtin_commands()
+    let cmd_names: Vec<str> = []
+    for c in cmds {
+        cmd_names.push(c.name.clone())
+    }
+    for ov in config.key_overrides {
+        if !cmd_names.contains(ov.command) {
+            return match suggest_closest(ov.command, cmd_names, 3) {
+                .Some(hint) => .Some("Unknown key command '${ov.command}' — did you mean '${hint}'?")
+                .None => .Some("Unknown key command '${ov.command}' in [keys]")
+            }
+        }
+    }
+    .None
+}
+
+/// Load global `user_path` then layer project-local `.typo.toml` on top, returning any parse or typo warning.
 pub fn load_layered_config(user_path: str, workspace_root: str) -> ConfigLoadResult needs { std.sys.Fs } {
     let cfg = EditorConfig.default_config()
     let loaded_count: u64 = 0
@@ -455,6 +502,10 @@ pub fn load_layered_config(user_path: str, workspace_root: str) -> ConfigLoadRes
         if err_msg.is_some() {
             warning = move err_msg
         }
+    }
+
+    if warning.is_none() && loaded_count > 0 {
+        warning = validate_config_semantics(cfg)
     }
 
     ConfigLoadResult { config: move cfg, loaded_count: loaded_count, warning: move warning }

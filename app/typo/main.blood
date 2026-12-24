@@ -14,6 +14,20 @@ priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {
     if ok { 0u8 } else { 1u8 }
 }
 
+priv fn flush_osc52_clipboard(mut h: terminal.Host, frame: typo.proto.ViewFrame, mux: terminal.Mux) needs {
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    if frame.clipboard_copy is .Some(text) {
+        let seq = terminal.clip_seq_for(text, mux)
+        if !seq.is_empty() {
+            let bytes = std.bytes.of_str(seq)
+            let _ = h.write(bytes.view_of())
+        }
+    }
+}
+
 priv fn forward_lsp_outbox(
     mut session: typo.server.Session,
     workspace_abs: str,
@@ -295,6 +309,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                             break
                         }
                         .Some(typo.proto.ServerMsg.Frame(new_frame)) => {
+                            flush_osc52_clipboard(mut h, new_frame, caps.mux)
                             frame = move new_frame
                             rt.mark_dirty()
                         }
@@ -614,6 +629,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
             loop {
                 match msg_ch.try_recv() {
                     .Ok(typo.proto.ServerMsg.Frame(new_frame)) => {
+                        flush_osc52_clipboard(mut h, new_frame, caps.mux)
                         frame = move new_frame
                         rt.mark_dirty()
                     }

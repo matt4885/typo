@@ -229,7 +229,8 @@ pub fn write_session_file(path: str, port: u16, token: str) needs { std.sys.Fs }
             }
         }
     }
-    std.sys.write_text(path, "${port}\n${token}\n")?
+    let payload = std.bytes.of_str("${port}\n${token}\n")
+    std.sys.Fs.write_atomic(path, payload.view_of())?
 }
 
 pub fn read_session_file(path: str) -> SessionEndpoint needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {

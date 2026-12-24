@@ -607,6 +607,50 @@ test "config [lsp.<lang>] overrides and --health report" {
     assert cfg.lsp_for_lang("blood").is_some()
 }
 
+test "stdlib polish: Did-you-mean config suggestions, binary-safe preview, and OSC 52 clipboard emission" {
+    provide { std.sys.MemFs } {
+        // 1. Typo in theme name suggests closest match
+        std.sys.write_text("bad_theme.toml", "[editor]\ntheme = \"tokyo-nigh\"\n")?
+        let r1 = load_layered_config("bad_theme.toml", ".")
+        assert r1.warning is .Some(w) && w.contains("tokyo-night")
+
+        // 2. Typo in [keys] command name suggests closest match
+        std.sys.write_text("bad_cmd.toml", "[keys]\n\"C-c s\" = \"file.sav\"\n")?
+        let r2 = load_layered_config("bad_cmd.toml", ".")
+        assert r2.warning is .Some(w) && w.contains("file.save")
+
+        // 3. Binary file preview is safely skipped instead of failing/garbling
+        let bin: Vec<u8> = []
+        bin.push(0u8); bin.push(1u8); bin.push(2u8); bin.push(255u8)
+        std.sys.Fs.write("blob.bin", bin)?
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+        type_chars(mut session, "blob.bin")
+        if session.snapshot().picker is .Some(p) {
+            assert p.preview.is_some()
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(103)))
+
+        // 4. M-w / C-k emits clipboard_copy on the resulting ViewFrame, then clears on next step
+        let _ = session.step(typo.proto.ClientEvent.Paste("copy me"))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        let kill_res = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(107)))
+        match kill_res {
+            .Some(typo.proto.ServerMsg.Frame(f)) => assert f.clipboard_copy == .Some("copy me")
+            _ => assert false
+        }
+        let next_res = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        match next_res {
+            .Some(typo.proto.ServerMsg.Frame(f)) => assert f.clipboard_copy.is_none()
+            _ => assert false
+        }
+    }
+}
+
 test "Emacs M-e and M-a sentence navigation, region kill, and M-x discovery" {
     provide { std.sys.MemFs } {
         std.sys.write_text("prose.txt", "First sentence. Second sentence!\n\nThird sentence?\n")?

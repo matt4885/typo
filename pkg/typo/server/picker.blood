@@ -2,6 +2,39 @@ namespace typo.server
 
 priv const MAX_WALK_FILES: u64 = 1500
 priv const MAX_GREP_HITS: u64 = 400
+priv const MAX_PREVIEW_BYTES: u64 = 262144
+priv const MAX_GREP_FILE_BYTES: u64 = 1048576
+
+priv enum SafeFileRead {
+    Text(str)
+    Binary
+    TooLargeOrUnreadable
+}
+
+/// Read up to `max_bytes` of a regular file safely, rejecting binary files via `diff.is_binary`.
+priv fn read_file_bounded_text(path: str, max_bytes: u64) -> SafeFileRead needs { std.sys.Fs } {
+    let raw_opt: Option<std.bytes.Bytes> = try {
+        .Some(std.sys.Fs.read_regular_bounded(path, max_bytes)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let raw = match move raw_opt {
+        .Some(b) => b
+        .None => return .TooLargeOrUnreadable
+    }
+    if diff.is_binary(raw.view_of()) {
+        return .Binary
+    }
+    let decoded: Option<str> = try {
+        .Some(std.text.from_utf8_slice(raw.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    match move decoded {
+        .Some(s) => .Text(move s)
+        .None => .Binary
+    }
+}
 
 /// Exact visible row count inside the centered picker modal — kept in sync with `typo.tui.draw_picker`.
 pub fn picker_visible_rows(term_rows: u32) -> u64 {
@@ -223,10 +256,9 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
             break
         }
         let disk_path = resolve_workspace_path(root, rel_path)
-        let content_opt: Option<str> = try {
-            .Some(std.sys.Fs.read_text(disk_path)?)
-        } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => .None
+        let content_opt: Option<str> = match read_file_bounded_text(disk_path, MAX_GREP_FILE_BYTES) {
+            SafeFileRead.Text(t) => .Some(move t)
+            SafeFileRead.Binary | SafeFileRead.TooLargeOrUnreadable => .None
         }
         if content_opt is .Some(text) {
             let lines = text.lines()
@@ -440,14 +472,10 @@ pub fn build_picker_overlay(
             match move open_text {
                 .Some(mem_content) => .Some(build_text_preview(path, mem_content, cand.target_line, vis, tab_width))
                 .None => {
-                    let disk: Option<str> = try {
-                        .Some(std.sys.Fs.read_text(path)?)
-                    } catch {
-                        std.sys.IoError { .. } | std.Malformed { .. } => .None
-                    }
-                    match move disk {
-                        .Some(content) => .Some(build_text_preview(path, content, cand.target_line, vis, tab_width))
-                        .None => .Some(build_text_preview(path, "(unreadable or binary file)", 0, vis, tab_width))
+                    match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
+                        SafeFileRead.Text(content) => .Some(build_text_preview(path, content, cand.target_line, vis, tab_width))
+                        SafeFileRead.Binary => .Some(build_text_preview(path, "(binary file — preview skipped)", 0, vis, tab_width))
+                        SafeFileRead.TooLargeOrUnreadable => .Some(build_text_preview(path, "(file too large or unreadable)", 0, vis, tab_width))
                     }
                 }
             }
