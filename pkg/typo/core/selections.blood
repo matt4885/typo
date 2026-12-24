@@ -1,5 +1,6 @@
 namespace typo.core
 
+@derive(bind.Pack)
 pub struct Selections {
     pub items: Vec<Selection>
     pub primary: u64

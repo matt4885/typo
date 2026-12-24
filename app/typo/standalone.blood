@@ -176,6 +176,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let cfg_res = typo.server.load_layered_config(user_cfg, ".")
     let session = typo.server.Session.new_with_config(move cfg_res.config)
     session.user_config_path = move user_cfg
+    session.state_dir = typo.server.default_state_dir()
     session.debounce_enabled = true
     if cfg_res.warning is .Some(warn) {
         session.message = move warn

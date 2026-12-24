@@ -384,6 +384,7 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
             s.buffers[bidx] = typo.core.Buffer.from_file(bid, path, content)
             s.buffers[bidx].language_override = move prev_lang
             record_disk_meta(mut s, bid, path)
+            remove_recovery_snapshot_for_path(mut s, bid, path)
             s.confirm_overwrite_pending = false
             let pidx = s.layout.active_index()
             clamp_pane_selections(mut s, pidx)

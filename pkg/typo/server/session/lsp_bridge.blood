@@ -100,6 +100,7 @@ pub fn Session.flush_debounced_sync(mut s: Session) -> bool needs { std.sys.Fs }
         refresh_visible_git_diffs(mut s)
         flushed = true
     }
+    let _ = s.write_recovery_snapshots()
     if flushed {
         s.rev = typo.core.Revision.next(s.rev)
     }

@@ -475,6 +475,16 @@ pub fn run_tcp_daemon(
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
 ) needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_with_state(user_cfg_path, auth_token, session_path, .None, move ready_port_tx)?
+}
+
+pub fn run_tcp_daemon_with_state(
+    user_cfg_path: str,
+    auth_token: str,
+    session_path: str,
+    state_dir: Option<str>,
+    move ready_port_tx: Option<std.sync.Sink<u16>>,
+) needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
         .Some(ptx) => std.sync.Sink.release(move ptx)
         .None => {}
@@ -531,6 +541,10 @@ pub fn run_tcp_daemon(
             let tok = tok_ch.recv() ?? "typo-local-session"
             let hub = DaemonHub.new(move cfg, move tok)
             hub.session.user_config_path = move ucp
+            hub.session.state_dir = match state_dir {
+                .Some(sd) => sd.clone()
+                .None => ""
+            }
             let client_sinks: Vec<ClientSinkSlot> = []
             defer release_all_client_sinks(move client_sinks)
 

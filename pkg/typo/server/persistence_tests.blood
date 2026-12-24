@@ -1,0 +1,143 @@
+namespace typo.server
+
+test "Zstd + bind.Pack codec round-trips PersistedUndoFile and CrashRecoveryFile and rejects corruption" {
+    let buf = typo.core.Buffer.from_file(typo.core.BufferId { raw: 1 }, "sample.txt", "alpha\n")
+    let sels = typo.core.Selections.single(6)
+    sels = buf.insert_text(sels, "beta\n") ?? sels
+    sels = buf.insert_text(sels, "gamma\n") ?? sels
+    // Create a branch in the undo tree
+    let _ = buf.undo() ?? .None
+    sels = buf.insert_text(typo.core.Selections.single(6), "delta\n") ?? sels
+    buf.mark_saved()
+    let disk_text = buf.rope.to_str()
+
+    let rec = PersistedUndoFile {
+        version: 1u32
+        path: "sample.txt"
+        content_hash: hash_text_u64(disk_text)
+        undo: move buf.undo
+    }
+    let blob = encode_undo_zstd(rec) ?? []
+    assert blob.len() > 4
+    let decoded = decode_undo_zstd(blob.view_of())
+    assert decoded.is_some()
+    if decoded is .Some(d) {
+        assert d.path == "sample.txt"
+        assert d.content_hash == hash_text_u64(disk_text)
+        assert d.undo.is_valid()
+        assert d.undo.node_count() >= 3
+        assert !d.undo.is_dirty()
+    }
+
+    // Corrupt magic & truncated payloads safely return None
+    let bad_magic: Vec<u8> = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    assert decode_undo_zstd(bad_magic.view_of()).is_none()
+    assert decode_undo_zstd(blob.view_of()[0..6]).is_none()
+
+    // CrashRecoveryFile round-trip
+    let crec = CrashRecoveryFile {
+        version: 1u32
+        path: "draft.txt"
+        base_hash: 42u64
+        content: "unsaved important work\nline two\n"
+        cursor_offset: 12u64
+    }
+    let cblob = encode_recovery_zstd(crec) ?? []
+    assert cblob.len() > 4
+    if decode_recovery_zstd(cblob.view_of()) is .Some(cd) {
+        assert cd.path == "draft.txt"
+        assert cd.content == "unsaved important work\nline two\n"
+        assert cd.cursor_offset == 12u64
+    } else {
+        assert false
+    }
+    assert decode_recovery_zstd(bad_magic.view_of()).is_none()
+}
+
+test "Persistent compressed undo tree survives restart and rejects stale history after external edit" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("notes.txt", "hello\n")?
+
+        // Session 1: edit, create two distinct undo steps, and save (persists .undo.zst)
+        let s1 = Session.new()
+        s1.state_dir = ".typo-state"
+        s1.open_file("notes.txt")?
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101))) // C-e
+        let _ = s1.step(typo.proto.ClientEvent.Paste(" world"))
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s1.step(typo.proto.ClientEvent.Paste("second line"))
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120))) // C-x C-s
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        let saved_text = s1.buffers[s1.active_buffer_index()].rope.to_str()
+        assert saved_text == "hello world\nsecond line\n"
+
+        // Session 2: reopen notes.txt -> undo tree restored seamlessly across restarts!
+        let s2 = Session.new()
+        s2.state_dir = ".typo-state"
+        s2.open_file("notes.txt")?
+        assert s2.message.contains("undo history restored")
+        assert !s2.buffers[s2.active_buffer_index()].is_dirty()
+
+        // Press C-/ three times to undo back to the original "hello\n"!
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "hello\n"
+        assert s2.buffers[s2.active_buffer_index()].is_dirty()
+
+        // External edit on disk changes content hash -> Session 3 safely ignores stale undo history!
+        std.sys.write_text("notes.txt", "externally modified content\n")?
+        let s3 = Session.new()
+        s3.state_dir = ".typo-state"
+        s3.open_file("notes.txt")?
+        assert !s3.message.contains("undo history restored")
+        assert s3.buffers[s3.active_buffer_index()].undo.node_count() == 1
+    }
+}
+
+test "Crash-recovery snapshot restores unsaved edits via M-x recover-buffer and cleans up on save/discard" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("draft.txt", "initial\n")?
+
+        // Session 1: edit without saving, flush debounced sync (writes compressed recovery snapshot), then crash!
+        let s1 = Session.new()
+        s1.state_dir = ".typo-state"
+        s1.debounce_enabled = true
+        s1.open_file("draft.txt")?
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = s1.step(typo.proto.ClientEvent.Paste(" unsaved crash work"))
+        let _ = s1.flush_debounced_sync()
+        // Disk still has original "initial\n"
+        assert std.sys.Fs.read_text("draft.txt")? == "initial\n"
+
+        // Session 2: reopen draft.txt -> notices crash-recovery snapshot!
+        let s2 = Session.new()
+        s2.state_dir = ".typo-state"
+        s2.open_file("draft.txt")?
+        assert s2.message.contains("Crash-recovery snapshot found")
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "initial\n"
+
+        // Run M-x buffer.recover -> restores unsaved text + cursor as one undoable edit!
+        run_command(mut s2, "buffer.recover")
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "initial unsaved crash work\n"
+        assert s2.buffers[s2.active_buffer_index()].is_dirty()
+
+        // Undo reverts recovery cleanly if undesired, redo restores it
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "initial\n"
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_meta(47)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "initial unsaved crash work\n"
+
+        // Save cleans up recovery snapshot so Session 3 opens cleanly with no warning!
+        let _ = s2.save_buffer_at(s2.active_buffer_index())
+        let s3 = Session.new()
+        s3.state_dir = ".typo-state"
+        s3.open_file("draft.txt")?
+        assert !s3.message.contains("Crash-recovery snapshot found")
+
+        // Config toggles work cleanly
+        let cfg_off = parse_config_toml("[editor]\npersistent_undo = false\ncrash_recovery = false\n")?
+        assert !cfg_off.persistent_undo
+        assert !cfg_off.crash_recovery
+    }
+}

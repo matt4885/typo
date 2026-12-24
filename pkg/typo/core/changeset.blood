@@ -1,11 +1,13 @@
 namespace typo.core
 
+@derive(bind.Pack)
 pub struct Edit {
     pub start: u64
     pub end: u64
     pub inserted: str
 }
 
+@derive(bind.Pack)
 pub struct ChangeSet {
     pub edits: Vec<Edit>
 }
