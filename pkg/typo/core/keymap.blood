@@ -433,6 +433,8 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cxp.insert(KeyEvent.char_key(99), KeyBinding.Command { name: "compile", title: "Compile" })
     cxp.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "compile.in-dir", title: "Compile in dir" })
     cxp.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "compile.recompile", title: "Recompile" })
+    cxp.insert(KeyEvent.char_key(116), KeyBinding.Command { name: "term", title: "Terminal" })
+    cxp.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "term.toggle-mode", title: "Term char/line mode" })
 
     // Nested C-x v Git submenu
     let cxv = std.OrderedMap.new<KeyEvent, KeyBinding>()

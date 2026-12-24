@@ -60,6 +60,7 @@ pub fn main() -> u8 {
         terminal.HostSys,
         terminal.TermWakeCtlSys,
         terminal.TermWakeSys,
+        pty.PtySys,
         std.os.Libc,
         std.os.ExitCleanup,
     } {

@@ -293,6 +293,51 @@ pub fn DaemonHub.apply_compile_event(
     deliveries
 }
 
+/// Apply an asynchronous `TermEvent` to shared terminal state and broadcast fresh `ViewFrame`s
+/// to every authenticated attached client so `*term*` streams live across all clients.
+pub fn DaemonHub.apply_term_event(
+    mut hub: DaemonHub,
+    move ev: TermEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    let deliveries: Vec<ClientDelivery> = []
+    if hub.stopped {
+        return deliveries
+    }
+    let prev_msg = hub.session.message.clone()
+    let changed = hub.session.apply_term_event(move ev)
+    if !changed {
+        return deliveries
+    }
+    let new_msg_opt: Option<str> = if hub.session.message != prev_msg && !hub.session.message.is_empty() {
+        .Some(hub.session.message.clone())
+    } else {
+        .None
+    }
+    let cids: Vec<u64> = []
+    hub.clients.for_each { cid, _ =>
+        if hub.authed.contains(cid) {
+            cids.push(cid)
+        }
+    }
+    for cid in cids {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            if new_msg_opt is .Some(tmsg) {
+                hub.session.message = tmsg.clone()
+            }
+            let fresh = hub.session.snapshot()
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            deliveries.push(ClientDelivery {
+                client_id: cid
+                msg: typo.proto.ServerMsg.Frame(move fresh)
+            })
+        }
+    }
+    deliveries
+}
+
 // --- Session endpoint file & auth token helpers ---
 
 pub fn session_dir() -> str needs { std.sys.Env } {
@@ -464,6 +509,7 @@ priv enum HubCommand {
     PickerResult { ev: PickerSearchEvent }
     WatchChanged { ev: WatchEvent }
     CompileResult { ev: CompileEvent }
+    TermResult { ev: TermEvent }
 }
 
 priv struct ClientSinkSlot {
@@ -504,7 +550,8 @@ priv fn drop_hub_cmd(move cmd: HubCommand) {
         | HubCommand.Disconnected { .. }
         | HubCommand.PickerResult { .. }
         | HubCommand.WatchChanged { .. }
-        | HubCommand.CompileResult { .. } => {}
+        | HubCommand.CompileResult { .. }
+        | HubCommand.TermResult { .. } => {}
     }
 }
 
@@ -614,8 +661,8 @@ pub fn run_tcp_daemon(
     auth_token: str,
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(".", user_cfg_path, "", auth_token, session_path, .None, move ready_port_tx)?
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in_with_state(".", user_cfg_path, "", "", auth_token, session_path, .None, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon with an explicit state directory for persistent undo/recovery.
@@ -625,8 +672,8 @@ pub fn run_tcp_daemon_with_state(
     session_path: str,
     state_dir: Option<str>,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(".", user_cfg_path, "", auth_token, session_path, state_dir, move ready_port_tx)?
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in_with_state(".", user_cfg_path, "", "", auth_token, session_path, state_dir, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live filesystem watching.
@@ -636,8 +683,8 @@ pub fn run_tcp_daemon_in(
     auth_token: str,
     session_path: str,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    run_tcp_daemon_in_with_state(workspace_root, user_cfg_path, "", auth_token, session_path, .None, move ready_port_tx)?
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    run_tcp_daemon_in_with_state(workspace_root, user_cfg_path, "", "", auth_token, session_path, .None, move ready_port_tx)?
 }
 
 /// Start a multi-client loopback TCP daemon rooted at `workspace_root` with live watching and persistent state.
@@ -645,11 +692,12 @@ pub fn run_tcp_daemon_in_with_state(
     workspace_root: str,
     user_cfg_path: str,
     home_dir: str,
+    shell_program: str,
     auth_token: str,
     session_path: str,
     state_dir: Option<str>,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
         .Some(ptx) => std.sync.Sink.release(move ptx)
         .None => {}
@@ -694,6 +742,10 @@ pub fn run_tcp_daemon_in_with_state(
     defer std.sync.Channel.release(move home_ch)
     let _ = home_ch.try_send(home_dir.clone())
 
+    let shell_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move shell_ch)
+    let _ = shell_ch.try_send(shell_program.clone())
+
     let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
     let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(user_cfg_path, ws_root)))
@@ -722,6 +774,10 @@ pub fn run_tcp_daemon_in_with_state(
     defer std.sync.Channel.release(move to_compile_ch)
     let to_compile_tx = to_compile_ch.sink()
     defer std.sync.Sink.release(move to_compile_tx)
+    let to_term_ch = std.sync.Channel.new<TermReq>(128)
+    defer std.sync.Channel.release(move to_term_ch)
+    let to_term_tx = to_term_ch.sink()
+    defer std.sync.Sink.release(move to_term_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
 
     scope {
@@ -796,6 +852,27 @@ pub fn run_tcp_daemon_in_with_state(
         }
         defer std.tasks.Task.join_ok(move compile_task)
 
+        let term_task = fork {
+            let term_ev_ch = std.sync.Channel.unbounded<TermEvent>()
+            defer std.sync.Channel.release(move term_ev_ch)
+            let term_ev_tx = term_ev_ch.sink()
+            defer std.sync.Sink.release(move term_ev_tx)
+            let term_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move term_hub_tx)
+            run_term_actor(to_term_ch, term_ev_tx) {
+                let drained: Vec<TermEvent> = []
+                let _ = term_ev_ch.drain(mut drained)
+                for tev in move drained {
+                    match term_hub_tx.try_send(HubCommand.TermResult { ev: move tev }) {
+                        .Ok(()) => {}
+                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
+                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move term_task)
+
         let hub_task = fork {
             let hub_picker_tx = to_picker_tx.share()
             defer std.sync.Sink.release(move hub_picker_tx)
@@ -807,14 +884,21 @@ pub fn run_tcp_daemon_in_with_state(
             defer {
                 let _ = hub_compile_tx.try_send(CompileReq.Shutdown)
             }
+            let hub_term_tx = to_term_tx.share()
+            defer std.sync.Sink.release(move hub_term_tx)
+            defer {
+                let _ = hub_term_tx.try_send(TermReq.Shutdown)
+            }
             let cfg = try { cfg_ch.recv()? } catch { std.sync.ChannelClosed => EditorConfig.default_config() }
             let ucp = ucp_ch.recv() ?? ""
             let ws = ws_ch.recv() ?? "."
             let tok = tok_ch.recv() ?? "typo-local-session"
             let home = home_ch.recv() ?? ""
+            let sh = shell_ch.recv() ?? ""
             let hub = DaemonHub.new(move cfg, move tok)
             hub.session.user_config_path = move ucp
             hub.session.home_dir = move home
+            hub.session.shell_program = move sh
             hub.session.watch_root = ws.clone()
             if ws != "." && !ws.is_empty() {
                 hub.session.workspace_root = move ws
@@ -877,6 +961,23 @@ pub fn run_tcp_daemon_in_with_state(
                             }
                         }
                     }
+                    HubCommand.TermResult { ev } => {
+                        let deliveries = hub.apply_term_event(move ev)
+                        let term_reqs = hub.session.drain_term_outbox()
+                        for treq in move term_reqs {
+                            let _ = hub_term_tx.try_send(move treq)
+                        }
+                        for del in move deliveries {
+                            let i: u64 = 0
+                            while i < client_sinks.len() {
+                                if client_sinks[i].client_id == del.client_id {
+                                    let _ = client_sinks[i].sink.try_send(move del.msg)
+                                    break
+                                }
+                                i = i + 1
+                            }
+                        }
+                    }
                     HubCommand.Event { client_id, ev } => {
                         let deliveries = hub.handle_event(client_id, move ev)
                         let picker_reqs = hub.session.drain_picker_outbox()
@@ -886,6 +987,10 @@ pub fn run_tcp_daemon_in_with_state(
                         let compile_reqs = hub.session.drain_compile_outbox()
                         for creq in move compile_reqs {
                             let _ = hub_compile_tx.try_send(move creq)
+                        }
+                        let term_reqs = hub.session.drain_term_outbox()
+                        for treq in move term_reqs {
+                            let _ = hub_term_tx.try_send(move treq)
                         }
                         for del in move deliveries {
                             let is_end = match del.msg {

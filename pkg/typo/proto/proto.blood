@@ -122,6 +122,44 @@ pub struct BufferTab {
     pub active: bool
 }
 
+@derive(Copy, Eq, bind.Pack)
+pub enum TermColor {
+    Default
+    Indexed(u8)
+    Rgb { r: u8, g: u8, b: u8 }
+}
+
+@derive(bind.Pack)
+pub struct TermRun {
+    pub text: str
+    pub fg: TermColor
+    pub bg: TermColor
+    pub bold: bool
+    pub dim: bool
+    pub italic: bool
+    pub underline: bool
+    pub reverse: bool
+    pub is_cursor: bool
+}
+
+@derive(bind.Pack)
+pub struct TermRow {
+    pub runs: Vec<TermRun>
+}
+
+@derive(bind.Pack)
+pub struct TermPaneView {
+    pub rows: Vec<TermRow>
+    pub cursor_row: u64
+    pub cursor_col: u64
+    pub cursor_visible: bool
+    pub scroll_offset: u64
+    pub scrollback_len: u64
+    pub title: str
+    pub running: bool
+    pub line_mode: bool
+}
+
 @derive(bind.Pack)
 pub struct PaneView {
     pub id: typo.core.PaneId
@@ -133,6 +171,7 @@ pub struct PaneView {
     pub gutter_width: u64
     pub scroll_col: u64
     pub lines: Vec<VisibleLine>
+    pub terminal: Option<TermPaneView> = .None
 }
 
 @derive(bind.Pack)

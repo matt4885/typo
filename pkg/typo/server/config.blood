@@ -32,6 +32,7 @@ pub struct EditorConfig {
     pub persistent_undo: bool = true
     pub crash_recovery: bool = true
     pub compile_command: str = ""
+    pub shell: str = ""
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
@@ -97,6 +98,7 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         persistent_undo: true
         crash_recovery: true
         compile_command: ""
+        shell: ""
         key_overrides: []
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
@@ -196,6 +198,8 @@ persistent_undo = true
 crash_recovery = true
 # Default command pre-filled by `M-x compile` (auto-detects blood/cargo/go/pytest/npm/make if empty):
 # compile_command = "blood check"
+# Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
+# shell = "/bin/bash"
 
 [keys]
 # Override or add Emacs-style chords and prefix sequences to any command in M-x:
@@ -292,6 +296,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_str("compile_command") is .Some(cc) {
             base.compile_command = cc.trim()
+        }
+        if ed.get_str("shell") is .Some(sh) {
+            base.shell = sh.trim()
         }
     }
 

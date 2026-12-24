@@ -73,6 +73,7 @@ priv fn sync_pane_dimensions(mut s: Session) {
     let is_split = s.layout.pane_count() > 1
     let root_copy = s.layout.root
     sync_node_dims(mut s.layout.panes, root_copy, h, w, is_split)
+    sync_terminal_pane_sizes(mut s)
 }
 
 priv fn digits_u64(n: u64) -> u64 {
@@ -879,6 +880,25 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let buf = s.buffers[bidx]
     let is_active = pane_id == s.layout.active
 
+    if find_term_index_by_buffer(s, buf.id) is .Some(ti) {
+        if !s.terminals[ti].line_mode {
+            let tv = build_term_pane_view(s.terminals[ti], is_active)
+            let cur_pos = typo.core.TextPos { line: tv.cursor_row, col: tv.cursor_col }
+            return typo.proto.PaneView {
+                id: pane_id
+                active: is_active
+                buffer_name: buf.name.clone()
+                dirty: false
+                cursor: cur_pos
+                selection_count: 1
+                gutter_width: 0
+                scroll_col: 0
+                lines: []
+                terminal: .Some(move tv)
+            }
+        }
+    }
+
     let lc = buf.rope.line_count()
     let gutter_digits = if s.config.line_numbers != .None { compute_gutter_digits(lc) } else { 0 }
     let max_cols = pane_text_cols(s, pidx, bidx)
@@ -1128,8 +1148,20 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
     let active_buf = s.buffers[active_bidx]
     let active_pane = s.layout.panes[active_pidx]
     let primary = active_pane.selections.primary_sel()
-    let line_0 = active_buf.rope.byte_to_line(primary.head) ?? 0
-    let disp_col = active_buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
+    let (status_line, status_col) = if find_term_index_by_buffer(s, active_bid) is .Some(ti) {
+        if !s.terminals[ti].line_mode {
+            let cur = s.terminals[ti].vt.cursor()
+            (cur.row + 1, cur.col + 1)
+        } else {
+            let l0 = active_buf.rope.byte_to_line(primary.head) ?? 0
+            let dc = active_buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
+            (l0 + 1, dc + 1)
+        }
+    } else {
+        let l0 = active_buf.rope.byte_to_line(primary.head) ?? 0
+        let dc = active_buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
+        (l0 + 1, dc + 1)
+    }
 
     let tabs: Vec<typo.proto.BufferTab> = []
     if has_tab_bar(s) {
@@ -1204,6 +1236,14 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
 
     let mode_label = if active_buf.language_override is .Some(_) {
         buffer_language(active_buf).mode_name
+    } else if find_term_index_by_buffer(s, active_bid) is .Some(ti) {
+        if !s.terminals[ti].running {
+            "term [exited]"
+        } else if s.terminals[ti].line_mode {
+            "term [line]"
+        } else {
+            "term [char]"
+        }
     } else if active_buf.name == "*compilation*" {
         if s.compile_running { "compilation [running]" } else { "compilation" }
     } else if active_buf.read_only {
@@ -1227,7 +1267,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
             mode_name: mode_label
             git_branch: s.git_ctx.branch.clone()
             lsp_status: build_lsp_status(s)
-            cursor: typo.core.TextPos { line: line_0 + 1, col: disp_col + 1 }
+            cursor: typo.core.TextPos { line: status_line, col: status_col }
             selection_count: active_pane.selections.len()
             message: s.message.clone()
         }

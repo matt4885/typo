@@ -92,6 +92,7 @@ pub struct Session {
     pub watch_root: str
     pub user_config_path: str
     pub home_dir: str = ""
+    pub shell_program: str = ""
     pub memory_dir: str = ""
     pub memory: WorkspaceMemory
     pub state_dir: str = ""
@@ -114,6 +115,9 @@ pub struct Session {
     pub compile_locations: Vec<CompileLocation>
     pub compile_location_idx: Option<u64>
     pub compile_outbox: Vec<CompileReq>
+    pub terminals: Vec<TermInstance>
+    pub term_outbox: Vec<TermReq>
+    priv next_term_id: u64
     priv compile_parse_dir: str
     priv compile_parsed_lines: u64
     priv compile_pending_line: str
@@ -178,6 +182,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         watch_root: ""
         user_config_path: ""
         home_dir: ""
+        shell_program: ""
         memory_dir: ""
         memory: WorkspaceMemory.new()
         state_dir: ""
@@ -200,6 +205,9 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         compile_locations: []
         compile_location_idx: .None
         compile_outbox: []
+        terminals: []
+        term_outbox: []
+        next_term_id: 0
         compile_parse_dir: ""
         compile_parsed_lines: 0
         compile_pending_line: ""
@@ -396,6 +404,9 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         typo.proto.LineNumbers.Relative => 1031
     }
     acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 }) + (if s.config.soft_wrap { 4099 } else { 0 }) + (if s.compile_running { 8191 } else { 0 })
+    for t in s.terminals {
+        acc = acc + t.term_id * 17 + t.vt.generation() * 43 + (if t.running { 7 } else { 0 }) + (if t.line_mode { 29 } else { 0 })
+    }
     acc
 }
 

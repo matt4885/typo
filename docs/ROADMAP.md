@@ -117,7 +117,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Dynamic window title (`rt.set_title`) & per-mode cursor shapes (`rt.set_cursor_shape`)
   - [x] Perceptually uniform surface tinting & contrast-checked theme derivation (`color` Oklab + WCAG 2.1 AA across all 223 themes)
 - **Extended Workspace Capabilities (`pty`/`vt`, `kv`/`bsqlite`)**:
-  - [ ] Integrated terminal pane (`pty` + `vt`) (`M-x term` / split terminal buffer inside `typo` panes and daemon sessions)
+  - [x] Integrated terminal pane (`pty` + `vt`) (`M-x term` / `C-x p t` split terminal buffer inside `typo` panes and daemon sessions, with char/line copy mode & live `SIGWINCH` resize)
   - [x] Persistent MRU/frecency ranking in pickers, cross-session cursor/scroll memory, and workspace caches (`kv`)
 
 ---

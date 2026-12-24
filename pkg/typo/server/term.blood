@@ -1,0 +1,923 @@
+namespace typo.server
+
+/// Requests sent from `Session` / `DaemonHub` to the background PTY terminal actor.
+pub enum TermReq {
+    Spawn {
+        term_id: u64
+        program: str
+        args: Vec<str>
+        cwd: str
+        rows: u16
+        cols: u16
+    }
+    Input {
+        term_id: u64
+        bytes: Vec<u8>
+    }
+    Resize {
+        term_id: u64
+        rows: u16
+        cols: u16
+    }
+    Kill {
+        term_id: u64
+    }
+    Shutdown
+}
+
+/// Asynchronous PTY output and lifecycle events emitted by `run_term_actor`.
+pub enum TermEvent {
+    Output {
+        term_id: u64
+        bytes: Vec<u8>
+    }
+    SpawnFailed {
+        term_id: u64
+        detail: str
+    }
+    Exited {
+        term_id: u64
+        code: Option<u32>
+        signal: Option<u32>
+    }
+}
+
+/// Server-side virtual terminal state attached to a `*term*` buffer.
+pub struct TermInstance {
+    pub term_id: u64
+    pub buffer_id: typo.core.BufferId
+    pub vt: vt.Terminal
+    pub running: bool
+    pub line_mode: bool
+    pub title: str
+    pub rows: u16
+    pub cols: u16
+    pub quote_next: bool
+}
+
+priv struct LivePtySlot {
+    term_id: u64
+    proc: pty.Pty
+}
+
+priv fn close_all_live_ptys(move slots: Vec<LivePtySlot>) needs { pty.PtySys, std.os.Libc } {
+    for LivePtySlot { term_id: _, proc } in move slots {
+        let _ = pty.Pty.kill_and_close(move proc)
+    }
+}
+
+priv fn bytes_view_to_vec(view: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < view.len() {
+        out.push(view[i])
+        i = i + 1
+    }
+    out
+}
+
+priv fn default_pty_env() -> pty.EnvPolicy {
+    let pairs: Vec<(str, str)> = []
+    pairs.push(("TERM", "xterm-256color"))
+    pairs.push(("COLORTERM", "truecolor"))
+    pty.EnvPolicy.Overlay(move pairs)
+}
+
+/// Long-lived background actor that manages all active PTY child processes for integrated
+/// terminal panes (`M-x term`) without blocking the UI or daemon event loop.
+/// Sleeps at 0% CPU when zero terminals are open.
+pub fn run_term_actor(
+    req_ch: std.sync.Channel<TermReq>,
+    ev_tx: std.sync.Sink<TermEvent>,
+    on_wake: || -> (),
+) needs { pty.PtySys, std.os.Libc } {
+    let slots: Vec<LivePtySlot> = []
+    defer close_all_live_ptys(move slots)
+
+    let rx = std.bytes.Bytes.with_capacity(8192)
+    let shutdown = false
+
+    loop {
+        if shutdown {
+            break
+        }
+
+        // When no terminals are active, block cleanly on req_ch (0% CPU)
+        if slots.is_empty() {
+            let first_req = try { req_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            match move first_req {
+                TermReq.Shutdown => break
+                TermReq.Spawn { term_id, program, args, cwd, rows, cols } => {
+                    let r = if rows == 0u16 { 24u16 } else { rows }
+                    let c = if cols == 0u16 { 80u16 } else { cols }
+                    let opts = pty.SpawnOptions {
+                        cwd: if !cwd.is_empty() && cwd != "." { cwd.clone() } else { "" }
+                        env: default_pty_env()
+                        size: pty.WinSize.new(r, c)
+                        raw_win_args: .None
+                    }
+                    let spawned: Option<pty.Pty> = try {
+                        .Some(pty.Pty.spawn(program, args.view_of(), opts)?)
+                    } catch {
+                        std.sys.IoError { .. } => .None
+                    }
+                    match move spawned {
+                        .Some(p) => {
+                            slots.push(LivePtySlot { term_id: term_id, proc: move p })
+                        }
+                        .None => {
+                            let _ = ev_tx.try_send(TermEvent.SpawnFailed {
+                                term_id: term_id
+                                detail: "Failed to spawn terminal shell: ${program}"
+                            })
+                            on_wake()
+                        }
+                    }
+                }
+                TermReq.Input { .. } | TermReq.Resize { .. } | TermReq.Kill { .. } => {}
+            }
+            continue
+        }
+
+        // Drain all pending requests non-blockingly
+        loop {
+            match req_ch.try_recv() {
+                .Ok(TermReq.Shutdown) => {
+                    shutdown = true
+                    break
+                }
+                .Ok(TermReq.Spawn { term_id, program, args, cwd, rows, cols }) => {
+                    let r = if rows == 0u16 { 24u16 } else { rows }
+                    let c = if cols == 0u16 { 80u16 } else { cols }
+                    let opts = pty.SpawnOptions {
+                        cwd: if !cwd.is_empty() && cwd != "." { cwd.clone() } else { "" }
+                        env: default_pty_env()
+                        size: pty.WinSize.new(r, c)
+                        raw_win_args: .None
+                    }
+                    let spawned: Option<pty.Pty> = try {
+                        .Some(pty.Pty.spawn(program, args.view_of(), opts)?)
+                    } catch {
+                        std.sys.IoError { .. } => .None
+                    }
+                    match move spawned {
+                        .Some(p) => {
+                            slots.push(LivePtySlot { term_id: term_id, proc: move p })
+                        }
+                        .None => {
+                            let _ = ev_tx.try_send(TermEvent.SpawnFailed {
+                                term_id: term_id
+                                detail: "Failed to spawn terminal shell: ${program}"
+                            })
+                            on_wake()
+                        }
+                    }
+                }
+                .Ok(TermReq.Input { term_id, bytes }) => {
+                    let i: u64 = 0
+                    while i < slots.len() {
+                        if slots[i].term_id == term_id {
+                            let _ = try {
+                                slots[i].proc.write_all(bytes.view_of())?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => false
+                            }
+                            break
+                        }
+                        i = i + 1
+                    }
+                }
+                .Ok(TermReq.Resize { term_id, rows, cols }) => {
+                    let r = if rows == 0u16 { 1u16 } else { rows }
+                    let c = if cols == 0u16 { 1u16 } else { cols }
+                    let i: u64 = 0
+                    while i < slots.len() {
+                        if slots[i].term_id == term_id {
+                            let _ = try {
+                                slots[i].proc.resize(pty.WinSize.new(r, c))?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => false
+                            }
+                            break
+                        }
+                        i = i + 1
+                    }
+                }
+                .Ok(TermReq.Kill { term_id }) => {
+                    let i: u64 = 0
+                    while i < slots.len() {
+                        if slots[i].term_id == term_id {
+                            let removed: Option<LivePtySlot> = try { .Some(slots.swap_remove(i)?) } catch { NotFound => .None }
+                            match move removed {
+                                .Some(LivePtySlot { term_id: tid, proc }) => {
+                                    let ex = pty.Pty.kill_and_close(move proc)
+                                    let _ = ev_tx.try_send(TermEvent.Exited {
+                                        term_id: tid
+                                        code: ex.code()
+                                        signal: ex.signal()
+                                    })
+                                    on_wake()
+                                }
+                                .None => {}
+                            }
+                            break
+                        }
+                        i = i + 1
+                    }
+                }
+                .Err(std.sync.TryRecvError.Empty) => break
+                .Err(std.sync.TryRecvError.Closed) => {
+                    shutdown = true
+                    break
+                }
+            }
+        }
+        if shutdown || slots.is_empty() {
+            continue
+        }
+
+        // Poll each active PTY briefly for output and exit status
+        let per_slot_ns: i64 = if slots.len() == 1 { 12000000i64 } else { 4000000i64 }
+        let timeout = std.time.Duration { ns: per_slot_ns }
+        let idx: u64 = 0
+        while idx < slots.len() {
+            rx.clear()
+            let got = try {
+                slots[idx].proc.read_within(mut rx, timeout)?
+            } catch {
+                std.sys.IoError { .. } => 0u64
+            }
+            if got > 0 {
+                let tid = slots[idx].term_id
+                let _ = ev_tx.try_send(TermEvent.Output {
+                    term_id: tid
+                    bytes: bytes_view_to_vec(rx.view_of())
+                })
+                on_wake()
+                idx = idx + 1
+                continue
+            }
+
+            let exited_opt = slots[idx].proc.try_wait()
+            if exited_opt.is_some() || slots[idx].proc.is_eof() {
+                let removed: Option<LivePtySlot> = try { .Some(slots.swap_remove(idx)?) } catch { NotFound => .None }
+                match move removed {
+                    .Some(LivePtySlot { term_id: tid, proc }) => {
+                        // Drain any remaining bytes buffered before closing
+                        let drain_n: u64 = 0
+                        while drain_n < 16 {
+                            rx.clear()
+                            let more = try {
+                                proc.read_within(mut rx, std.time.Duration { ns: 1000000i64 })?
+                            } catch {
+                                std.sys.IoError { .. } => 0u64
+                            }
+                            if more == 0 {
+                                break
+                            }
+                            let _ = ev_tx.try_send(TermEvent.Output {
+                                term_id: tid
+                                bytes: bytes_view_to_vec(rx.view_of())
+                            })
+                            drain_n = drain_n + 1
+                        }
+                        let final_ex = pty.Pty.close(move proc)
+                        let _ = ev_tx.try_send(TermEvent.Exited {
+                            term_id: tid
+                            code: final_ex.code()
+                            signal: final_ex.signal()
+                        })
+                        on_wake()
+                    }
+                    .None => {}
+                }
+            } else {
+                idx = idx + 1
+            }
+        }
+    }
+}
+
+// --- VT key / paste encoding & screen rendering ---
+
+/// Encode a `typo.core.KeyEvent` into raw terminal input bytes using the live `vt.Terminal` modes.
+pub fn encode_typo_key_for_vt(term: vt.Terminal, key: typo.core.KeyEvent) -> Vec<u8> {
+    let vt_key: vt.Key = match key.code {
+        typo.core.KeyCode.Char(c) => vt.Key.Char(c)
+        typo.core.KeyCode.Enter => vt.Key.Enter
+        typo.core.KeyCode.Backspace => vt.Key.Backspace
+        typo.core.KeyCode.Delete => vt.Key.Delete
+        typo.core.KeyCode.Tab => vt.Key.Tab
+        typo.core.KeyCode.Escape => vt.Key.Escape
+        typo.core.KeyCode.Left => vt.Key.Left
+        typo.core.KeyCode.Right => vt.Key.Right
+        typo.core.KeyCode.Up => vt.Key.Up
+        typo.core.KeyCode.Down => vt.Key.Down
+        typo.core.KeyCode.Home => vt.Key.Home
+        typo.core.KeyCode.End => vt.Key.End
+        typo.core.KeyCode.PageUp => vt.Key.PageUp
+        typo.core.KeyCode.PageDown => vt.Key.PageDown
+    }
+    let text = match key.code {
+        typo.core.KeyCode.Char(c) => {
+            if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+                std.text.from_scalar(c)
+            } else {
+                ""
+            }
+        }
+        _ => ""
+    }
+    let vev = vt.KeyEvent {
+        key: vt_key
+        mods: vt.KeyMods {
+            shift: key.mods.shift
+            alt: key.mods.meta
+            ctrl: key.mods.ctrl
+            super_key: key.mods.super_key
+            caps_lock: false
+            num_lock: false
+            alt_side: .Either
+        }
+        action: .Press
+        text: move text
+        shifted_key: .None
+        base_layout_key: .None
+    }
+    let encoded = term.encode_key(vev, .Both)
+    bytes_view_to_vec(encoded.view_of())
+}
+
+/// Encode pasted text using `vt.Terminal.encode_paste` (automatically honoring bracketed paste mode).
+pub fn encode_paste_for_vt(term: vt.Terminal, text: str) -> Vec<u8> {
+    let encoded = term.encode_paste(text)
+    bytes_view_to_vec(encoded.view_of())
+}
+
+priv fn map_vt_color(c: vt.Color) -> typo.proto.TermColor {
+    match c {
+        vt.Color.Default => .Default
+        vt.Color.Indexed(idx) => .Indexed(idx)
+        vt.Color.Rgb { r, g, b } => .Rgb { r: r, g: g, b: b }
+    }
+}
+
+/// Snapshot the visible viewport of `inst.vt` into compact styled `TermRow` runs for `typo.proto`.
+pub fn build_term_pane_view(inst: TermInstance, is_active: bool) -> typo.proto.TermPaneView {
+    let rows_n = inst.vt.rows()
+    let cols_n = inst.vt.cols()
+    let cur = inst.vt.cursor()
+    let vp_off = inst.vt.viewport_offset()
+    let show_cur = is_active && cur.visible && vp_off == 0 && inst.running && !inst.line_mode
+
+    let out_rows: Vec<typo.proto.TermRow> = []
+    let r: u64 = 0
+    while r < rows_n {
+        let runs: Vec<typo.proto.TermRun> = []
+        let c: u64 = 0
+        while c < cols_n {
+            let cell = inst.vt.cell(r, c)
+            let w = cell.width()
+            if w == .WideTail {
+                c = c + 1
+                continue
+            }
+            let st = inst.vt.style_at(r, c)
+            let fg = map_vt_color(st.fg())
+            let bg = match cell.content() {
+                vt.CellContent.BgPalette(idx) => typo.proto.TermColor.Indexed(idx)
+                vt.CellContent.BgRgb { r: br, g: bgc, b: bb } => typo.proto.TermColor.Rgb { r: br, g: bgc, b: bb }
+                _ => map_vt_color(st.bg())
+            }
+            let ch_str = match cell.content() {
+                vt.CellContent.Scalar(cp) => if cp == 0u32 { " " } else { std.text.from_scalar(cp) }
+                vt.CellContent.Grapheme(_) => {
+                    let g = inst.vt.grapheme_at(r, c)
+                    if g.is_empty() { " " } else { g }
+                }
+                vt.CellContent.Empty | vt.CellContent.BgPalette(_) | vt.CellContent.BgRgb { .. } => " "
+            }
+            let bold = st.has_attr(vt.ATTR_BOLD)
+            let dim = st.has_attr(vt.ATTR_DIM)
+            let italic = st.has_attr(vt.ATTR_ITALIC)
+            let underline = st.underline() != .None || st.has_attr(vt.ATTR_UNDERLINE)
+            let reverse = st.has_attr(vt.ATTR_REVERSE)
+            let is_cur = show_cur && r == cur.row && c == cur.col
+
+            if !runs.is_empty() {
+                let last = runs.len() - 1
+                if runs[last].fg == fg
+                    && runs[last].bg == bg
+                    && runs[last].bold == bold
+                    && runs[last].dim == dim
+                    && runs[last].italic == italic
+                    && runs[last].underline == underline
+                    && runs[last].reverse == reverse
+                    && runs[last].is_cursor == is_cur
+                {
+                    runs[last].text.push(ch_str)
+                    c = c + 1
+                    continue
+                }
+            }
+            runs.push(typo.proto.TermRun {
+                text: move ch_str
+                fg: fg
+                bg: bg
+                bold: bold
+                dim: dim
+                italic: italic
+                underline: underline
+                reverse: reverse
+                is_cursor: is_cur
+            })
+            c = c + 1
+        }
+        out_rows.push(typo.proto.TermRow { runs: move runs })
+        r = r + 1
+    }
+
+    typo.proto.TermPaneView {
+        rows: move out_rows
+        cursor_row: cur.row + 1
+        cursor_col: cur.col + 1
+        cursor_visible: cur.visible && vp_off == 0
+        scroll_offset: vp_off
+        scrollback_len: inst.vt.scrollback_len()
+        title: inst.title.clone()
+        running: inst.running
+        line_mode: inst.line_mode
+    }
+}
+
+// --- Session integration for M-x term ---
+
+/// Drain pending asynchronous terminal requests queued for `run_term_actor`.
+pub fn Session.drain_term_outbox(mut s: Session) -> Vec<TermReq> {
+    std.mem.take(mut s.term_outbox)
+}
+
+priv fn find_term_index_by_buffer(s: Session, bid: typo.core.BufferId) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.terminals.len() {
+        if s.terminals[i].buffer_id == bid {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn find_term_index_by_id(s: Session, term_id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.terminals.len() {
+        if s.terminals[i].term_id == term_id {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn resolve_term_shell(s: Session) -> str {
+    let cfg_sh = s.config.shell.trim()
+    if !cfg_sh.is_empty() {
+        return cfg_sh
+    }
+    let env_sh = s.shell_program.trim()
+    if !env_sh.is_empty() {
+        return env_sh
+    }
+    "/bin/sh"
+}
+
+priv fn next_term_buffer_name(s: Session) -> str {
+    let base_taken = for b in s.buffers {
+        if b.name == "*term*" {
+            break true
+        }
+    } else {
+        false
+    }
+    if !base_taken {
+        return "*term*"
+    }
+    let n: u64 = 2
+    while n < 1000 {
+        let cand = "*term-${n}*"
+        let taken = for b in s.buffers {
+            if b.name == cand {
+                break true
+            }
+        } else {
+            false
+        }
+        if !taken {
+            return cand
+        }
+        n = n + 1
+    }
+    "*term*"
+}
+
+priv fn clamp_term_dim(v: u64, fallback: u16) -> u16 {
+    if v == 0 {
+        fallback
+    } else if v > 500 {
+        500u16
+    } else {
+        v.to_u16()
+    }
+}
+
+/// Resize any `vt.Terminal` and notify the PTY actor when its displaying pane changes dimensions.
+priv fn sync_terminal_pane_sizes(mut s: Session) {
+    let ti: u64 = 0
+    while ti < s.terminals.len() {
+        let bid = s.terminals[ti].buffer_id
+        // Pick the active pane viewing this terminal if any, otherwise the first pane viewing it
+        let chosen_pidx: Option<u64> = .None
+        let pi: u64 = 0
+        while pi < s.layout.panes.len() {
+            if s.layout.panes[pi].buffer_id == bid {
+                if s.layout.panes[pi].id == s.layout.active {
+                    chosen_pidx = .Some(pi)
+                    break
+                } else if chosen_pidx.is_none() {
+                    chosen_pidx = .Some(pi)
+                }
+            }
+            pi = pi + 1
+        }
+        if chosen_pidx is .Some(pidx) {
+            let new_r = clamp_term_dim(s.layout.panes[pidx].last_rows, 24u16)
+            let new_c = clamp_term_dim(s.layout.panes[pidx].last_cols, 80u16)
+            if new_r != s.terminals[ti].rows || new_c != s.terminals[ti].cols {
+                s.terminals[ti].rows = new_r
+                s.terminals[ti].cols = new_c
+                s.terminals[ti].vt.resize(new_r.to_u64(), new_c.to_u64())
+                if s.terminals[ti].running {
+                    let tid = s.terminals[ti].term_id
+                    s.term_outbox.push(TermReq.Resize { term_id: tid, rows: new_r, cols: new_c })
+                }
+            }
+        }
+        ti = ti + 1
+    }
+}
+
+/// Open or focus an integrated PTY terminal pane (`M-x term` / `C-x p t`).
+/// When `force_new` is false and a `*term*` buffer already exists, focus it (splitting if needed).
+priv fn open_or_focus_terminal(mut s: Session, force_new: bool) {
+    if !force_new && !s.terminals.is_empty() {
+        let existing_bid = s.terminals[0].buffer_id
+        // Focus existing pane if already visible, otherwise split or switch
+        let existing_pane: Option<u64> = for i: u64 in 0..s.layout.panes.len() {
+            if s.layout.panes[i].buffer_id == existing_bid {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        if existing_pane is .Some(pi) {
+            s.layout.active = s.layout.panes[pi].id
+        } else if s.layout.panes.len() == 1 {
+            let new_pid = s.layout.split_active(.Horizontal)
+            if s.layout.find_pane_index(new_pid) is .Some(npi) {
+                s.layout.panes[npi].buffer_id = existing_bid
+                s.layout.panes[npi].selections = typo.core.Selections.single(0)
+                s.layout.panes[npi].scroll_line = 0
+                s.layout.panes[npi].scroll_col = 0
+                s.layout.active = new_pid
+            }
+        } else {
+            switch_active_pane_to_buffer(mut s, existing_bid)
+        }
+        sync_pane_dimensions(mut s)
+        s.message = "Terminal (C-x window commands | C-x p m copy/line mode | C-q quote next key)"
+        return
+    }
+
+    let name = next_term_buffer_name(s)
+    let buf_id = typo.core.BufferId { raw: s.next_buffer_id }
+    s.next_buffer_id = s.next_buffer_id + 1
+    s.buffers.push(typo.core.Buffer.new_readonly(buf_id, name.clone(), ""))
+
+    if !force_new && s.layout.panes.len() == 1 {
+        let new_pid = s.layout.split_active(.Horizontal)
+        if s.layout.find_pane_index(new_pid) is .Some(npi) {
+            s.layout.panes[npi].buffer_id = buf_id
+            s.layout.panes[npi].selections = typo.core.Selections.single(0)
+            s.layout.panes[npi].scroll_line = 0
+            s.layout.panes[npi].scroll_col = 0
+            s.layout.active = new_pid
+        }
+    } else {
+        switch_active_pane_to_buffer(mut s, buf_id)
+    }
+    sync_pane_dimensions(mut s)
+
+    let active_pidx = s.layout.active_index()
+    let rows = clamp_term_dim(s.layout.panes[active_pidx].last_rows, 24u16)
+    let cols = clamp_term_dim(s.layout.panes[active_pidx].last_cols, 80u16)
+
+    s.next_term_id = s.next_term_id + 1
+    let tid = s.next_term_id
+    let shell_prog = resolve_term_shell(s)
+    let cwd = if s.workspace_root.is_empty() { "." } else { s.workspace_root.clone() }
+
+    s.terminals.push(TermInstance {
+        term_id: tid
+        buffer_id: buf_id
+        vt: vt.Terminal.new(rows.to_u64(), cols.to_u64())
+        running: true
+        line_mode: false
+        title: ""
+        rows: rows
+        cols: cols
+        quote_next: false
+    })
+    s.term_outbox.push(TermReq.Spawn {
+        term_id: tid
+        program: shell_prog.clone()
+        args: []
+        cwd: move cwd
+        rows: rows
+        cols: cols
+    })
+    log_message(mut s, "Started ${name} (${shell_prog}) — C-x window cmds | C-x p m copy mode")
+}
+
+/// Snapshot the terminal's scrollback + live viewport into the buffer's read-only Rope for line mode.
+priv fn snapshot_term_to_line_buffer(mut s: Session, ti: u64) {
+    let bid = s.terminals[ti].buffer_id
+    let bidx = match s.find_buffer_index(bid) {
+        .Some(i) => i
+        .None => return
+    }
+    let name = s.buffers[bidx].name.clone()
+    let plain = s.terminals[ti].vt.format_plain(4000u64)
+    s.buffers[bidx] = typo.core.Buffer.new_readonly(bid, name, plain)
+    let end_off = s.buffers[bidx].rope.byte_len()
+    let pidx = s.layout.active_index()
+    if s.layout.panes[pidx].buffer_id == bid {
+        s.layout.panes[pidx].selections = typo.core.Selections.single(end_off)
+        ensure_cursor_visible(mut s)
+    }
+}
+
+priv fn toggle_active_terminal_mode(mut s: Session) {
+    let bid = s.buffers[s.active_buffer_index()].id
+    let ti = match find_term_index_by_buffer(s, bid) {
+        .Some(i) => i
+        .None => {
+            s.message = "Active buffer is not a terminal"
+            return
+        }
+    }
+    s.terminals[ti].line_mode = !s.terminals[ti].line_mode
+    s.terminals[ti].quote_next = false
+    if s.terminals[ti].line_mode {
+        snapshot_term_to_line_buffer(mut s, ti)
+        s.message = "Terminal line/copy mode (use Emacs motions/C-s/M-w; C-x p m for char mode)"
+    } else {
+        s.terminals[ti].vt.scroll(.Bottom)
+        s.message = "Terminal char mode (live interactive PTY)"
+    }
+}
+
+priv fn kill_active_terminal_process(mut s: Session) {
+    let bid = s.buffers[s.active_buffer_index()].id
+    let ti = match find_term_index_by_buffer(s, bid) {
+        .Some(i) => i
+        .None => {
+            s.message = "Active buffer is not a terminal"
+            return
+        }
+    }
+    if !s.terminals[ti].running {
+        s.message = "Terminal process is already stopped"
+        return
+    }
+    let tid = s.terminals[ti].term_id
+    s.terminals[ti].running = false
+    s.term_outbox.push(TermReq.Kill { term_id: tid })
+    log_message(mut s, "Killed terminal process")
+}
+
+/// Clean up any terminal state & kill its PTY when its buffer is killed (`C-x k`).
+priv fn close_terminal_for_buffer(mut s: Session, bid: typo.core.BufferId) {
+    if find_term_index_by_buffer(s, bid) is .Some(ti) {
+        let tid = s.terminals[ti].term_id
+        let was_running = s.terminals[ti].running
+        let _ = try {
+            let _ = s.terminals.remove(ti)?
+            true
+        } catch {
+            NotFound => false
+        }
+        if was_running {
+            s.term_outbox.push(TermReq.Kill { term_id: tid })
+        }
+    }
+}
+
+/// Apply an asynchronous `TermEvent` delivered by `run_term_actor`.
+/// Returns `true` when terminal state changed and UI frames should be refreshed.
+pub fn Session.apply_term_event(mut s: Session, move ev: TermEvent) -> bool {
+    match move ev {
+        TermEvent.Output { term_id, bytes } => {
+            let ti = match find_term_index_by_id(s, term_id) {
+                .Some(i) => i
+                .None => return false
+            }
+            if bytes.is_empty() {
+                return false
+            }
+            s.terminals[ti].vt.feed(bytes.view_of())
+            let vt_events: Vec<vt.Event> = []
+            s.terminals[ti].vt.drain_events(mut vt_events)
+            for ve in move vt_events {
+                match move ve {
+                    vt.Event.Title(t) => {
+                        s.terminals[ti].title = move t
+                    }
+                    vt.Event.Reply(reply_bytes) => {
+                        if s.terminals[ti].running && reply_bytes.len() > 0 {
+                            s.term_outbox.push(TermReq.Input {
+                                term_id: term_id
+                                bytes: bytes_view_to_vec(reply_bytes.view_of())
+                            })
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        TermEvent.SpawnFailed { term_id, detail } => {
+            let ti = match find_term_index_by_id(s, term_id) {
+                .Some(i) => i
+                .None => return false
+            }
+            s.terminals[ti].running = false
+            s.terminals[ti].vt.feed_str("\r\n[${detail}]\r\n")
+            log_message(mut s, detail)
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        TermEvent.Exited { term_id, code, signal } => {
+            let ti = match find_term_index_by_id(s, term_id) {
+                .Some(i) => i
+                .None => return false
+            }
+            s.terminals[ti].running = false
+            let note = match code {
+                .Some(c) => "Process exited with code ${c}"
+                .None => match signal {
+                    .Some(sig) => "Process terminated by signal ${sig}"
+                    .None => "Process exited"
+                }
+            }
+            s.terminals[ti].vt.feed_str("\r\n[${note} — C-x k to close]\r\n")
+            log_message(mut s, "Terminal: ${note}")
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+    }
+}
+
+/// Intercept key events when the active pane is a live terminal in char mode.
+/// Returns `true` if handled by the terminal (skipping normal editor keymap dispatch).
+priv fn handle_terminal_key(mut s: Session, key: typo.core.KeyEvent) -> bool {
+    let bid = s.buffers[s.active_buffer_index()].id
+    let ti = match find_term_index_by_buffer(s, bid) {
+        .Some(i) => i
+        .None => return false
+    }
+    if s.terminals[ti].line_mode {
+        return false
+    }
+
+    // `C-x C-x` inside a terminal sends a literal Ctrl-X (0x18) to the PTY!
+    if s.pending_keys.len() == 1
+        && s.pending_keys[0] == typo.core.KeyEvent.ctrl(120)
+        && key == typo.core.KeyEvent.ctrl(120)
+    {
+        s.pending_keys.clear()
+        if s.terminals[ti].running {
+            let tid = s.terminals[ti].term_id
+            let raw: Vec<u8> = []
+            raw.push(24u8)
+            s.term_outbox.push(TermReq.Input { term_id: tid, bytes: move raw })
+            s.terminals[ti].vt.scroll(.Bottom)
+            s.message = ""
+        }
+        return true
+    }
+
+    // Let any active Emacs prefix sequence (e.g. `C-x o`, `C-x 0`, `C-x k`, `C-x p m`) finish normally
+    if !s.pending_keys.is_empty() {
+        return false
+    }
+
+    // Quoted next key (`C-q <anything>`) bypasses `C-x` / `M-x` and sends directly to PTY
+    if s.terminals[ti].quote_next {
+        s.terminals[ti].quote_next = false
+        if s.terminals[ti].running {
+            let bytes = encode_typo_key_for_vt(s.terminals[ti].vt, key)
+            if !bytes.is_empty() {
+                let tid = s.terminals[ti].term_id
+                s.term_outbox.push(TermReq.Input { term_id: tid, bytes: move bytes })
+                s.terminals[ti].vt.scroll(.Bottom)
+            }
+        }
+        s.message = ""
+        return true
+    }
+
+    // Preserve Emacs `C-x` prefix & `M-x` command palette inside terminal char mode!
+    if key == typo.core.KeyEvent.ctrl(120) || key == typo.core.KeyEvent.meta(120) {
+        return false
+    }
+
+    // `C-q` quotes the very next key verbatim to the PTY (e.g. `C-q C-x` or `C-q M-x`)
+    if key == typo.core.KeyEvent.ctrl(113) {
+        s.terminals[ti].quote_next = true
+        s.message = "C-q: next key will be sent verbatim to terminal"
+        return true
+    }
+
+    // Shift+PageUp / Shift+PageDown scroll terminal scrollback
+    let shift_pgup = typo.core.KeyEvent { code: .PageUp, mods: typo.core.KeyMods { shift: true } }
+    let shift_pgdn = typo.core.KeyEvent { code: .PageDown, mods: typo.core.KeyMods { shift: true } }
+    if key == shift_pgup {
+        s.terminals[ti].vt.scroll(.PageUp)
+        return true
+    }
+    if key == shift_pgdn {
+        s.terminals[ti].vt.scroll(.PageDown)
+        return true
+    }
+
+    if !s.terminals[ti].running {
+        s.message = "Terminal exited — C-x k to close or C-x p m for copy mode"
+        return true
+    }
+
+    let bytes = encode_typo_key_for_vt(s.terminals[ti].vt, key)
+    if !bytes.is_empty() {
+        let tid = s.terminals[ti].term_id
+        s.term_outbox.push(TermReq.Input { term_id: tid, bytes: move bytes })
+        if s.terminals[ti].vt.viewport_offset() > 0 {
+            s.terminals[ti].vt.scroll(.Bottom)
+        }
+        s.message = ""
+    }
+    true
+}
+
+/// Forward pasted text into the active terminal PTY when in char mode.
+priv fn handle_terminal_paste(mut s: Session, text: str) -> bool {
+    let bid = s.buffers[s.active_buffer_index()].id
+    let ti = match find_term_index_by_buffer(s, bid) {
+        .Some(i) => i
+        .None => return false
+    }
+    if s.terminals[ti].line_mode {
+        return false
+    }
+    if !s.terminals[ti].running {
+        s.message = "Terminal exited"
+        return true
+    }
+    let bytes = encode_paste_for_vt(s.terminals[ti].vt, text)
+    if !bytes.is_empty() {
+        let tid = s.terminals[ti].term_id
+        s.term_outbox.push(TermReq.Input { term_id: tid, bytes: move bytes })
+        s.terminals[ti].vt.scroll(.Bottom)
+    }
+    true
+}
+
+/// Scroll terminal scrollback on mouse wheel when hovering a char-mode terminal pane.
+priv fn handle_terminal_scroll(mut s: Session, pidx: u64, delta_lines: i32) -> bool {
+    let bid = s.layout.panes[pidx].buffer_id
+    let ti = match find_term_index_by_buffer(s, bid) {
+        .Some(i) => i
+        .None => return false
+    }
+    if s.terminals[ti].line_mode {
+        return false
+    }
+    let step = s.config.scroll_lines.to_i64()
+    // vt.ScrollTarget.Delta > 0 scrolls UP into history; mouse wheel up is negative delta_lines
+    let vt_delta: i64 = if delta_lines < 0 { step } else if delta_lines > 0 { -step } else { 0 }
+    if vt_delta != 0 {
+        s.terminals[ti].vt.scroll(.Delta(vt_delta))
+    }
+    true
+}

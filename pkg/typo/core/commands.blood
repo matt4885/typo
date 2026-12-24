@@ -26,6 +26,12 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "compile.errors", title: "Compilation errors picker", doc: "Fuzzy-browse all parsed error/warning locations in *compilation* with live preview", category: "Compile" })
     out.push(CommandInfo { name: "compile.show", title: "Show *compilation* buffer", doc: "Display or switch to the *compilation* output buffer", category: "Compile" })
 
+    // Integrated Terminal (PTY + VT)
+    out.push(CommandInfo { name: "term", title: "Open terminal", doc: "Open or focus an integrated interactive PTY terminal pane (C-x p t)", category: "Terminal" })
+    out.push(CommandInfo { name: "term.new", title: "New terminal", doc: "Spawn a new independent interactive PTY terminal pane", category: "Terminal" })
+    out.push(CommandInfo { name: "term.toggle-mode", title: "Toggle terminal char/line mode", doc: "Switch terminal between live interactive char mode and Emacs copy/search line mode (C-x p m)", category: "Terminal" })
+    out.push(CommandInfo { name: "term.kill", title: "Kill terminal process", doc: "Terminate the active integrated terminal's shell process", category: "Terminal" })
+
     // Version Control (Git)
     out.push(CommandInfo { name: "git.status", title: "Git changed files", doc: "Browse modified/untracked files with live unified diff preview", category: "Git" })
     out.push(CommandInfo { name: "git.diff", title: "Git buffer diff", doc: "Open a syntax-highlighted unified diff of the active buffer against HEAD", category: "Git" })

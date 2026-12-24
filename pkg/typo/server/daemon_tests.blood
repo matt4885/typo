@@ -121,7 +121,7 @@ test "DaemonHub: auth, independent splits, live broadcast edits, shared kill rin
 }
 
 test "live loopback TCP daemon serves two concurrent clients and broadcasts edits" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc, std.tasks.PoolTasks } {
     provide { std.sys.MemFs } {
         std.sys.write_text("live.blood", "start\n")?
         let port_ch = std.sync.Channel.new<u16>(1)

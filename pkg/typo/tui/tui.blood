@@ -119,6 +119,41 @@ priv fn display_line_number(line_number: u64, cursor_line: u64, mode: typo.proto
     }
 }
 
+priv fn term_color_to_tui(c: typo.proto.TermColor, fallback: tui.Color) -> tui.Color {
+    match c {
+        typo.proto.TermColor.Default => fallback
+        typo.proto.TermColor.Indexed(idx) => {
+            if idx < 16u8 {
+                tui.Color.ansi(idx)
+            } else {
+                tui.Color.palette(idx)
+            }
+        }
+        typo.proto.TermColor.Rgb { r, g, b } => tui.Color.rgb(r, g, b)
+    }
+}
+
+priv fn term_run_style(run: typo.proto.TermRun, palette: ThemePalette) -> tui.Style {
+    if run.is_cursor {
+        return tui.Style {
+            foreground: palette.cursor_fg
+            background: palette.cursor_bg
+            bold: run.bold
+        }
+    }
+    let fg = term_color_to_tui(run.fg, palette.fg)
+    let bg = term_color_to_tui(run.bg, palette.bg)
+    tui.Style {
+        foreground: fg
+        background: bg
+        bold: run.bold
+        dim: run.dim
+        italic: run.italic
+        underline: run.underline
+        reverse: run.reverse
+    }
+}
+
 priv fn draw_pane(
     pane: typo.proto.PaneView,
     show_header: bool,
@@ -129,6 +164,64 @@ priv fn draw_pane(
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
+    if pane.terminal is .Some(tv) {
+        v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+            if show_header {
+                let marker = if pane.active { ">" } else { " " }
+                let state_tag = if !tv.running {
+                    " [exited]"
+                } else if tv.scroll_offset > 0 {
+                    " [scroll -${tv.scroll_offset}]"
+                } else {
+                    " [term]"
+                }
+                let base_title = if !tv.title.is_empty() {
+                    "${pane.buffer_name}: ${tv.title}"
+                } else {
+                    pane.buffer_name.clone()
+                }
+                let clean_name = safe_span_text(base_title)
+                let fixed_w = 2 + ui.tokens.str_width_with(state_tag, .Unicode)
+                let fitted_name = if avail_cols > fixed_w + 4 {
+                    fit_middle(clean_name, avail_cols - fixed_w)
+                } else if avail_cols > 4 {
+                    fit_middle(clean_name, 4)
+                } else {
+                    clean_name
+                }
+                let hdr = "${marker} ${fitted_name}${state_tag}"
+                v.row_keyed(
+                    "pane-hdr-${pane.id.raw}",
+                    tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface },
+                ) { mut v =>
+                    v.on_click(UiMsg.FocusPane { pane_id: pane.id })
+                    v.text_untrusted(
+                        hdr,
+                        tui.TextOptions {
+                            width: .Fill
+                            foreground: if pane.active { palette.function } else { palette.gutter_fg }
+                            bold: pane.active
+                            underline: pane.active
+                        },
+                    )
+                }
+            }
+            v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+                hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id(), gutter_cells: 0 })
+                for row in tv.rows {
+                    v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8 }) { mut v =>
+                        v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
+                            for run in row.runs {
+                                let clean = safe_span_text(run.text)
+                                v.span(clean, term_run_style(run, palette))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     let show_line_numbers = line_numbers != .None
     let is_relative = line_numbers == .Relative
     let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }

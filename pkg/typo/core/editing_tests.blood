@@ -116,7 +116,7 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(cxp.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Project"
-            assert hints.len() == 6
+            assert hints.len() == 8
             assert hints[0].chord == "f"
         }
         _ => assert false
@@ -127,6 +127,8 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     assert km.binding_for_command("compile") == .Some("C-x p c")
     assert km.binding_for_command("compile.in-dir") == .Some("C-x p d")
     assert km.binding_for_command("compile.recompile") == .Some("C-x p r")
+    assert km.binding_for_command("term") == .Some("C-x p t")
+    assert km.binding_for_command("term.toggle-mode") == .Some("C-x p m")
     assert km.binding_for_command("compile.next-error") == .Some("C-x `")
     assert km.binding_for_command("compile.kill") == .Some("C-c k")
     assert km.binding_for_command("file.save") == .Some("C-x C-s")

@@ -74,6 +74,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 st.query.push(first_line_only(text))
                 s.search = .Some(move st)
                 update_search_match(mut s, false)
+            } else if handle_terminal_paste(mut s, text) {
+                // Sent directly to live terminal PTY
             } else {
                 s.kill_ring.break_chain()
                 let pidx = s.layout.active_index()
@@ -231,18 +233,20 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                     .Some(pid) => s.layout.find_pane_index(pid) ?? s.layout.active_index()
                     .None => s.layout.active_index()
                 }
-                let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
-                let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
-                let cur_scroll = s.layout.panes[pidx].scroll_line.to_i64()
-                let step = s.config.scroll_lines.to_i64()
-                let scaled_delta: i64 = if delta_lines < 0 { -step } else if delta_lines > 0 { step } else { 0 }
-                let next_raw = cur_scroll + scaled_delta
-                s.layout.panes[pidx].scroll_line = if next_raw < 0 {
-                    0u64
-                } else if next_raw.to_u64() > max_scroll {
-                    max_scroll
-                } else {
-                    next_raw.to_u64()
+                if !handle_terminal_scroll(mut s, pidx, delta_lines) {
+                    let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
+                    let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
+                    let cur_scroll = s.layout.panes[pidx].scroll_line.to_i64()
+                    let step = s.config.scroll_lines.to_i64()
+                    let scaled_delta: i64 = if delta_lines < 0 { -step } else if delta_lines > 0 { step } else { 0 }
+                    let next_raw = cur_scroll + scaled_delta
+                    s.layout.panes[pidx].scroll_line = if next_raw < 0 {
+                        0u64
+                    } else if next_raw.to_u64() > max_scroll {
+                        max_scroll
+                    } else {
+                        next_raw.to_u64()
+                    }
                 }
             }
             s.rev = typo.core.Revision.next(s.rev)

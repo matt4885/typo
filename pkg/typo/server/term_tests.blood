@@ -1,0 +1,193 @@
+namespace typo.server
+
+priv fn term_pane_text(frame: typo.proto.ViewFrame) -> str {
+    let out = ""
+    match frame.layout {
+        typo.proto.LayoutView.Leaf(pv) => {
+            if pv.terminal is .Some(tv) {
+                for row in tv.rows {
+                    for run in row.runs {
+                        out.push(run.text)
+                    }
+                    out.push("\n")
+                }
+            }
+        }
+        typo.proto.LayoutView.Split { axis: _, children } => {
+            for ch in children {
+                match ch {
+                    typo.proto.LayoutView.Leaf(pv) => {
+                        if pv.terminal is .Some(tv) {
+                            for row in tv.rows {
+                                for run in row.runs {
+                                    out.push(run.text)
+                                }
+                                out.push("\n")
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+test "vt key and paste encoding maps Emacs keys, Ctrl-C, Enter, arrows, and bracketed paste" {
+    let t = vt.Terminal.new(24u64, 80u64)
+
+    let a_bytes = encode_typo_key_for_vt(t, typo.core.KeyEvent.char_key(97))
+    assert a_bytes.len() == 1 && a_bytes[0] == 97u8
+
+    let cc_bytes = encode_typo_key_for_vt(t, typo.core.KeyEvent.ctrl(99))
+    assert cc_bytes.len() == 1 && cc_bytes[0] == 3u8
+
+    let enter_bytes = encode_typo_key_for_vt(t, typo.core.KeyEvent.plain(.Enter))
+    assert enter_bytes.len() == 1 && enter_bytes[0] == 13u8
+
+    let up_bytes = encode_typo_key_for_vt(t, typo.core.KeyEvent.plain(.Up))
+    assert up_bytes.len() == 3 && up_bytes[0] == 27u8 && up_bytes[1] == 91u8 && up_bytes[2] == 65u8
+
+    // Enable bracketed paste mode (\e[?2004h) and confirm paste wraps cleanly
+    t.feed_str("\u{1b}[?2004h")
+    let pasted = encode_paste_for_vt(t, "hi")
+    let pasted_str = std.text.from_utf8_lossy(pasted.view_of())
+    assert pasted_str == "\u{1b}[200~hi\u{1b}[201~"
+}
+
+test "build_term_pane_view extracts ANSI styles, RGB colors, and active cursor" {
+    let t = vt.Terminal.new(4u64, 20u64)
+    t.feed_str("\u{1b}[1;31mRED\u{1b}[0m \u{1b}[38;2;10;20;30mRGB\u{1b}[0m")
+    let inst = TermInstance {
+        term_id: 1
+        buffer_id: typo.core.BufferId { raw: 9 }
+        vt: move t
+        running: true
+        line_mode: false
+        title: "shell"
+        rows: 4u16
+        cols: 20u16
+        quote_next: false
+    }
+    let view = build_term_pane_view(inst, true)
+    assert view.rows.len() == 4
+    assert view.title == "shell"
+    assert view.running
+    let saw_bold_red = false
+    let saw_rgb = false
+    let saw_cursor = false
+    for run in view.rows[0].runs {
+        if run.text == "RED" && run.bold && run.fg == typo.proto.TermColor.Indexed(1u8) {
+            saw_bold_red = true
+        }
+        let want_rgb = typo.proto.TermColor.Rgb { r: 10u8, g: 20u8, b: 30u8 }
+        if run.text == "RGB" && run.fg == want_rgb {
+            saw_rgb = true
+        }
+        if run.is_cursor {
+            saw_cursor = true
+        }
+    }
+    assert saw_bold_red
+    assert saw_rgb
+    assert saw_cursor
+}
+
+test "M-x term spawns live PTY shell, streams VT output, toggles copy/line mode, and closes cleanly" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-term")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let ws = tmp.path()
+
+        let s = Session.new()
+        s.workspace_root = ws.clone()
+        s.shell_program = "/bin/sh"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 30 })
+
+        let to_term_ch = std.sync.Channel.new<TermReq>(64)
+        defer std.sync.Channel.release(move to_term_ch)
+        let to_term_tx = to_term_ch.sink()
+        defer std.sync.Sink.release(move to_term_tx)
+
+        let from_term_ch = std.sync.Channel.new<TermEvent>(128)
+        defer std.sync.Channel.release(move from_term_ch)
+        let from_term_tx = from_term_ch.sink()
+        defer std.sync.Sink.release(move from_term_tx)
+
+        scope {
+            let actor = fork {
+                let ev_tx = from_term_tx.share()
+                defer std.sync.Sink.release(move ev_tx)
+                run_term_actor(to_term_ch, ev_tx) {}
+            }
+            defer std.tasks.Task.join_ok(move actor)
+            defer {
+                let _ = to_term_tx.try_send(TermReq.Shutdown)
+            }
+
+            // Open integrated terminal via C-x p t
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(116)))
+            assert s.terminals.len() == 1
+            assert s.layout.pane_count() == 2
+            assert s.snapshot().status.mode_name == "term [char]"
+
+            // Send a command to the live shell via Paste + Enter
+            let _ = s.step(typo.proto.ClientEvent.Paste("echo TYPO_TERM_OK_42"))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+            let reqs1 = s.drain_term_outbox()
+            for r in move reqs1 {
+                let _ = to_term_tx.try_send(move r)
+            }
+
+            // Receive streamed PTY output until marker appears in rendered TermPaneView
+            let saw_marker = false
+            let spins: u64 = 0
+            while !saw_marker && spins < 200 {
+                let ev = from_term_ch.recv()?
+                let _ = s.apply_term_event(move ev)
+                let reply_reqs = s.drain_term_outbox()
+                for rr in move reply_reqs {
+                    let _ = to_term_tx.try_send(move rr)
+                }
+                if term_pane_text(s.snapshot()).contains("TYPO_TERM_OK_42") {
+                    saw_marker = true
+                }
+                spins = spins + 1
+            }
+            assert saw_marker
+
+            // Toggle to Emacs copy/line mode (C-x p m) -> read-only buffer holds scrollback text!
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(109)))
+            assert s.snapshot().status.mode_name == "term [line]"
+            assert s.buffers[s.active_buffer_index()].rope.to_str().contains("TYPO_TERM_OK_42")
+
+            // Toggle back to char mode (C-x p m) and verify Resize queues TermReq.Resize
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(109)))
+            assert s.snapshot().status.mode_name == "term [char]"
+
+            let _ = s.step(typo.proto.ClientEvent.Resize { cols: 120, rows: 40 })
+            let resize_reqs = s.drain_term_outbox()
+            assert !resize_reqs.is_empty()
+            for r in move resize_reqs {
+                let _ = to_term_tx.try_send(move r)
+            }
+
+            // Kill terminal buffer via C-x k -> removes TermInstance and sends TermReq.Kill
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(107)))
+            assert s.terminals.is_empty()
+            let kill_reqs = s.drain_term_outbox()
+            assert !kill_reqs.is_empty()
+            for r in move kill_reqs {
+                let _ = to_term_tx.try_send(move r)
+            }
+        }
+    }
+}

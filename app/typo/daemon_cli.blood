@@ -9,6 +9,7 @@ priv fn run_daemon_cli(session_name: str) -> u8 needs {
     std.sys.Net,
     std.sys.Random,
     std.sys.Clock,
+    pty.PtySys,
     std.os.Libc,
     std.tasks.Tasks,
 } {
@@ -39,6 +40,7 @@ priv fn run_daemon_cli(session_name: str) -> u8 needs {
     let user_cfg = typo.server.user_config_path()
     let workspace_abs = std.sys.Env.var("PWD") ?? "."
     let home_dir = std.sys.Env.var("HOME") ?? ""
+    let shell_prog = std.sys.Env.var("SHELL") ?? ""
     let state_dir = typo.server.default_state_dir()
 
     let port_ch = std.sync.Channel.new<u16>(1)
@@ -56,7 +58,7 @@ priv fn run_daemon_cli(session_name: str) -> u8 needs {
         defer std.tasks.Task.join_ok(move notice_task)
 
         ok = try {
-            typo.server.run_tcp_daemon_in_with_state(workspace_abs, user_cfg, home_dir, token, sess_path, .Some(state_dir), .Some(move port_tx))?
+            typo.server.run_tcp_daemon_in_with_state(workspace_abs, user_cfg, home_dir, shell_prog, token, sess_path, .Some(state_dir), .Some(move port_tx))?
             true
         } catch {
             std.sys.IoError { .. } => {

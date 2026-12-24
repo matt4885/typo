@@ -25,6 +25,7 @@ priv fn kill_current_buffer(mut s: Session) {
     let _ = s.external_warned_meta.remove(doomed_id.raw)
     s.git_ctx.evict_buffer(doomed_id.raw)
     s.ast_ctx.evict_buffer(doomed_id.raw)
+    close_terminal_for_buffer(mut s, doomed_id)
     let fallback_id = s.buffers[0].id
     let i: u64 = 0
     while i < s.layout.panes.len() {
@@ -310,6 +311,18 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "compile.show" {
         show_compilation_buffer(mut s)
+        return
+    } else if name == "term" {
+        open_or_focus_terminal(mut s, false)
+        return
+    } else if name == "term.new" {
+        open_or_focus_terminal(mut s, true)
+        return
+    } else if name == "term.toggle-mode" {
+        toggle_active_terminal_mode(mut s)
+        return
+    } else if name == "term.kill" {
+        kill_active_terminal_process(mut s)
         return
     } else if name == "search.occur" {
         open_occur_picker(mut s)
@@ -727,6 +740,10 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     }
     if s.search.is_some() {
         handle_search_key(mut s, key)
+        return
+    }
+
+    if handle_terminal_key(mut s, key) {
         return
     }
 
