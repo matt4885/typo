@@ -67,6 +67,7 @@ pub enum PickerKind {
     Locations
     Symbols
     CodeActions
+    Extension
 }
 
 pub struct PickerCandidate {
@@ -84,6 +85,7 @@ pub struct PickerCandidate {
     pub preview_text: Option<str>
     pub action_index: Option<u64> = .None
     pub target_language: Option<str> = .None
+    pub ext_item_id: Option<str> = .None
     pub frecency_bonus: i64 = 0
 }
 

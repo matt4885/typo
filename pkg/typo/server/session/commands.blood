@@ -784,6 +784,8 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.shutdown_requested = true
         s.closed = true
         return
+    } else if try_run_extension_command(mut s, name) {
+        return
     } else {
         s.message = "Unknown command: ${name}"
     }
@@ -885,9 +887,9 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     clear_pane_ast_stack(mut s, active_pid)
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
                     clamp_sibling_panes(mut s, bid, active_pid)
+                    s.message = ""
                     mark_buffer_mutated(mut s, bidx)
                     maybe_auto_trigger_completion(mut s, bidx, pidx, c)
-                    s.message = ""
                     ensure_cursor_visible(mut s)
                     return
                 }

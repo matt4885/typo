@@ -53,6 +53,59 @@ priv fn parse_cli(args: Vec<str>) -> ParsedCli {
     ParsedCli { mode: move mode, session_name: move session_name, files: move files }
 }
 
+/// Return the default built-in extension registry (including the `M-x hello-world` proof of concept).
+pub fn default_extensions() -> typo.std.ExtensionRegistry {
+    let reg = typo.std.ExtensionRegistry.new()
+    typo.std.register_hello_world_extension(mut reg)
+    reg
+}
+
+/// Launch the full Typo CLI (standalone TUI, `--daemon`, `attach`, `--stop`, `--health`)
+/// with a custom `typo.std.ExtensionRegistry` compiled directly into the binary.
+pub fn run_cli_with_extensions(
+    args: Vec<str>,
+    move extensions: typo.std.ExtensionRegistry,
+) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.sys.Net,
+    std.sys.Random,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    pty.PtySys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let parsed = parse_cli(args)
+    if parsed.mode == "version" {
+        return write_out_quiet(banner())
+    }
+    if parsed.mode == "help" {
+        let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --health [LANG]                      Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion (M-{/} paragraphs, M-m indent, M-r window line, M-] bracket)\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  M-;  M-q  M-^  M-l/u/c      Comment DWIM, fill paragraph, join line, case transforms (C-t transpose, C-o open line)\n  C-/  C-M-/                  Persistent Zstd undo / redo\n  C-s  C-r  M-%  C-M-%        Incremental search & interactive query-replace (literal / regex)\n  M-x                         Floating command palette (hello-world, align-regexp, sort/dedup lines, set-language, recover)\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x w soft-wrap, C-x , config, C-x 2/3/0/1/o splits, C-x ` next error, C-x (/)/e macros)\n  C-x p                       Project menu (f files, g grep, b buffers, c/d/r compile, t terminal, m term char/line mode)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, l commit log, m 3-way merge, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP & Code menu (c complete, h hover, d diagnostics, a actions, f format, r rename, e/E AST expand/shrink, >/< indent/dedent, k kill compile, l restart LSP)\n  M-.  M-,                    Goto definition / jump back (xref stack)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, d def, b back, r refs, s doc symbols, w workspace symbols, n/p diagnostics)\n  C-g                         Cancel popup/macro / collapse multi-cursors\n"
+        return write_out_quiet(help)
+    }
+    if parsed.mode == "health" {
+        let filter: Option<str> = if !parsed.files.is_empty() { .Some(parsed.files[0].clone()) } else { .None }
+        return write_out_quiet(typo.server.format_health_report(filter))
+    }
+    if parsed.mode == "daemon" {
+        return run_daemon_cli(parsed.session_name, move extensions)
+    }
+    if parsed.mode == "stop" {
+        return run_stop_cli(parsed.session_name)
+    }
+    if parsed.mode == "attach" {
+        return run_attach_tui(parsed.session_name, parsed.files)
+    }
+    let code = run_live_tui(parsed.files, move extensions)
+    if code == 0i32 { 0u8 } else { 1u8 }
+}
+
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
@@ -64,28 +117,6 @@ pub fn main() -> u8 {
         std.os.Libc,
         std.os.ExitCleanup,
     } {
-        let parsed = parse_cli(std.os.args())
-        if parsed.mode == "version" {
-            return write_out_quiet(banner())
-        }
-        if parsed.mode == "help" {
-            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --health [LANG]                      Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion (M-{/} paragraphs, M-m indent, M-r window line, M-] bracket)\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  M-;  M-q  M-^  M-l/u/c      Comment DWIM, fill paragraph, join line, case transforms (C-t transpose, C-o open line)\n  C-/  C-M-/                  Persistent Zstd undo / redo\n  C-s  C-r  M-%  C-M-%        Incremental search & interactive query-replace (literal / regex)\n  M-x                         Floating command palette (align-regexp, sort/dedup lines, set-language, recover)\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x w soft-wrap, C-x , config, C-x 2/3/0/1/o splits, C-x ` next error, C-x (/)/e macros)\n  C-x p                       Project menu (f files, g grep, b buffers, c/d/r compile, t terminal, m term char/line mode)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, l commit log, m 3-way merge, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP & Code menu (c complete, h hover, d diagnostics, a actions, f format, r rename, e/E AST expand/shrink, >/< indent/dedent, k kill compile, l restart LSP)\n  M-.  M-,                    Goto definition / jump back (xref stack)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, d def, b back, r refs, s doc symbols, w workspace symbols, n/p diagnostics)\n  C-g                         Cancel popup/macro / collapse multi-cursors\n"
-            return write_out_quiet(help)
-        }
-        if parsed.mode == "health" {
-            let filter: Option<str> = if !parsed.files.is_empty() { .Some(parsed.files[0].clone()) } else { .None }
-            return write_out_quiet(typo.server.format_health_report(filter))
-        }
-        if parsed.mode == "daemon" {
-            return run_daemon_cli(parsed.session_name)
-        }
-        if parsed.mode == "stop" {
-            return run_stop_cli(parsed.session_name)
-        }
-        if parsed.mode == "attach" {
-            return run_attach_tui(parsed.session_name, parsed.files)
-        }
-        let code = run_live_tui(parsed.files)
-        if code == 0i32 { 0u8 } else { 1u8 }
+        run_cli_with_extensions(std.os.args(), default_extensions())
     }
 }

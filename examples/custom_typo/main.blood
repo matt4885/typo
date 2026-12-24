@@ -1,0 +1,23 @@
+namespace custom_typo
+
+/// Example user-customized Typo binary.
+///
+/// Notice the capability split:
+/// - `custom_typo.plugins` has `caps: []` in its `package.blood` (compile-time sandboxed).
+/// - `custom_typo.main` explicitly wires host services only for the core `typo` runtime.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        terminal.TermWakeSys,
+        pty.PtySys,
+        std.os.Libc,
+        std.os.ExitCleanup,
+    } {
+        let reg = typo.default_extensions()
+        custom_typo.plugins.register_all(mut reg)
+        typo.run_cli_with_extensions(std.os.args(), move reg)
+    }
+}

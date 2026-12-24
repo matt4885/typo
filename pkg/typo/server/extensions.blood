@@ -1,0 +1,332 @@
+namespace typo.server
+
+/// Apply all extension-registered keybindings onto `km` (called before user `config.toml` `[keys]`
+/// overrides so user TOML always wins).
+pub fn apply_extension_keybindings(mut km: typo.core.KeymapTrie, reg: typo.std.ExtensionRegistry) {
+    let infos = reg.command_infos()
+    for kb in reg.keybindings {
+        if typo.core.parse_chord_sequence(kb.sequence) is .Some(seq) {
+            let title = if !kb.title.is_empty() {
+                kb.title.clone()
+            } else {
+                for info in infos {
+                    if info.name == kb.command {
+                        break info.title.clone()
+                    }
+                } else {
+                    kb.command.clone()
+                }
+            }
+            km.bind_sequence(seq.view_of(), kb.command.clone(), move title)
+        }
+    }
+}
+
+/// Replace `s.extensions` with `reg` and rebuild the live keymap (preserving user TOML overrides).
+pub fn Session.set_extensions(mut s: Session, move reg: typo.std.ExtensionRegistry) {
+    s.extensions = move reg
+    let km = typo.core.default_emacs_keymap()
+    apply_extension_keybindings(mut km, s.extensions)
+    apply_key_overrides(mut km, s.config)
+    s.keymap = move km
+}
+
+/// Build a `typo.proto.HoverOverlay` from a `typo.std.OverlaySpec` for rendering in Typo's glass popup.
+priv fn build_extension_overlay(spec: typo.std.OverlaySpec) -> typo.proto.HoverOverlay {
+    let preview_lines: Vec<typo.proto.PreviewLine> = []
+    let line_no: u64 = 1
+    for line in spec.lines {
+        let spans: Vec<typo.proto.StyledSpan> = []
+        let tone: typo.proto.SyntaxTone = if line_no == 1 { .Heading } else { .Plain }
+        spans.push(typo.proto.StyledSpan { text: line.clone(), kind: .Normal, tone: tone })
+        preview_lines.push(typo.proto.PreviewLine {
+            line_number: line_no
+            spans: move spans
+            highlight: false
+        })
+        line_no = line_no + 1
+    }
+    typo.proto.HoverOverlay {
+        title: spec.title.clone()
+        lines: move preview_lines
+    }
+}
+
+priv fn clear_ext_picker_entry(mut s: Session, id: u64) {
+    let i: u64 = 0
+    while i < s.ext_picker_cbs.len() {
+        if s.ext_picker_cbs[i].id == id {
+            let _ = try {
+                let _ = s.ext_picker_cbs.remove(i)?
+                true
+            } catch {
+                std.NotFound => false
+            }
+            return
+        }
+        i = i + 1
+    }
+}
+
+priv fn open_extension_picker(mut s: Session, move spec: typo.std.CustomPickerSpec) {
+    cancel_active_picker_search(mut s, false)
+    if s.active_ext_picker_id is .Some(prev_id) {
+        clear_ext_picker_entry(mut s, prev_id)
+    }
+    let cands: Vec<PickerCandidate> = []
+    for item in spec.items {
+        let preview: Option<str> = match item.preview {
+            .Some(pv) => .Some(pv.clone())
+            .None => .Some("${item.label}\n\n${item.detail}")
+        }
+        cands.push(PickerCandidate {
+            label: item.label.clone()
+            detail: item.detail.clone()
+            badge: item.badge.clone()
+            search_text: "${item.label} ${item.detail} ${item.badge} ${item.id}"
+            target_path: .None
+            target_buffer: .None
+            target_line: 0
+            target_col_u16: 0
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: move preview
+            ext_item_id: .Some(item.id.clone())
+        })
+    }
+    s.next_ext_picker_id = s.next_ext_picker_id + 1
+    let pid = s.next_ext_picker_id
+    s.ext_picker_cbs.push(ExtPickerEntry { id: pid, cb: move spec.on_select })
+    s.active_ext_picker_id = .Some(pid)
+    let p = PickerState {
+        kind: .Extension
+        title: move spec.title
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+priv fn apply_extension_effects(mut s: Session, move effects: Vec<typo.std.CmdEffect>) needs { std.sys.Fs } {
+    for eff in move effects {
+        match move eff {
+            typo.std.CmdEffect.SetMessage(msg) => {
+                s.message = move msg
+            }
+            typo.std.CmdEffect.ShowOverlay(spec) => {
+                s.hover = .Some(build_extension_overlay(spec))
+            }
+            typo.std.CmdEffect.OpenPicker(spec) => {
+                open_extension_picker(mut s, move spec)
+            }
+            typo.std.CmdEffect.OpenFile(path) => {
+                let _ = try {
+                    s.open_file(path)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } | std.Malformed { .. } => {
+                        log_message(mut s, "Extension could not open ${path}")
+                        false
+                    }
+                }
+            }
+            typo.std.CmdEffect.RunCommand(cmd_name) => {
+                if s.ext_depth < 8 {
+                    s.ext_depth = s.ext_depth + 1
+                    run_command(mut s, cmd_name)
+                    s.ext_depth = s.ext_depth - 1
+                }
+            }
+            typo.std.CmdEffect.SetTheme(theme) => {
+                if typo.core.is_builtin_theme(theme) {
+                    s.config.theme = move theme
+                }
+            }
+            typo.std.CmdEffect.ToggleMinorMode(mode_name) => {
+                match s.extensions.toggle_mode(mode_name) {
+                    .Some(true) => s.message = "Enabled minor mode: ${mode_name}"
+                    .Some(false) => s.message = "Disabled minor mode: ${mode_name}"
+                    .None => s.message = "Unknown minor mode: ${mode_name}"
+                }
+            }
+        }
+    }
+}
+
+/// Execute a pure `typo.std` command or hook handler (indexed into `s.extensions`) against buffer
+/// `bidx` with zero buffer copies, then apply all emitted `CmdEffect`s.
+priv fn run_extension_entry(
+    mut s: Session,
+    bidx: u64,
+    is_hook: bool,
+    idx: u64,
+) needs { std.sys.Fs } {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let pidx = s.layout.active_index()
+    let is_active_buf = s.layout.panes[pidx].buffer_id == s.buffers[bidx].id
+    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let ws = s.workspace_root.clone()
+    let modes = s.extensions.clone_enabled_modes()
+
+    let placeholder = typo.core.Buffer.new_scratch(typo.core.BufferId { raw: 0 })
+    let real_buf = std.mem.replace(mut s.buffers[bidx], move placeholder)
+    let sels = if is_active_buf {
+        std.mem.replace(mut s.layout.panes[pidx].selections, typo.core.Selections.single(0))
+    } else {
+        typo.core.Selections.single(0)
+    }
+
+    let ctx = typo.std.CmdCtx.new(move real_buf, move sels, lang, ws, move modes)
+    if is_hook {
+        let handler = s.extensions.hooks[idx].run
+        handler(mut ctx)
+    } else {
+        let handler = s.extensions.commands[idx].run
+        handler(mut ctx)
+    }
+
+    let typo.std.CmdCtx {
+        buffer: updated_buf,
+        selections: updated_sels,
+        language_mode: _,
+        workspace_root: _,
+        enabled_modes: _,
+        mutated,
+        effects,
+    } = move ctx
+
+    let bid = updated_buf.id
+    let _ = std.mem.replace(mut s.buffers[bidx], move updated_buf)
+    if is_active_buf {
+        s.layout.panes[pidx].selections = move updated_sels
+    }
+    if mutated {
+        clamp_sibling_panes(mut s, bid, s.layout.active)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+    }
+    apply_extension_effects(mut s, move effects)
+}
+
+priv fn run_extension_picker_by_id(
+    mut s: Session,
+    picker_id: u64,
+    move item_id: str,
+) needs { std.sys.Fs } {
+    let found_idx: Option<u64> = .None
+    let i: u64 = 0
+    while i < s.ext_picker_cbs.len() {
+        if s.ext_picker_cbs[i].id == picker_id {
+            found_idx = .Some(i)
+            break
+        }
+        i = i + 1
+    }
+    let idx = match found_idx {
+        .Some(v) => v
+        .None => return
+    }
+    let bidx = s.active_buffer_index()
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let pidx = s.layout.active_index()
+    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let ws = s.workspace_root.clone()
+    let modes = s.extensions.clone_enabled_modes()
+
+    let placeholder = typo.core.Buffer.new_scratch(typo.core.BufferId { raw: 0 })
+    let real_buf = std.mem.replace(mut s.buffers[bidx], move placeholder)
+    let sels = std.mem.replace(mut s.layout.panes[pidx].selections, typo.core.Selections.single(0))
+
+    let ctx = typo.std.CmdCtx.new(move real_buf, move sels, lang, ws, move modes)
+    let cb = s.ext_picker_cbs[idx].cb
+    let _ = try {
+        let _ = s.ext_picker_cbs.remove(idx)?
+        true
+    } catch {
+        std.NotFound => false
+    }
+    cb(move item_id, mut ctx)
+
+    let typo.std.CmdCtx {
+        buffer: updated_buf,
+        selections: updated_sels,
+        language_mode: _,
+        workspace_root: _,
+        enabled_modes: _,
+        mutated,
+        effects,
+    } = move ctx
+
+    let bid = updated_buf.id
+    let _ = std.mem.replace(mut s.buffers[bidx], move updated_buf)
+    s.layout.panes[pidx].selections = move updated_sels
+    if mutated {
+        clamp_sibling_panes(mut s, bid, s.layout.active)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+    }
+    apply_extension_effects(mut s, move effects)
+}
+
+/// Dispatch an extension command or minor-mode toggle (`"mode.<name>"`). Returns `true` if handled.
+priv fn try_run_extension_command(mut s: Session, name: str) -> bool needs { std.sys.Fs } {
+    if name.starts_with("mode.") {
+        let mode_name = name.strip_prefix("mode.") ?? ""
+        match s.extensions.toggle_mode(mode_name) {
+            .Some(true) => {
+                s.message = "Enabled minor mode: ${mode_name}"
+                return true
+            }
+            .Some(false) => {
+                s.message = "Disabled minor mode: ${mode_name}"
+                return true
+            }
+            .None => {}
+        }
+    }
+    if s.extensions.find_command_index(name) is .Some(idx) {
+        let bidx = s.active_buffer_index()
+        run_extension_entry(mut s, bidx, false, idx)
+        return true
+    }
+    false
+}
+
+/// Fire all registered lifecycle hooks of `kind` on buffer `bidx` (re-entrancy guarded).
+priv fn fire_extension_hooks(mut s: Session, kind: typo.std.HookKind, bidx: u64) needs { std.sys.Fs } {
+    if s.in_ext_hook || s.extensions.hooks.is_empty() || bidx >= s.buffers.len() {
+        return
+    }
+    let hook_indices: Vec<u64> = []
+    let hi: u64 = 0
+    while hi < s.extensions.hooks.len() {
+        let h = s.extensions.hooks[hi]
+        if h.kind == kind {
+            let allowed = match h.mode_filter {
+                .None => true
+                .Some(mf) => s.extensions.is_mode_enabled(mf)
+            }
+            if allowed {
+                hook_indices.push(hi)
+            }
+        }
+        hi = hi + 1
+    }
+    if hook_indices.is_empty() {
+        return
+    }
+    s.in_ext_hook = true
+    for idx in hook_indices {
+        run_extension_entry(mut s, bidx, true, idx)
+    }
+    s.in_ext_hook = false
+}

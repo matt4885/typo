@@ -48,6 +48,12 @@ priv struct LanguageBeforePicker {
     prev: Option<str>
 }
 
+@derive(Copy)
+priv struct ExtPickerEntry {
+    id: u64
+    cb: fn(move str, mut typo.std.CmdCtx) -> ()
+}
+
 pub struct ClientViewState {
     pub layout: typo.core.PaneLayout
     pub pending_keys: Vec<typo.core.KeyEvent>
@@ -58,6 +64,7 @@ pub struct ClientViewState {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv active_ext_picker_id: Option<u64>
     priv picker_req_id: u64
     priv picker_loading: bool
     priv completion: Option<CompletionState>
@@ -92,6 +99,7 @@ pub struct Session {
     pub layout: typo.core.PaneLayout
     pub kill_ring: typo.core.KillRing
     pub keymap: typo.core.KeymapTrie
+    pub extensions: typo.std.ExtensionRegistry
     pub pending_keys: Vec<typo.core.KeyEvent>
     pub cols: u32
     pub rows: u32
@@ -141,6 +149,11 @@ pub struct Session {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv active_ext_picker_id: Option<u64>
+    priv ext_picker_cbs: Vec<ExtPickerEntry>
+    priv next_ext_picker_id: u64
+    priv ext_depth: u64
+    priv in_ext_hook: bool
     priv completion: Option<CompletionState>
     priv pending_comp_req: Option<PendingCompReq>
     priv code_actions: Vec<LspCodeAction>
@@ -175,7 +188,17 @@ pub struct Session {
 }
 
 pub fn Session.new_with_config(move config: EditorConfig) -> Session {
+    let default_ext = typo.std.ExtensionRegistry.new()
+    typo.std.register_hello_world_extension(mut default_ext)
+    Session.new_with_config_and_extensions(move config, move default_ext)
+}
+
+pub fn Session.new_with_config_and_extensions(
+    move config: EditorConfig,
+    move extensions: typo.std.ExtensionRegistry,
+) -> Session {
     let km = typo.core.default_emacs_keymap()
+    apply_extension_keybindings(mut km, extensions)
     apply_key_overrides(mut km, config)
 
     let scratch_id = typo.core.BufferId { raw: 1 }
@@ -190,6 +213,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         layout: typo.core.PaneLayout.single(scratch_id)
         kill_ring: typo.core.KillRing.new()
         keymap: move km
+        extensions: move extensions
         pending_keys: []
         cols: 80
         rows: 24
@@ -239,6 +263,11 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         search: .None
         last_search_query: ""
         picker: .None
+        active_ext_picker_id: .None
+        ext_picker_cbs: []
+        next_ext_picker_id: 0
+        ext_depth: 0
+        in_ext_hook: false
         completion: .None
         pending_comp_req: .None
         code_actions: []
@@ -300,6 +329,7 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         search: .None
         last_search_query: ""
         picker: .None
+        active_ext_picker_id: .None
         picker_req_id: 0
         picker_loading: false
         completion: .None
@@ -361,6 +391,10 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
 
     let tmp_picker = std.mem.take(mut s.picker)
     s.picker = std.mem.replace(mut view.picker, move tmp_picker)
+
+    let tmp_ext_id = s.active_ext_picker_id
+    s.active_ext_picker_id = view.active_ext_picker_id
+    view.active_ext_picker_id = tmp_ext_id
 
     let tmp_prid = s.picker_req_id
     s.picker_req_id = view.picker_req_id
@@ -718,6 +752,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     ensure_cursor_visible(mut s)
     refresh_visible_git_diffs(mut s)
     queue_lsp_sync_for_buffer(mut s, s.active_buffer_index(), true)
+    fire_extension_hooks(mut s, .OnBufferOpen, s.active_buffer_index())
     s.rev = typo.core.Revision.next(s.rev)
 }
 
@@ -768,6 +803,7 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
         }
     }
     s.confirm_overwrite_pending = false
+    fire_extension_hooks(mut s, .OnBeforeSave, bidx)
 
     let text = s.buffers[bidx].rope.to_str()
     let byte_count = text.len()
@@ -802,6 +838,7 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
         } else {
             log_message(mut s, "Wrote ${target} (${byte_count} bytes)")
         }
+        fire_extension_hooks(mut s, .OnAfterSave, bidx)
     } else {
         log_message(mut s, "Failed to save ${target}")
     }
@@ -839,6 +876,7 @@ priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
                 }
             }
             let km = typo.core.default_emacs_keymap()
+            apply_extension_keybindings(mut km, s.extensions)
             apply_key_overrides(mut km, s.config)
             s.keymap = move km
             s.ast_ctx.reset_probed_grammars()

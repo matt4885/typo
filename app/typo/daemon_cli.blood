@@ -1,7 +1,7 @@
 namespace typo
 
 /// Start the background-ready TCP loopback daemon (`typo --daemon [--session NAME]`).
-priv fn run_daemon_cli(session_name: str) -> u8 needs {
+priv fn run_daemon_cli(session_name: str, move extensions: typo.std.ExtensionRegistry) -> u8 needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
@@ -69,6 +69,7 @@ priv fn run_daemon_cli(session_name: str) -> u8 needs {
                 state_dir: .Some(state_dir)
                 memory_dir: .Some(memory_dir)
                 enable_lsp: true
+                extensions: .Some(move extensions)
             }, .Some(move port_tx))?
             true
         } catch {

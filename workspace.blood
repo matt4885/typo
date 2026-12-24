@@ -6,5 +6,7 @@ Workspace {
         "pkg/typo/server",
         "pkg/typo/tui",
         "app/typo",
+        "examples/custom_typo/plugins",
+        "examples/custom_typo",
     ]
 }

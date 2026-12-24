@@ -66,7 +66,7 @@ priv fn forward_term_outbox(
 }
 
 /// Run the standalone in-process TUI editor (`typo [FILES...]`) with live background LSP and watcher support.
-priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
+priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.ExtensionRegistry) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
@@ -81,7 +81,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
 } {
     let user_cfg = typo.server.user_config_path()
     let cfg_res = typo.server.load_layered_config(user_cfg, ".")
-    let session = typo.server.Session.new_with_config(move cfg_res.config)
+    let session = typo.server.Session.new_with_config_and_extensions(move cfg_res.config, move extensions)
     session.user_config_path = move user_cfg
     session.home_dir = std.sys.Env.var("HOME") ?? ""
     session.shell_program = std.sys.Env.var("SHELL") ?? ""

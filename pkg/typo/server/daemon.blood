@@ -20,6 +20,7 @@ pub struct DaemonOptions {
     pub state_dir: Option<str> = .None
     pub memory_dir: Option<str> = .None
     pub enable_lsp: bool = true
+    pub extensions: Option<typo.std.ExtensionRegistry> = .None
 }
 
 /// Multi-client authoritative editor hub:
@@ -36,6 +37,23 @@ pub struct DaemonHub {
 
 pub fn DaemonHub.new(move config: EditorConfig, move auth_token: str) -> DaemonHub {
     let s = Session.new_with_config(move config)
+    s.daemon_mode = true
+    DaemonHub {
+        session: move s
+        clients: std.OrderedMap.new<u64, ClientViewState>()
+        auth_token: move auth_token
+        stopped: false
+        authed: Set.new<u64>()
+        last_lsp_client: .None
+    }
+}
+
+pub fn DaemonHub.new_with_extensions(
+    move config: EditorConfig,
+    move extensions: typo.std.ExtensionRegistry,
+    move auth_token: str,
+) -> DaemonHub {
+    let s = Session.new_with_config_and_extensions(move config, move extensions)
     s.daemon_mode = true
     DaemonHub {
         session: move s
@@ -816,6 +834,92 @@ priv fn run_client_connection(
     }
 }
 
+priv fn run_tcp_accept_pool(
+    listener_ch: std.sync.Channel<std.os.Fd>,
+    incoming_ch: std.sync.Channel<AcceptedClient>,
+    hub_tx: std.sync.Sink<HubCommand>,
+    stop_flag: std.sync.Atomic<bool>,
+) needs { std.sys.Net, std.tasks.Tasks } {
+    let lfd_opt: Option<std.os.Fd> = try {
+        .Some(listener_ch.recv()?)
+    } catch {
+        std.sync.ChannelClosed => .None
+    }
+    match move lfd_opt {
+        .None => {
+            std.sync.Channel.close(incoming_ch)
+        }
+        .Some(lfd) => {
+            defer std.sys.Net.close_quiet(move lfd)
+            scope {
+                // Fixed pool of connection worker tasks prevents unbounded Task Vec growth over long sessions
+                let worker_count: u64 = 16
+                let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                let wi: u64 = 0
+                while wi < worker_count {
+                    let wt = fork {
+                        let per_client_tx = hub_tx.share()
+                        defer std.sync.Sink.release(move per_client_tx)
+                        loop {
+                            let got: Option<AcceptedClient> = try {
+                                .Some(incoming_ch.recv()?)
+                            } catch {
+                                std.sync.ChannelClosed => .None
+                            }
+                            match move got {
+                                .Some(AcceptedClient { client_id, conn }) => {
+                                    run_client_connection(client_id, move conn, per_client_tx)
+                                }
+                                .None => break
+                            }
+                        }
+                    }
+                    workers.push(move wt)
+                    wi = wi + 1
+                }
+
+                let next_client_id: u64 = 1
+                while !stop_flag.load(.Acquire) {
+                    let conn_opt: Option<std.os.Fd> = try {
+                        .Some(std.sys.Net.accept(lfd)?)
+                    } catch {
+                        std.sys.IoError { .. } => .None
+                    }
+                    match move conn_opt {
+                        .None => break
+                        .Some(conn) => {
+                            if stop_flag.load(.Acquire) {
+                                std.sys.Net.close_quiet(move conn)
+                                break
+                            }
+                            let cid = next_client_id
+                            next_client_id = next_client_id + 1
+                            let accepted = AcceptedClient { client_id: cid, conn: move conn }
+                            match incoming_ch.try_send(move accepted) {
+                                .Ok(()) => {}
+                                .Err(std.sync.SendError.Full { item }) => {
+                                    match move item {
+                                        AcceptedClient { client_id: _, conn } => std.sys.Net.close_quiet(move conn)
+                                    }
+                                }
+                                .Err(std.sync.SendError.Closed { item }) => {
+                                    match move item {
+                                        AcceptedClient { client_id: _, conn } => std.sys.Net.close_quiet(move conn)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                std.sync.Channel.close(incoming_ch)
+                for wt in move workers {
+                    std.tasks.Task.join_ok(move wt)
+                }
+            }
+        }
+    }
+}
+
 /// Start a multi-client loopback TCP daemon on `127.0.0.1:0`, notifying `ready_port_tx` (if provided)
 /// with the bound port, writing `session_path` (if non-empty), and running until `ShutdownDaemon`.
 pub fn run_tcp_daemon(
@@ -854,7 +958,7 @@ pub fn run_tcp_daemon_with_state(
 /// Start a multi-client loopback TCP daemon configured via `DaemonOptions` with full feature parity
 /// (multi-language lazy LSP, live watcher, async grep/index, compile, PTY term, kv memory, and recovery).
 pub fn run_tcp_daemon_with_options(
-    options: DaemonOptions,
+    move options: DaemonOptions,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
@@ -865,11 +969,40 @@ pub fn run_tcp_daemon_with_options(
         std.sys.SocketAddr.localhost(0u16),
         std.sys.ListenOptions {},
     )?
-    defer std.sys.Net.close_quiet(move listener)
-    let port = std.sys.Net.local_port(listener)?
+    let port: u16 = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { .. } => 0u16
+    }
+    if port == 0u16 {
+        std.sys.Net.close_quiet(move listener)
+        return
+    }
+    let listener_ch = std.sync.Channel.new<std.os.Fd>(1)
+    defer std.sync.Channel.close_drain(move listener_ch) { move fd =>
+        std.sys.Net.close_quiet(move fd)
+    }
+    match listener_ch.try_send(move listener) {
+        .Ok(()) => {}
+        .Err(std.sync.SendError.Full { item }) => std.sys.Net.close_quiet(move item)
+        .Err(std.sync.SendError.Closed { item }) => std.sys.Net.close_quiet(move item)
+    }
 
-    if !options.session_path.is_empty() {
-        write_session_file(options.session_path, port, options.auth_token)?
+    let DaemonOptions {
+        workspace_root: opt_workspace_root,
+        user_cfg_path: opt_user_cfg_path,
+        home_dir: opt_home_dir,
+        shell_program: opt_shell_program,
+        auth_token: opt_auth_token,
+        session_path: opt_session_path,
+        state_dir: opt_state_dir,
+        memory_dir: opt_memory_dir,
+        enable_lsp: lsp_enabled,
+        extensions: opt_extensions,
+    } = move options
+
+    if !opt_session_path.is_empty() {
+        write_session_file(opt_session_path, port, opt_auth_token)?
     }
     match std.mem.take(mut ready_port_tx) {
         .Some(ptx) => {
@@ -879,53 +1012,42 @@ pub fn run_tcp_daemon_with_options(
         .None => {}
     }
 
-    let ws_root = if options.workspace_root.is_empty() { "." } else { options.workspace_root.clone() }
-    let cfg_res = load_layered_config(options.user_cfg_path, ws_root)
-    let cfg_ch = std.sync.Channel.new<EditorConfig>(1)
-    defer std.sync.Channel.release(move cfg_ch)
-    let _ = cfg_ch.try_send(move cfg_res.config)
-
-    let ucp_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move ucp_ch)
-    let _ = ucp_ch.try_send(options.user_cfg_path.clone())
-
-    let ws_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move ws_ch)
-    let _ = ws_ch.try_send(ws_root.clone())
-
-    let tok_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move tok_ch)
-    let _ = tok_ch.try_send(options.auth_token.clone())
-
-    let home_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move home_ch)
-    let _ = home_ch.try_send(options.home_dir.clone())
-
-    let shell_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move shell_ch)
-    let _ = shell_ch.try_send(options.shell_program.clone())
-
-    let state_dir_str = match options.state_dir {
-        .Some(sd) => sd.clone()
+    let ws_root = if opt_workspace_root.is_empty() { "." } else { move opt_workspace_root }
+    let cfg_res = load_layered_config(opt_user_cfg_path, ws_root)
+    let state_dir_str = match move opt_state_dir {
+        .Some(sd) => sd
         .None => ""
     }
-    let state_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move state_ch)
-    let _ = state_ch.try_send(move state_dir_str)
-
-    let mem_dir_str = match options.memory_dir {
-        .Some(md) => md.clone()
+    let mem_dir_str = match move opt_memory_dir {
+        .Some(md) => md
         .None => ""
     }
-    let mem_ch = std.sync.Channel.new<str>(1)
-    defer std.sync.Channel.release(move mem_ch)
-    let _ = mem_ch.try_send(move mem_dir_str)
-
-    let lsp_enabled = options.enable_lsp
 
     let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(options.user_cfg_path, ws_root)))
+    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(opt_user_cfg_path, ws_root)))
+
+    // Construct the hub before `scope {}` so non-Portable ExtensionRegistry handlers stay on the
+    // main task and no outer owned values are moved inside the scope region.
+    let hub = DaemonHub.new(move cfg_res.config, move opt_auth_token)
+    match move opt_extensions {
+        .Some(ext_reg) => hub.session.set_extensions(move ext_reg)
+        .None => {}
+    }
+    hub.session.user_config_path = move opt_user_cfg_path
+    hub.session.home_dir = opt_home_dir.clone()
+    hub.session.shell_program = move opt_shell_program
+    hub.session.watch_root = ws_root.clone()
+    let ws_abs = ws_root.clone()
+    let home = move opt_home_dir
+    if ws_root != "." && !ws_root.is_empty() {
+        hub.session.workspace_root = move ws_root
+    }
+    hub.session.async_picker_enabled = true
+    hub.session.debounce_enabled = true
+    hub.session.state_dir = move state_dir_str
+    hub.session.memory_dir = move mem_dir_str
+    let _ = hub.session.load_workspace_memory()
 
     let watch_cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move watch_cancel)
@@ -964,6 +1086,22 @@ pub fn run_tcp_daemon_with_options(
     let debounce_arm_tx = debounce_arm_ch.sink()
     defer std.sync.Sink.release(move debounce_arm_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
+
+    // Pre-warm Blood LSP inside a Blood workspace when enabled (before `scope {}`)
+    if lsp_enabled
+        && ((std.sys.Fs.exists(std.path.join(ws_abs, "workspace.blood")) ?? false)
+            || (std.sys.Fs.exists(std.path.join(ws_abs, "package.blood")) ?? false))
+    {
+        if hub.session.config.lsp_for_lang("blood") is .Some(spec) {
+            let prog = resolve_lsp_program_with_home(spec, home)
+            let _ = to_lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
+                lang: "blood"
+                program: move prog
+                args: move spec.args
+                workspace_abs: ws_abs.clone()
+            })
+        }
+    }
 
     scope {
         let picker_task = fork {
@@ -1129,302 +1267,187 @@ pub fn run_tcp_daemon_with_options(
         }
         defer std.tasks.Task.join_ok(move debounce_task)
 
-        let hub_task = fork {
-            let hub_picker_tx = to_picker_tx.share()
-            defer std.sync.Sink.release(move hub_picker_tx)
-            defer {
-                let _ = hub_picker_tx.try_send(PickerSearchReq.Shutdown)
-            }
-            let hub_compile_tx = to_compile_tx.share()
-            defer std.sync.Sink.release(move hub_compile_tx)
-            defer {
-                let _ = hub_compile_tx.try_send(CompileReq.Shutdown)
-            }
-            let hub_term_tx = to_term_tx.share()
-            defer std.sync.Sink.release(move hub_term_tx)
-            defer {
-                let _ = hub_term_tx.try_send(TermReq.Shutdown)
-            }
-            let hub_lsp_tx = to_lsp_tx.share()
-            defer std.sync.Sink.release(move hub_lsp_tx)
-            defer {
-                let _ = hub_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
-            }
-            let hub_deb_tx = debounce_arm_tx.share()
-            defer std.sync.Sink.release(move hub_deb_tx)
-            defer {
-                let _ = hub_deb_tx.try_send(0u8)
-            }
-            let cfg = try { cfg_ch.recv()? } catch { std.sync.ChannelClosed => EditorConfig.default_config() }
-            let ucp = ucp_ch.recv() ?? ""
-            let ws = ws_ch.recv() ?? "."
-            let tok = tok_ch.recv() ?? "typo-local-session"
-            let home = home_ch.recv() ?? ""
-            let sh = shell_ch.recv() ?? ""
-            let sdir = state_ch.recv() ?? ""
-            let mdir = mem_ch.recv() ?? ""
-            let hub = DaemonHub.new(move cfg, move tok)
-            hub.session.user_config_path = move ucp
-            hub.session.home_dir = home.clone()
-            hub.session.shell_program = move sh
-            hub.session.watch_root = ws.clone()
-            let ws_abs = ws.clone()
-            if ws != "." && !ws.is_empty() {
-                hub.session.workspace_root = move ws
-            }
-            hub.session.async_picker_enabled = true
-            hub.session.debounce_enabled = true
-            hub.session.state_dir = move sdir
-            hub.session.memory_dir = move mdir
-            let _ = hub.session.load_workspace_memory()
-
-            // Pre-warm Blood LSP inside a Blood workspace when enabled
-            if lsp_enabled
-                && ((std.sys.Fs.exists(std.path.join(ws_abs, "workspace.blood")) ?? false)
-                    || (std.sys.Fs.exists(std.path.join(ws_abs, "package.blood")) ?? false))
-            {
-                if hub.session.config.lsp_for_lang("blood") is .Some(spec) {
-                    let prog = resolve_lsp_program_with_home(spec, home)
-                    let _ = hub_lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
-                        lang: "blood"
-                        program: move prog
-                        args: move spec.args
-                        workspace_abs: ws_abs.clone()
-                    })
-                }
-            }
-            let client_sinks: Vec<ClientSinkSlot> = []
-            defer release_all_client_sinks(move client_sinks)
-
-            loop {
-                let cmd = try { hub_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
-                match move cmd {
-                    HubCommand.Connected { client_id, out_tx } => {
-                        hub.connect_client(client_id)
-                        client_sinks.push(ClientSinkSlot { client_id: client_id, sink: move out_tx })
-                    }
-                    HubCommand.Disconnected { client_id } => {
-                        hub.disconnect_client(client_id)
-                        remove_client_sink(mut client_sinks, client_id)
-                    }
-                    HubCommand.PickerResult { ev } => {
-                        let deliveries = hub.apply_picker_event(move ev)
-                        for del in move deliveries {
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                        }
-                    }
-                    HubCommand.WatchChanged { ev } => {
-                        let deliveries = hub.apply_watch_event(move ev)
-                        if lsp_enabled {
-                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
-                        }
-                        for del in move deliveries {
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                        }
-                    }
-                    HubCommand.CompileResult { ev } => {
-                        let deliveries = hub.apply_compile_event(move ev)
-                        for del in move deliveries {
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                        }
-                    }
-                    HubCommand.TermResult { ev } => {
-                        let deliveries = hub.apply_term_event(move ev)
-                        let term_reqs = hub.session.drain_term_outbox()
-                        for treq in move term_reqs {
-                            let _ = hub_term_tx.try_send(move treq)
-                        }
-                        for del in move deliveries {
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                        }
-                    }
-                    HubCommand.LspResult { ev } => {
-                        let deliveries = hub.apply_lsp_event(move ev)
-                        if lsp_enabled {
-                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
-                        }
-                        for del in move deliveries {
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                        }
-                    }
-                    HubCommand.FlushDebounce => {
-                        let deliveries = hub.flush_debounced_sync()
-                        if lsp_enabled {
-                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
-                        }
-                        for del in move deliveries {
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                        }
-                    }
-                    HubCommand.Event { client_id, ev } => {
-                        let deliveries = hub.handle_event(client_id, move ev)
-                        if lsp_enabled {
-                            forward_session_lsp_outbox(mut hub.session, ws_abs, home, hub_lsp_tx)
-                        } else {
-                            let _ = hub.session.drain_lsp_outbox()
-                        }
-                        let picker_reqs = hub.session.drain_picker_outbox()
-                        for preq in move picker_reqs {
-                            let _ = hub_picker_tx.try_send(move preq)
-                        }
-                        let compile_reqs = hub.session.drain_compile_outbox()
-                        for creq in move compile_reqs {
-                            let _ = hub_compile_tx.try_send(move creq)
-                        }
-                        let term_reqs = hub.session.drain_term_outbox()
-                        for treq in move term_reqs {
-                            let _ = hub_term_tx.try_send(move treq)
-                        }
-                        if hub.session.has_pending_debounce() {
-                            let _ = hub_deb_tx.try_send(1u8)
-                        }
-                        for del in move deliveries {
-                            let is_end = match del.msg {
-                                typo.proto.ServerMsg.Shutdown => true
-                                typo.proto.ServerMsg.AuthDenied { .. } => true
-                                _ => false
-                            }
-                            let i: u64 = 0
-                            while i < client_sinks.len() {
-                                if client_sinks[i].client_id == del.client_id {
-                                    let _ = client_sinks[i].sink.try_send(move del.msg)
-                                    break
-                                }
-                                i = i + 1
-                            }
-                            if is_end {
-                                remove_client_sink(mut client_sinks, del.client_id)
-                            }
-                        }
-                        if hub.stopped {
-                            let _ = hub.session.flush_workspace_memory()
-                            let _ = hub.session.write_recovery_snapshots()
-                            stop_flag.store(true, .Release)
-                            let wake_opt: Option<std.os.Fd> = try {
-                                .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)
-                            } catch {
-                                std.sys.IoError { .. } => .None
-                            }
-                            match move wake_opt {
-                                .Some(wfd) => std.sys.Net.close_quiet(move wfd)
-                                .None => {}
-                            }
-                            break
-                        }
-                    }
-                }
-            }
+        let net_task = fork {
+            let net_hub_tx = accept_hub_tx.share()
+            defer std.sync.Sink.release(move net_hub_tx)
+            run_tcp_accept_pool(listener_ch, incoming_ch, net_hub_tx, stop_flag)
         }
-        defer std.tasks.Task.join_ok(move hub_task)
+        defer std.tasks.Task.join_ok(move net_task)
 
-        // Fixed pool of connection worker tasks prevents unbounded Task Vec growth over long sessions
-        let worker_count: u64 = 16
-        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-        let wi: u64 = 0
-        while wi < worker_count {
-            let wt = fork {
-                let per_client_tx = accept_hub_tx.share()
-                defer std.sync.Sink.release(move per_client_tx)
-                loop {
-                    let got: Option<AcceptedClient> = try {
-                        .Some(incoming_ch.recv()?)
-                    } catch {
-                        std.sync.ChannelClosed => .None
-                    }
-                    match move got {
-                        .Some(AcceptedClient { client_id, conn }) => {
-                            run_client_connection(client_id, move conn, per_client_tx)
+        // Hub loop runs directly on the main scope task so non-Portable ExtensionRegistry handlers
+        // never cross a channel or fork boundary.
+        let client_sinks: Vec<ClientSinkSlot> = []
+        defer release_all_client_sinks(move client_sinks)
+
+        loop {
+            let cmd = try { hub_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+            match move cmd {
+                HubCommand.Connected { client_id, out_tx } => {
+                    hub.connect_client(client_id)
+                    client_sinks.push(ClientSinkSlot { client_id: client_id, sink: move out_tx })
+                }
+                HubCommand.Disconnected { client_id } => {
+                    hub.disconnect_client(client_id)
+                    remove_client_sink(mut client_sinks, client_id)
+                }
+                HubCommand.PickerResult { ev } => {
+                    let deliveries = hub.apply_picker_event(move ev)
+                    for del in move deliveries {
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
                         }
-                        .None => break
                     }
                 }
-            }
-            workers.push(move wt)
-            wi = wi + 1
-        }
-
-        let next_client_id: u64 = 1
-        while !stop_flag.load(.Acquire) {
-            let conn_opt: Option<std.os.Fd> = try {
-                .Some(std.sys.Net.accept(listener)?)
-            } catch {
-                std.sys.IoError { .. } => .None
-            }
-            match move conn_opt {
-                .None => break
-                .Some(conn) => {
-                    if stop_flag.load(.Acquire) {
-                        std.sys.Net.close_quiet(move conn)
+                HubCommand.WatchChanged { ev } => {
+                    let deliveries = hub.apply_watch_event(move ev)
+                    if lsp_enabled {
+                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
+                    }
+                    for del in move deliveries {
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+                HubCommand.CompileResult { ev } => {
+                    let deliveries = hub.apply_compile_event(move ev)
+                    for del in move deliveries {
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+                HubCommand.TermResult { ev } => {
+                    let deliveries = hub.apply_term_event(move ev)
+                    let term_reqs = hub.session.drain_term_outbox()
+                    for treq in move term_reqs {
+                        let _ = to_term_tx.try_send(move treq)
+                    }
+                    for del in move deliveries {
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+                HubCommand.LspResult { ev } => {
+                    let deliveries = hub.apply_lsp_event(move ev)
+                    if lsp_enabled {
+                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
+                    }
+                    for del in move deliveries {
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+                HubCommand.FlushDebounce => {
+                    let deliveries = hub.flush_debounced_sync()
+                    if lsp_enabled {
+                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
+                    }
+                    for del in move deliveries {
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+                HubCommand.Event { client_id, ev } => {
+                    let deliveries = hub.handle_event(client_id, move ev)
+                    if lsp_enabled {
+                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
+                    } else {
+                        let _ = hub.session.drain_lsp_outbox()
+                    }
+                    let picker_reqs = hub.session.drain_picker_outbox()
+                    for preq in move picker_reqs {
+                        let _ = to_picker_tx.try_send(move preq)
+                    }
+                    let compile_reqs = hub.session.drain_compile_outbox()
+                    for creq in move compile_reqs {
+                        let _ = to_compile_tx.try_send(move creq)
+                    }
+                    let term_reqs = hub.session.drain_term_outbox()
+                    for treq in move term_reqs {
+                        let _ = to_term_tx.try_send(move treq)
+                    }
+                    if hub.session.has_pending_debounce() {
+                        let _ = debounce_arm_tx.try_send(1u8)
+                    }
+                    for del in move deliveries {
+                        let is_end = match del.msg {
+                            typo.proto.ServerMsg.Shutdown => true
+                            typo.proto.ServerMsg.AuthDenied { .. } => true
+                            _ => false
+                        }
+                        let i: u64 = 0
+                        while i < client_sinks.len() {
+                            if client_sinks[i].client_id == del.client_id {
+                                let _ = client_sinks[i].sink.try_send(move del.msg)
+                                break
+                            }
+                            i = i + 1
+                        }
+                        if is_end {
+                            remove_client_sink(mut client_sinks, del.client_id)
+                        }
+                    }
+                    if hub.stopped {
+                        let _ = hub.session.flush_workspace_memory()
+                        let _ = hub.session.write_recovery_snapshots()
+                        stop_flag.store(true, .Release)
+                        let wake_opt: Option<std.os.Fd> = try {
+                            .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)
+                        } catch {
+                            std.sys.IoError { .. } => .None
+                        }
+                        match move wake_opt {
+                            .Some(wfd) => std.sys.Net.close_quiet(move wfd)
+                            .None => {}
+                        }
                         break
                     }
-                    let cid = next_client_id
-                    next_client_id = next_client_id + 1
-                    let accepted = AcceptedClient { client_id: cid, conn: move conn }
-                    match incoming_ch.try_send(move accepted) {
-                        .Ok(()) => {}
-                        .Err(std.sync.SendError.Full { item }) => {
-                            match move item {
-                                AcceptedClient { client_id: _, conn } => std.sys.Net.close_quiet(move conn)
-                            }
-                        }
-                        .Err(std.sync.SendError.Closed { item }) => {
-                            match move item {
-                                AcceptedClient { client_id: _, conn } => std.sys.Net.close_quiet(move conn)
-                            }
-                        }
-                    }
                 }
             }
         }
-        std.sync.Channel.close(incoming_ch)
-        for wt in move workers {
-            std.tasks.Task.join_ok(move wt)
-        }
+
+        let _ = to_picker_tx.try_send(PickerSearchReq.Shutdown)
+        let _ = to_compile_tx.try_send(CompileReq.Shutdown)
+        let _ = to_term_tx.try_send(TermReq.Shutdown)
+        let _ = to_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
+        let _ = debounce_arm_tx.try_send(0u8)
     }
 
-    if !options.session_path.is_empty() {
-        remove_session_file(options.session_path)
+    if !opt_session_path.is_empty() {
+        remove_session_file(opt_session_path)
     }
 }

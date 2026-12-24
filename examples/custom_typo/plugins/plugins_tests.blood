@@ -1,0 +1,43 @@
+namespace custom_typo.plugins
+
+test "custom_typo.plugins registers hello-world, word-count, snippets picker, and auto-trim hook" {
+    let reg = typo.std.ExtensionRegistry.new()
+    register_all(mut reg)
+
+    assert reg.find_command_index("hello-world").is_some()
+    assert reg.find_command_index("my.word-count").is_some()
+    assert reg.find_command_index("my.snippets").is_some()
+    assert reg.is_mode_enabled("auto-trim")
+    assert reg.keybindings.len() == 3
+
+    // Test word-count popup
+    let buf = typo.core.Buffer.from_file(typo.core.BufferId { raw: 1 }, "notes.md", "hello world\nfrom blood\n")
+    let ctx = typo.std.CmdCtx.new(move buf, typo.core.Selections.single(0), "markdown", ".", reg.clone_enabled_modes())
+    if reg.find_command_index("my.word-count") is .Some(idx) {
+        let handler = reg.commands[idx].run
+        handler(mut ctx)
+    } else {
+        assert false
+    }
+    let saw_wc = for eff in ctx.effects {
+        match eff {
+            typo.std.CmdEffect.ShowOverlay(ov) => {
+                if ov.title == "Word Count" {
+                    break true
+                }
+            }
+            _ => {}
+        }
+    } else {
+        false
+    }
+    assert saw_wc
+
+    // Test auto-trim hook
+    let dirty_buf = typo.core.Buffer.from_file(typo.core.BufferId { raw: 2 }, "a.blood", "let a = 1   \nlet b = 2\t\n")
+    let hctx = typo.std.CmdCtx.new(move dirty_buf, typo.core.Selections.single(0), "blood", ".", reg.clone_enabled_modes())
+    let hook_fn = reg.hooks[0].run
+    hook_fn(mut hctx)
+    assert hctx.mutated
+    assert hctx.text() == "let a = 1\nlet b = 2\n"
+}

@@ -1,14 +1,64 @@
 namespace typo.std
 
-test "command metadata holds identity and labels" {
-    let meta = CommandMeta {
-        id: typo.core.CommandId { raw: 1 }
-        name: "file.find"
-        title: "Find file"
-        doc: "Open a file with floating preview picker"
-        category: "File"
-        interactive: true
+priv fn sample_insert_banner(mut ctx: CmdCtx) {
+    let _ = ctx.insert_at_cursors("// banner\n")
+    ctx.set_message("Inserted banner")
+}
+
+test "typo.std ExtensionRegistry registers commands, minor modes, and executes hello-world popup" {
+    let reg = ExtensionRegistry.new()
+    register_hello_world_extension(mut reg)
+    reg.register_command(CommandSpec {
+        name: "demo.banner"
+        title: "Insert banner"
+        doc: "Insert a comment banner at point"
+        category: "Demo"
+        run: sample_insert_banner
+    })
+    reg.register_minor_mode(MinorModeSpec {
+        name: "auto-clean"
+        badge: "clean"
+        doc: "Strip trailing spaces on save"
+        default_enabled: true
+    })
+
+    assert reg.find_command_index("hello-world").is_some()
+    assert reg.find_command_index("demo.banner").is_some()
+    assert reg.is_mode_enabled("auto-clean")
+    assert reg.active_mode_badges().len() == 1
+    assert reg.command_infos().len() == 3 // 2 commands + 1 minor mode toggle
+
+    // Execute hello-world against a CmdCtx and verify ShowOverlay effect
+    let buf = typo.core.Buffer.from_file(typo.core.BufferId { raw: 1 }, "main.blood", "fn main() {}\n")
+    let ctx = CmdCtx.new(move buf, typo.core.Selections.single(0), "blood", ".", reg.clone_enabled_modes())
+    if reg.find_command_index("hello-world") is .Some(idx) {
+        let handler = reg.commands[idx].run
+        handler(mut ctx)
+    } else {
+        assert false
     }
-    assert meta.name == "file.find"
-    assert meta.interactive
+    assert ctx.effects.len() == 2
+    let saw_hello = for eff in ctx.effects {
+        match eff {
+            CmdEffect.ShowOverlay(ov) => {
+                if ov.title == "Hello World" && !ov.lines.is_empty() && ov.lines[0] == "Hello, World!" {
+                    break true
+                }
+            }
+            _ => {}
+        }
+    } else {
+        false
+    }
+    assert saw_hello
+
+    // Execute demo.banner and verify undoable edit
+    if reg.find_command_index("demo.banner") is .Some(idx2) {
+        let handler2 = reg.commands[idx2].run
+        handler2(mut ctx)
+    } else {
+        assert false
+    }
+    assert ctx.mutated
+    assert ctx.text().starts_with("// banner\nfn main()")
 }

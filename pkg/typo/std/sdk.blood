@@ -18,3 +18,507 @@ pub struct CommandMeta {
     pub category: str
     pub interactive: bool
 }
+
+/// Lifecycle points at which an extension hook may run.
+@derive(Copy, Eq, Hash)
+pub enum HookKind {
+    OnBufferOpen
+    OnBeforeSave
+    OnAfterSave
+    OnBufferEdit
+}
+
+/// Floating informational popup rendered using Typo's native glass overlay card.
+pub struct OverlaySpec {
+    pub title: str
+    pub lines: Vec<str>
+}
+
+/// One selectable candidate in an extension-defined floating two-pane fuzzy picker.
+pub struct PickerItem {
+    pub id: str
+    pub label: str
+    pub detail: str = ""
+    pub badge: str = ""
+    pub preview: Option<str> = .None
+}
+
+/// Definition of a custom fuzzy picker opened by an extension via `CmdCtx.open_picker`.
+pub struct CustomPickerSpec {
+    pub id: str
+    pub title: str
+    pub items: Vec<PickerItem>
+    pub on_select: fn(move str, mut CmdCtx) -> ()
+}
+
+/// A custom keybinding registered by an extension (e.g. `"C-c h"` -> `"hello-world"`).
+pub struct KeyBindingSpec {
+    pub sequence: str
+    pub command: str
+    pub title: str = ""
+}
+
+/// Specification of a custom `M-x` command implemented in pure, capability-sandboxed Blood.
+pub struct CommandSpec {
+    pub name: str
+    pub title: str
+    pub doc: str
+    pub category: str = "Extension"
+    pub run: fn(mut CmdCtx) -> ()
+}
+
+/// Specification of an editor lifecycle hook (optionally gated on a named minor mode).
+pub struct HookSpec {
+    pub kind: HookKind
+    pub mode_filter: Option<str> = .None
+    pub run: fn(mut CmdCtx) -> ()
+}
+
+/// Specification of a toggleable minor mode with a statusline badge.
+pub struct MinorModeSpec {
+    pub name: str
+    pub badge: str
+    pub doc: str
+    pub default_enabled: bool = false
+}
+
+/// Deferred editor-level action queued by an extension through `CmdCtx`.
+pub enum CmdEffect {
+    SetMessage(str)
+    ShowOverlay(OverlaySpec)
+    OpenPicker(CustomPickerSpec)
+    OpenFile(str)
+    RunCommand(str)
+    SetTheme(str)
+    ToggleMinorMode(str)
+}
+
+/// Safe, undo-atomic context passed to every `typo.std` command, hook, and picker callback.
+/// Extensions operate on the active buffer and selections in pure Blood (`caps: []`) and emit
+/// typed `CmdEffect`s for UI popups, pickers, messages, and command chaining.
+pub struct CmdCtx {
+    pub buffer: typo.core.Buffer
+    pub selections: typo.core.Selections
+    pub language_mode: str
+    pub workspace_root: str
+    pub enabled_modes: Set<str>
+    pub mutated: bool
+    pub effects: Vec<CmdEffect>
+}
+
+pub fn CmdCtx.new(
+    move buffer: typo.core.Buffer,
+    move selections: typo.core.Selections,
+    language_mode: str,
+    workspace_root: str,
+    move enabled_modes: Set<str>,
+) -> CmdCtx {
+    CmdCtx {
+        buffer: move buffer
+        selections: move selections
+        language_mode: language_mode.clone()
+        workspace_root: workspace_root.clone()
+        enabled_modes: move enabled_modes
+        mutated: false
+        effects: []
+    }
+}
+
+// --- Read queries ---
+
+pub fn CmdCtx.buffer_name(ctx: CmdCtx) -> str {
+    ctx.buffer.name.clone()
+}
+
+pub fn CmdCtx.buffer_path(ctx: CmdCtx) -> Option<str> {
+    match ctx.buffer.path {
+        .Some(p) => .Some(p.clone())
+        .None => .None
+    }
+}
+
+pub fn CmdCtx.language(ctx: CmdCtx) -> str {
+    ctx.language_mode.clone()
+}
+
+pub fn CmdCtx.workspace(ctx: CmdCtx) -> str {
+    ctx.workspace_root.clone()
+}
+
+pub fn CmdCtx.is_dirty(ctx: CmdCtx) -> bool {
+    ctx.buffer.is_dirty()
+}
+
+pub fn CmdCtx.is_read_only(ctx: CmdCtx) -> bool {
+    ctx.buffer.read_only
+}
+
+pub fn CmdCtx.line_count(ctx: CmdCtx) -> u64 {
+    ctx.buffer.rope.line_count()
+}
+
+pub fn CmdCtx.byte_len(ctx: CmdCtx) -> u64 {
+    ctx.buffer.rope.byte_len()
+}
+
+pub fn CmdCtx.text(ctx: CmdCtx) -> str {
+    ctx.buffer.rope.to_str()
+}
+
+pub fn CmdCtx.line_text(ctx: CmdCtx, line_zero_based: u64) -> str {
+    let ls = ctx.buffer.rope.line_to_byte(line_zero_based) ?? 0
+    let le = ctx.buffer.rope.line_end_byte(line_zero_based) ?? ls
+    ctx.buffer.rope.slice(ls, le) ?? ""
+}
+
+pub fn CmdCtx.cursor_pos(ctx: CmdCtx) -> typo.core.TextPos {
+    let head = ctx.selections.primary_sel().head
+    let line_0 = ctx.buffer.rope.byte_to_line(head) ?? 0
+    let ls = ctx.buffer.rope.line_to_byte(line_0) ?? 0
+    let col_0 = if head >= ls { head - ls } else { 0 }
+    typo.core.TextPos { line: line_0 + 1, col: col_0 + 1 }
+}
+
+pub fn CmdCtx.selection_text(ctx: CmdCtx) -> str {
+    let prim = ctx.selections.primary_sel()
+    if !prim.active || prim.start() >= prim.end() {
+        return ""
+    }
+    ctx.buffer.rope.slice(prim.start(), prim.end()) ?? ""
+}
+
+pub fn CmdCtx.is_mode_enabled(ctx: CmdCtx, mode_name: str) -> bool {
+    ctx.enabled_modes.contains(mode_name)
+}
+
+// --- Undo-atomic buffer edits ---
+
+/// Insert `text` at every cursor (replacing any active selections), recorded on the undo tree.
+pub fn CmdCtx.insert_at_cursors(mut ctx: CmdCtx, text: str) -> bool {
+    if ctx.buffer.read_only {
+        return false
+    }
+    let before = ctx.selections.clone_sels()
+    let next_opt: Option<typo.core.Selections> = try {
+        .Some(ctx.buffer.insert_text(before, text)?)
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => .None
+    }
+    match move next_opt {
+        .Some(after) => {
+            ctx.selections = move after
+            ctx.mutated = true
+            true
+        }
+        .None => false
+    }
+}
+
+/// Replace byte range `[start, end)` with `text` as a single atomic undoable command edit.
+pub fn CmdCtx.replace_range(mut ctx: CmdCtx, start: u64, end: u64, text: str) -> bool {
+    if ctx.buffer.read_only {
+        return false
+    }
+    let cs = typo.core.ChangeSet.single(start, end, text.clone())
+    ctx.apply_changeset(move cs)
+}
+
+/// Apply an arbitrary sorted, non-overlapping `ChangeSet` atomically onto the active buffer.
+pub fn CmdCtx.apply_changeset(mut ctx: CmdCtx, move cs: typo.core.ChangeSet) -> bool {
+    if ctx.buffer.read_only || cs.is_empty() {
+        return false
+    }
+    let before = ctx.selections.clone_sels()
+    let after = before.map_through(cs, true)
+    let ok = try {
+        ctx.buffer.apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        ctx.selections = move after
+        ctx.mutated = true
+    }
+    ok
+}
+
+pub fn CmdCtx.set_cursor(mut ctx: CmdCtx, byte_offset: u64) {
+    let max_b = ctx.buffer.rope.byte_len()
+    let clamped = if byte_offset > max_b { max_b } else { byte_offset }
+    let aligned = ctx.buffer.rope.floor_char_boundary(clamped)
+    ctx.selections = typo.core.Selections.single(aligned)
+}
+
+// --- UI & editor actions ---
+
+pub fn CmdCtx.set_message(mut ctx: CmdCtx, msg: str) {
+    ctx.effects.push(CmdEffect.SetMessage(msg.clone()))
+}
+
+pub fn CmdCtx.show_overlay(mut ctx: CmdCtx, title: str, move lines: Vec<str>) {
+    ctx.effects.push(CmdEffect.ShowOverlay(OverlaySpec {
+        title: title.clone()
+        lines: move lines
+    }))
+}
+
+/// Show a floating rounded popup card with `title` and multi-line `body` text.
+pub fn CmdCtx.show_popup(mut ctx: CmdCtx, title: str, body: str) {
+    let lines: Vec<str> = []
+    for line in body.lines() {
+        lines.push(line.clone())
+    }
+    if lines.is_empty() {
+        lines.push("")
+    }
+    ctx.show_overlay(title, move lines)
+}
+
+pub fn CmdCtx.open_picker(mut ctx: CmdCtx, move spec: CustomPickerSpec) {
+    ctx.effects.push(CmdEffect.OpenPicker(move spec))
+}
+
+pub fn CmdCtx.open_file(mut ctx: CmdCtx, path: str) {
+    ctx.effects.push(CmdEffect.OpenFile(path.clone()))
+}
+
+pub fn CmdCtx.run_command(mut ctx: CmdCtx, name: str) {
+    ctx.effects.push(CmdEffect.RunCommand(name.clone()))
+}
+
+pub fn CmdCtx.set_theme(mut ctx: CmdCtx, theme_name: str) {
+    ctx.effects.push(CmdEffect.SetTheme(theme_name.clone()))
+}
+
+pub fn CmdCtx.toggle_minor_mode(mut ctx: CmdCtx, mode_name: str) {
+    ctx.effects.push(CmdEffect.ToggleMinorMode(mode_name.clone()))
+}
+
+// --- Extension Registry ---
+
+/// Holds all Blood extensions registered with a Typo host (`commands`, `keybindings`,
+/// `hooks`, and `minor_modes`). Pure (`caps: []`) and cloneable for multi-client hosts.
+pub struct ExtensionRegistry {
+    pub commands: Vec<CommandSpec>
+    pub keybindings: Vec<KeyBindingSpec>
+    pub hooks: Vec<HookSpec>
+    pub minor_modes: Vec<MinorModeSpec>
+    pub enabled_modes: Set<str>
+}
+
+pub fn ExtensionRegistry.new() -> ExtensionRegistry {
+    ExtensionRegistry {
+        commands: []
+        keybindings: []
+        hooks: []
+        minor_modes: []
+        enabled_modes: Set.new<str>()
+    }
+}
+
+pub fn ExtensionRegistry.register_command(mut reg: ExtensionRegistry, move spec: CommandSpec) {
+    // Replace any existing command with the same name so user extensions can override cleanly
+    let i: u64 = 0
+    while i < reg.commands.len() {
+        if reg.commands[i].name == spec.name {
+            reg.commands[i] = move spec
+            return
+        }
+        i = i + 1
+    }
+    reg.commands.push(move spec)
+}
+
+pub fn ExtensionRegistry.bind_key(mut reg: ExtensionRegistry, sequence: str, command: str, title: str) {
+    reg.keybindings.push(KeyBindingSpec {
+        sequence: sequence.clone()
+        command: command.clone()
+        title: title.clone()
+    })
+}
+
+pub fn ExtensionRegistry.register_hook(mut reg: ExtensionRegistry, move spec: HookSpec) {
+    reg.hooks.push(move spec)
+}
+
+pub fn ExtensionRegistry.register_minor_mode(mut reg: ExtensionRegistry, move spec: MinorModeSpec) {
+    if spec.default_enabled {
+        let _ = reg.enabled_modes.insert(spec.name.clone())
+    }
+    let i: u64 = 0
+    while i < reg.minor_modes.len() {
+        if reg.minor_modes[i].name == spec.name {
+            reg.minor_modes[i] = move spec
+            return
+        }
+        i = i + 1
+    }
+    reg.minor_modes.push(move spec)
+}
+
+pub fn ExtensionRegistry.is_mode_enabled(reg: ExtensionRegistry, mode_name: str) -> bool {
+    reg.enabled_modes.contains(mode_name)
+}
+
+pub fn ExtensionRegistry.enable_mode(mut reg: ExtensionRegistry, mode_name: str) {
+    let _ = reg.enabled_modes.insert(mode_name.clone())
+}
+
+pub fn ExtensionRegistry.disable_mode(mut reg: ExtensionRegistry, mode_name: str) {
+    let _ = reg.enabled_modes.remove(mode_name)
+}
+
+/// Toggle a registered minor mode, returning `Some(new_enabled)` or `None` if unknown.
+pub fn ExtensionRegistry.toggle_mode(mut reg: ExtensionRegistry, mode_name: str) -> Option<bool> {
+    let known = for m in reg.minor_modes {
+        if m.name == mode_name {
+            break true
+        }
+    } else {
+        false
+    }
+    if !known {
+        return .None
+    }
+    if reg.enabled_modes.contains(mode_name) {
+        let _ = reg.enabled_modes.remove(mode_name)
+        .Some(false)
+    } else {
+        let _ = reg.enabled_modes.insert(mode_name.clone())
+        .Some(true)
+    }
+}
+
+pub fn ExtensionRegistry.find_command_index(reg: ExtensionRegistry, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < reg.commands.len() {
+        if reg.commands[i].name == name {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Export all registered extension commands and minor-mode toggles as `CommandInfo` rows for `M-x`.
+pub fn ExtensionRegistry.command_infos(reg: ExtensionRegistry) -> Vec<typo.core.CommandInfo> {
+    let out: Vec<typo.core.CommandInfo> = []
+    for c in reg.commands {
+        out.push(typo.core.CommandInfo {
+            name: c.name.clone()
+            title: c.title.clone()
+            doc: c.doc.clone()
+            category: c.category.clone()
+        })
+    }
+    for m in reg.minor_modes {
+        let state = if reg.enabled_modes.contains(m.name) { "on" } else { "off" }
+        out.push(typo.core.CommandInfo {
+            name: "mode.${m.name}"
+            title: "Toggle ${m.name} mode (${state})"
+            doc: m.doc.clone()
+            category: "Mode"
+        })
+    }
+    out
+}
+
+/// Return statusline badges for all currently enabled minor modes.
+pub fn ExtensionRegistry.active_mode_badges(reg: ExtensionRegistry) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in reg.minor_modes {
+        if reg.enabled_modes.contains(m.name) && !m.badge.is_empty() {
+            out.push(m.badge.clone())
+        }
+    }
+    out
+}
+
+pub fn ExtensionRegistry.clone_enabled_modes(reg: ExtensionRegistry) -> Set<str> {
+    let copy = Set.new<str>()
+    for m in reg.minor_modes {
+        if reg.enabled_modes.contains(m.name) {
+            let _ = copy.insert(m.name.clone())
+        }
+    }
+    copy
+}
+
+pub fn ExtensionRegistry.clone_registry(reg: ExtensionRegistry) -> ExtensionRegistry {
+    let cmds: Vec<CommandSpec> = []
+    for c in reg.commands {
+        cmds.push(CommandSpec {
+            name: c.name.clone()
+            title: c.title.clone()
+            doc: c.doc.clone()
+            category: c.category.clone()
+            run: c.run
+        })
+    }
+    let keys: Vec<KeyBindingSpec> = []
+    for k in reg.keybindings {
+        keys.push(KeyBindingSpec {
+            sequence: k.sequence.clone()
+            command: k.command.clone()
+            title: k.title.clone()
+        })
+    }
+    let hooks: Vec<HookSpec> = []
+    for h in reg.hooks {
+        hooks.push(HookSpec {
+            kind: h.kind
+            mode_filter: match h.mode_filter {
+                .Some(mf) => .Some(mf.clone())
+                .None => .None
+            }
+            run: h.run
+        })
+    }
+    let modes: Vec<MinorModeSpec> = []
+    for m in reg.minor_modes {
+        modes.push(MinorModeSpec {
+            name: m.name.clone()
+            badge: m.badge.clone()
+            doc: m.doc.clone()
+            default_enabled: m.default_enabled
+        })
+    }
+    ExtensionRegistry {
+        commands: move cmds
+        keybindings: move keys
+        hooks: move hooks
+        minor_modes: move modes
+        enabled_modes: reg.clone_enabled_modes()
+    }
+}
+
+// --- Built-in Proof-of-Concept Extension: `M-x hello-world` ---
+
+priv fn hello_world_command(mut ctx: CmdCtx) {
+    let name = ctx.buffer_name()
+    let lines = ctx.line_count()
+    let lang = ctx.language()
+    let body = "Hello, World!\n\nThis popup is rendered by a pure Blood extension (caps: []) using typo.std.\nActive buffer: ${name} (${lang}, ${lines} line(s))\n\nPress Esc or any key to dismiss."
+    ctx.show_popup("Hello World", body)
+    ctx.set_message("Hello from typo.std!")
+}
+
+/// Register the built-in `M-x hello-world` proof-of-concept extension.
+pub fn register_hello_world_extension(mut reg: ExtensionRegistry) {
+    reg.register_command(CommandSpec {
+        name: "hello-world"
+        title: "Hello World"
+        doc: "Show a floating Hello World popup (typo.std extension proof of concept)"
+        category: "Extension"
+        run: hello_world_command
+    })
+}

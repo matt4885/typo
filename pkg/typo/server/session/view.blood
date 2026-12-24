@@ -1270,7 +1270,13 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         buffer_language(active_buf).mode_name
     }
 
-    let final_mode_label = if s.macro_recording { "${mode_label} [REC]" } else { move mode_label }
+    let mode_badges = s.extensions.active_mode_badges()
+    let mode_with_badges = if mode_badges.is_empty() {
+        move mode_label
+    } else {
+        "${mode_label} [${std.text.join(mode_badges, ",")}]"
+    }
+    let final_mode_label = if s.macro_recording { "${mode_with_badges} [REC]" } else { move mode_with_badges }
 
     typo.proto.ViewFrame {
         rev: s.rev

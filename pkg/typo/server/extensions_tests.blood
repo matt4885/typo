@@ -1,0 +1,267 @@
+namespace typo.server
+
+priv fn type_ascii_text(mut s: Session, text: str) needs { std.sys.Fs } {
+    for ch in text.chars() {
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+    }
+}
+
+priv fn ext_cmd_insert_stamp(mut ctx: typo.std.CmdCtx) {
+    let _ = ctx.insert_at_cursors("[stamped]")
+    ctx.set_message("Stamped buffer")
+}
+
+priv fn ext_trim_trailing_spaces_hook(mut ctx: typo.std.CmdCtx) {
+    let text = ctx.text()
+    let lines = text.split("\n")
+    let out = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        if i > 0 {
+            out.push("\n")
+        }
+        let line = lines[i]
+        let bytes = std.bytes.of_str(line)
+        let end = bytes.len()
+        while end > 0 {
+            let b = bytes[end - 1]
+            if b == 32u8 || b == 9u8 {
+                end = end - 1
+            } else {
+                break
+            }
+        }
+        out.push(std.text.from_utf8_lossy(bytes.view_of()[0..end]))
+        i = i + 1
+    }
+    if out != text {
+        let _ = ctx.replace_range(0, ctx.byte_len(), out)
+    }
+}
+
+priv fn ext_on_open_hook(mut ctx: typo.std.CmdCtx) {
+    ctx.set_message("ext-opened:${ctx.buffer_name()}")
+}
+
+priv fn ext_on_after_save_hook(mut ctx: typo.std.CmdCtx) {
+    ctx.set_message("ext-saved:${ctx.buffer_name()}")
+}
+
+priv fn ext_on_edit_hook(mut ctx: typo.std.CmdCtx) {
+    // Re-entrancy guard test: mutating inside OnBufferEdit must not recurse infinitely
+    ctx.set_message("ext-edited:${ctx.byte_len()}")
+}
+
+priv fn ext_on_snippet_pick(move item_id: str, mut ctx: typo.std.CmdCtx) {
+    if item_id == "fn" {
+        let _ = ctx.insert_at_cursors("fn hello() {}\n")
+        ctx.set_message("Inserted fn snippet")
+    } else if item_id == "let" {
+        let _ = ctx.insert_at_cursors("let x = 42\n")
+        ctx.set_message("Inserted let snippet")
+    }
+}
+
+priv fn ext_cmd_open_snippet_picker(mut ctx: typo.std.CmdCtx) {
+    let items: Vec<typo.std.PickerItem> = []
+    items.push(typo.std.PickerItem {
+        id: "fn"
+        label: "Function stub"
+        detail: "Insert a Blood function skeleton"
+        badge: "snippet"
+        preview: .Some("fn hello() {}\n")
+    })
+    items.push(typo.std.PickerItem {
+        id: "let"
+        label: "Let binding"
+        detail: "Insert a let binding"
+        badge: "snippet"
+        preview: .Some("let x = 42\n")
+    })
+    ctx.open_picker(typo.std.CustomPickerSpec {
+        id: "test.snippets"
+        title: "Snippets"
+        items: move items
+        on_select: ext_on_snippet_pick
+    })
+}
+
+test "M-x hello-world shows floating Hello World popup and Esc dismisses it" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 30 })
+
+        // Open M-x command palette, type "hello-world", press Enter
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_ascii_text(mut s, "hello-world")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        let snap = s.snapshot()
+        assert snap.status.message == "Hello from typo.std!"
+        match snap.hover {
+            .Some(ov) => {
+                assert ov.title == "Hello World"
+                assert !ov.lines.is_empty()
+                let first_text = ""
+                for sp in ov.lines[0].spans {
+                    first_text.push(sp.text)
+                }
+                assert first_text == "Hello, World!"
+            }
+            .None => assert false
+        }
+
+        // Pressing Esc dismisses the floating popup cleanly
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+        let after = s.snapshot()
+        assert after.hover.is_none()
+    }
+}
+
+test "typo.std custom command, keybinding, undo, minor mode badge, and OnBeforeSave hook" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.txt", "alpha   \nbeta\t\n")?
+
+        let reg = typo.std.ExtensionRegistry.new()
+        typo.std.register_hello_world_extension(mut reg)
+        reg.register_command(typo.std.CommandSpec {
+            name: "ext.insert-stamp"
+            title: "Insert Stamp"
+            doc: "Insert [stamped] at cursor"
+            category: "Extension"
+            run: ext_cmd_insert_stamp
+        })
+        reg.bind_key("C-c s", "ext.insert-stamp", "Insert Stamp")
+        reg.register_minor_mode(typo.std.MinorModeSpec {
+            name: "auto-trim"
+            badge: "trim"
+            doc: "Trim trailing whitespace on save"
+            default_enabled: true
+        })
+        reg.register_hook(typo.std.HookSpec {
+            kind: .OnBeforeSave
+            mode_filter: .Some("auto-trim")
+            run: ext_trim_trailing_spaces_hook
+        })
+        reg.register_hook(typo.std.HookSpec {
+            kind: .OnBufferOpen
+            mode_filter: .None
+            run: ext_on_open_hook
+        })
+        reg.register_hook(typo.std.HookSpec {
+            kind: .OnAfterSave
+            mode_filter: .None
+            run: ext_on_after_save_hook
+        })
+
+        let s = Session.new_with_config_and_extensions(EditorConfig.default_config(), move reg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 30 })
+        s.open_file("demo.txt")?
+
+        // OnBufferOpen hook ran and minor mode badge appears in statusline
+        let snap1 = s.snapshot()
+        assert snap1.status.message == "ext-opened:demo.txt"
+        assert snap1.status.mode_name.contains("[trim]")
+
+        // Invoke custom keybinding C-c s -> inserts "[stamped]"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(115)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str().starts_with("[stamped]alpha")
+
+        // Undo via C-/ reverts the extension edit atomically
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha   \nbeta\t\n"
+
+        // Save via C-x C-s -> OnBeforeSave trims trailing spaces, OnAfterSave updates message
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        let saved = std.sys.Fs.read_text("demo.txt")?
+        assert saved == "alpha\nbeta\n"
+        assert s.snapshot().status.message == "ext-saved:demo.txt"
+
+        // Toggle minor mode OFF via M-x mode.auto-trim
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_ascii_text(mut s, "mode.auto-trim")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.snapshot().status.mode_name.contains("[trim]")
+
+        // Insert trailing spaces and save -> OnBeforeSave is gated off so spaces remain!
+        let _ = s.step(typo.proto.ClientEvent.Paste("   "))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(115)))
+        let saved2 = std.sys.Fs.read_text("demo.txt")?
+        assert saved2 == "   alpha\nbeta\n"
+    }
+}
+
+test "typo.std custom fuzzy picker callback, OnBufferEdit hook, and DaemonHub hello-world" {
+    provide { std.sys.MemFs } {
+        let reg = typo.std.ExtensionRegistry.new()
+        typo.std.register_hello_world_extension(mut reg)
+        reg.register_command(typo.std.CommandSpec {
+            name: "test.snippets"
+            title: "Snippets"
+            doc: "Open custom snippet picker"
+            category: "Extension"
+            run: ext_cmd_open_snippet_picker
+        })
+        reg.register_hook(typo.std.HookSpec {
+            kind: .OnBufferEdit
+            mode_filter: .None
+            run: ext_on_edit_hook
+        })
+
+        let s = Session.new_with_config_and_extensions(EditorConfig.default_config(), reg.clone_registry())
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 30 })
+
+        // Open custom picker via M-x test.snippets
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_ascii_text(mut s, "test.snippets")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        let p_snap = s.snapshot()
+        match p_snap.picker {
+            .Some(pv) => {
+                assert pv.title == "Snippets"
+                assert pv.rows.len() == 2
+            }
+            .None => assert false
+        }
+
+        // Filter to "Let" and confirm with Enter -> inserts "let x = 42\n"
+        type_ascii_text(mut s, "Let")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "let x = 42\n"
+        assert s.snapshot().status.message == "Inserted let snippet"
+
+        // Typing a character triggers OnBufferEdit hook safely
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(33)))
+        assert s.snapshot().status.message.starts_with("ext-edited:")
+
+        // DaemonHub also serves M-x hello-world popup to attached clients
+        let hub = DaemonHub.new_with_extensions(EditorConfig.default_config(), move reg, "tok")
+        hub.connect_client(1)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 30 })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        for ch in "hello-world".chars() {
+            let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+        }
+        let res = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let saw_popup = for del in res {
+            match del.msg {
+                typo.proto.ServerMsg.Frame(f) => {
+                    if f.hover is .Some(ov) {
+                        if ov.title == "Hello World" {
+                            break true
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            false
+        }
+        assert saw_popup
+    }
+}

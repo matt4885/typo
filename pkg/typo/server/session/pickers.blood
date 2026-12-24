@@ -54,6 +54,10 @@ priv fn close_picker_and_cancel(mut s: Session) {
         .Some(p) => is_async_picker_kind(p.kind)
         .None => false
     }
+    if s.active_ext_picker_id is .Some(prev_id) {
+        clear_ext_picker_entry(mut s, prev_id)
+        s.active_ext_picker_id = .None
+    }
     cancel_active_picker_search(mut s, was_async)
 }
 
@@ -150,6 +154,10 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
 priv fn open_command_palette(mut s: Session) {
     cancel_active_picker_search(mut s, false)
     let cmds = typo.core.builtin_commands()
+    let ext_cmds = s.extensions.command_infos()
+    for ec in move ext_cmds {
+        cmds.push(move ec)
+    }
     let cands: Vec<PickerCandidate> = []
     for c in cmds {
         let badge = s.keymap.binding_for_command(c.name) ?? ""
@@ -1016,6 +1024,17 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
     cancel_active_picker_search(mut s, is_async_picker_kind(p.kind))
     if p.selected_candidate_index() is .Some(cidx) {
         let cand = p.candidates[cidx]
+        if p.kind == .Extension {
+            let pid_opt = s.active_ext_picker_id
+            s.active_ext_picker_id = .None
+            if cand.ext_item_id is .Some(item_id) {
+                let item_owned = item_id.clone()
+                if pid_opt is .Some(pid) {
+                    run_extension_picker_by_id(mut s, pid, move item_owned)
+                }
+            }
+            return
+        }
         if cand.action_index is .Some(aidx) {
             apply_code_action_at(mut s, aidx)
             return

@@ -1,0 +1,144 @@
+namespace custom_typo.plugins
+
+// Capability-sandboxed (`caps: []`) user extensions built on `typo.std`.
+// Because `custom_typo.plugins` requests zero host capabilities in `package.blood`,
+// the Blood compiler enforces at compile time that none of these functions can perform
+// file I/O, network requests, env reads, or process spawning.
+
+priv fn word_count_command(mut ctx: typo.std.CmdCtx) {
+    let text = ctx.text()
+    let lines = ctx.line_count()
+    let bytes = ctx.byte_len()
+    let words: u64 = 0
+    let in_word = false
+    for ch in text.chars() {
+        let is_ws = ch == 32u32 || ch == 9u32 || ch == 10u32 || ch == 13u32
+        if is_ws {
+            in_word = false
+        } else if !in_word {
+            words = words + 1
+            in_word = true
+        }
+    }
+    let body = "Buffer: ${ctx.buffer_name()} (${ctx.language()})\nLines:  ${lines}\nWords:  ${words}\nBytes:  ${bytes}\n\nPress Esc or any key to dismiss."
+    ctx.show_popup("Word Count", body)
+    ctx.set_message("${lines} lines, ${words} words, ${bytes} bytes")
+}
+
+priv fn on_snippet_selected(move item_id: str, mut ctx: typo.std.CmdCtx) {
+    if item_id == "blood.fn" {
+        let _ = ctx.insert_at_cursors("pub fn example() -> () {\n    \n}\n")
+        ctx.set_message("Inserted Blood function snippet")
+    } else if item_id == "blood.struct" {
+        let _ = ctx.insert_at_cursors("pub struct Record {\n    pub name: str\n}\n")
+        ctx.set_message("Inserted Blood struct snippet")
+    } else if item_id == "blood.test" {
+        let _ = ctx.insert_at_cursors("test \"describes behavior\" {\n    assert true\n}\n")
+        ctx.set_message("Inserted Blood test snippet")
+    } else if item_id == "blood.match" {
+        let _ = ctx.insert_at_cursors("match value {\n    .Some(v) => v\n    .None => {}\n}\n")
+        ctx.set_message("Inserted Blood match snippet")
+    }
+}
+
+priv fn snippets_picker_command(mut ctx: typo.std.CmdCtx) {
+    let items: Vec<typo.std.PickerItem> = []
+    items.push(typo.std.PickerItem {
+        id: "blood.fn"
+        label: "Blood function"
+        detail: "pub fn example() -> ()"
+        badge: "blood"
+        preview: .Some("pub fn example() -> () {\n    \n}\n")
+    })
+    items.push(typo.std.PickerItem {
+        id: "blood.struct"
+        label: "Blood struct"
+        detail: "pub struct Record"
+        badge: "blood"
+        preview: .Some("pub struct Record {\n    pub name: str\n}\n")
+    })
+    items.push(typo.std.PickerItem {
+        id: "blood.test"
+        label: "Blood unit test"
+        detail: "test \"...\" { assert true }"
+        badge: "blood"
+        preview: .Some("test \"describes behavior\" {\n    assert true\n}\n")
+    })
+    items.push(typo.std.PickerItem {
+        id: "blood.match"
+        label: "Blood Option match"
+        detail: "match value { .Some(v) => ..., .None => ... }"
+        badge: "blood"
+        preview: .Some("match value {\n    .Some(v) => v\n    .None => {}\n}\n")
+    })
+    ctx.open_picker(typo.std.CustomPickerSpec {
+        id: "custom.snippets"
+        title: "Custom Blood Snippets (C-c s)"
+        items: move items
+        on_select: on_snippet_selected
+    })
+}
+
+priv fn trim_trailing_whitespace_hook(mut ctx: typo.std.CmdCtx) {
+    let text = ctx.text()
+    let lines = text.split("\n")
+    let out = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        if i > 0 {
+            out.push("\n")
+        }
+        let line = lines[i]
+        let bytes = std.bytes.of_str(line)
+        let end = bytes.len()
+        while end > 0 {
+            let b = bytes[end - 1]
+            if b == 32u8 || b == 9u8 {
+                end = end - 1
+            } else {
+                break
+            }
+        }
+        out.push(std.text.from_utf8_lossy(bytes.view_of()[0..end]))
+        i = i + 1
+    }
+    if out != text {
+        let _ = ctx.replace_range(0, ctx.byte_len(), out)
+    }
+}
+
+/// Register all sample capability-sandboxed extensions into a Typo `ExtensionRegistry`.
+pub fn register_all(mut reg: typo.std.ExtensionRegistry) {
+    typo.std.register_hello_world_extension(mut reg)
+    reg.bind_key("C-c H", "hello-world", "Hello World Popup")
+
+    reg.register_command(typo.std.CommandSpec {
+        name: "my.word-count"
+        title: "Word Count"
+        doc: "Show floating popup with line, word, and byte counts for the active buffer"
+        category: "Custom"
+        run: word_count_command
+    })
+    reg.bind_key("C-c w", "my.word-count", "Word Count")
+
+    reg.register_command(typo.std.CommandSpec {
+        name: "my.snippets"
+        title: "Insert Blood Snippet"
+        doc: "Open a custom floating fuzzy picker to insert Blood code snippets at point"
+        category: "Custom"
+        run: snippets_picker_command
+    })
+    reg.bind_key("C-c s", "my.snippets", "Blood Snippets")
+
+    reg.register_minor_mode(typo.std.MinorModeSpec {
+        name: "auto-trim"
+        badge: "trim"
+        doc: "Automatically strip trailing spaces and tabs before saving"
+        default_enabled: true
+    })
+    reg.register_hook(typo.std.HookSpec {
+        kind: .OnBeforeSave
+        mode_filter: .Some("auto-trim")
+        run: trim_trailing_whitespace_hook
+    })
+}

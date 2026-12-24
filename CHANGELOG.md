@@ -5,6 +5,11 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **`typo.std` Capability-Sandboxed Blood Extension SDK (Milestone 4.4)** (`pkg/typo/std/sdk.blood`, `pkg/typo/server/extensions.blood`, `examples/custom_typo/`):
+  - Added pure, zero-capability (`caps: []`) extension APIs in `typo.std`: `ExtensionRegistry`, `CmdCtx` (read helpers, undo-atomic edits, and typed `CmdEffect` actions), `CommandSpec`, `KeyBindingSpec`, `MinorModeSpec`, `HookSpec` (`OnBufferOpen`, `OnBeforeSave`, `OnAfterSave`, `OnBufferEdit` with optional minor-mode gating), `OverlaySpec`, and `CustomPickerSpec` / `PickerItem` (custom two-pane floating fuzzy pickers with live previews and `on_select` callbacks).
+  - Included a built-in proof-of-concept extension **`M-x hello-world`** (`typo.std.register_hello_world_extension`) enabled by default in `typo` that opens a native floating Helix-glass "Hello World" popup showing active buffer metadata and dismisses on `Esc` or any key.
+  - Wired `ExtensionRegistry` into `Session` and `DaemonHub` (merging extension commands and `mode.<name>` toggles into `M-x`, applying extension keybindings below user `config.toml` overrides, displaying active minor-mode `[badge]` tags on the statusline, firing re-entrancy-guarded lifecycle hooks, and supporting `DaemonOptions.extensions` in daemon mode).
+  - Exposed `typo.default_extensions()` and `typo.run_cli_with_extensions(args, move reg)` in `app/typo/main.blood`, and added the tested sample package [`examples/custom_typo/`](examples/custom_typo/) demonstrating a strictly `caps: []` plugin package (`custom_typo.plugins` with `hello-world`, `my.word-count`, `my.snippets` fuzzy picker, and `auto-trim` `OnBeforeSave` minor mode) composed into a custom `typo` binary.
 - TUI & editing ergonomics polish:
   - **2-Column Prefix-Hint Overflow Layout (`pkg/typo/tui/tui.blood`)**: `draw_prefix_hint` now automatically flows into 2 clickable columns whenever a prefix menu (like the 23-entry `C-x` menu) would overflow the viewport height, keeping every shortcut visible on standard 80×24 terminals.
   - **Smart Auto-Indent on `Enter` (`edit.newline`)**: carries over the current line's leading indentation and automatically indents one extra level after `{`, `(`, `[`, or `:` (multi-cursor safe).
