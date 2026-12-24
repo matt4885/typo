@@ -1,0 +1,1267 @@
+namespace typo.server
+
+@derive(Copy, Eq)
+priv enum CaseTransform {
+    Downcase
+    Upcase
+    Capitalize
+}
+
+priv struct QueryReplaceState {
+    is_regex: bool
+    pattern: str
+    replacement: str
+    scoped: bool
+    limit_end: u64
+    search_from: u64
+    current_match: Option<(u64, u64)>
+    replaced_count: u64
+    origin_sels: typo.core.Selections
+}
+
+// --- Shared helpers for line/region text transforms ---
+
+priv fn ec_slice_str(s: str, lo: u64, hi: u64) -> str {
+    let n = s.len()
+    let a = if lo > n { n } else { lo }
+    let b = if hi > n { n } else if hi < a { a } else { hi }
+    if a >= b {
+        return ""
+    }
+    let v: view str = s[a..b]
+    let buf = std.bytes.Bytes.with_capacity(b - a)
+    buf.push_str(v)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn ec_is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+priv fn ec_is_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+priv fn ec_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn ec_ascii_upper_byte(b: u8) -> u8 {
+    if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+}
+
+priv fn ec_transform_case_text(text: str, mode: CaseTransform) -> str {
+    let n = text.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let in_word = false
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b < 128u8 {
+            let is_alpha = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            let is_alnum = is_alpha || (b >= 48u8 && b <= 57u8)
+            match mode {
+                CaseTransform.Downcase => out.push_byte(ec_ascii_lower_byte(b))
+                CaseTransform.Upcase => out.push_byte(ec_ascii_upper_byte(b))
+                CaseTransform.Capitalize => {
+                    if is_alnum {
+                        if !in_word {
+                            out.push_byte(ec_ascii_upper_byte(b))
+                            in_word = true
+                        } else {
+                            out.push_byte(ec_ascii_lower_byte(b))
+                        }
+                    } else {
+                        out.push_byte(b)
+                        in_word = false
+                    }
+                }
+            }
+            i = i + 1
+        } else {
+            let next = std.text.next_grapheme(text, i)
+            let end_i = if next > i && next <= n { next } else { i + 1 }
+            let v: view str = text[i..end_i]
+            out.push_str(v)
+            in_word = true
+            i = end_i
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Resolve the inclusive `(start_line, end_line)` spanned by the active region, or `(0, lc - 1)`
+/// when no region is active.
+priv fn active_region_or_buffer_line_range(s: Session, pidx: u64, bidx: u64) -> (u64, u64, bool) {
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    let last_line = if lc > 0 { lc - 1 } else { 0 }
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    if prim.active && prim.start() < prim.end() {
+        let sl = rope.byte_to_line(prim.start()) ?? 0
+        let end_b = prim.end()
+        let el = rope.byte_to_line(end_b) ?? last_line
+        // If selection ends cleanly at column 0 of the following line, exclude that trailing empty line
+        let el_start = rope.line_to_byte(el) ?? 0
+        let final_el = if el > sl && end_b == el_start { el - 1 } else { el }
+        (sl, final_el, true)
+    } else {
+        (0u64, last_line, false)
+    }
+}
+
+priv fn line_range_bytes(rope: typo.core.Rope, start_line: u64, end_line: u64) -> (u64, u64) {
+    let lo = rope.line_to_byte(start_line) ?? 0
+    let hi = rope.line_end_byte(end_line) ?? rope.byte_len()
+    (lo, hi)
+}
+
+priv fn collect_lines_in_range(rope: typo.core.Rope, start_line: u64, end_line: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let l = start_line
+    while l <= end_line {
+        let ls = rope.line_to_byte(l) ?? 0
+        let le = rope.line_end_byte(l) ?? ls
+        out.push(rope.slice(ls, le) ?? "")
+        l = l + 1
+    }
+    out
+}
+
+priv fn apply_single_range_edit(
+    mut s: Session,
+    pidx: u64,
+    bidx: u64,
+    lo: u64,
+    hi: u64,
+    move replacement: str,
+    new_cursor_offset: u64,
+) -> bool needs { std.sys.Fs } {
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return false
+    }
+    let before = s.layout.panes[pidx].selections.clone_sels()
+    let after = typo.core.Selections.single(new_cursor_offset)
+    let cs = typo.core.ChangeSet.single(lo, hi, move replacement)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        _ => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+    }
+    ok
+}
+
+// --- 1. Language-aware Comment DWIM (M-;) ---
+
+/// Return the single-line comment prefix (without trailing space) for a buffer mode name.
+pub fn comment_prefix_for_lang(mode_name: str) -> str {
+    if mode_name == "python"
+        || mode_name == "shell"
+        || mode_name == "toml"
+        || mode_name == "yaml"
+        || mode_name == "ruby"
+        || mode_name == "makefile"
+        || mode_name == "dockerfile"
+    {
+        "#"
+    } else if mode_name == "sql" || mode_name == "lua" || mode_name == "haskell" {
+        "--"
+    } else if mode_name == "lisp" || mode_name == "scheme" || mode_name == "clojure" {
+        ";"
+    } else {
+        "//"
+    }
+}
+
+priv fn leading_indent_len(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && ec_is_ws_byte(line.byte(i)) {
+        i = i + 1
+    }
+    i
+}
+
+/// Toggle language-aware line comments across every selected line / cursor (`M-;`).
+priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let prefix = comment_prefix_for_lang(lang)
+    let prefix_sp = "${prefix} "
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    let last_line = if lc > 0 { lc - 1 } else { 0 }
+
+    // Collect unique sorted target line indices across all cursors/regions
+    let seen = Set.new<u64>()
+    let target_lines: Vec<u64> = []
+    for sel in s.layout.panes[pidx].selections.items {
+        let sl = rope.byte_to_line(sel.start()) ?? 0
+        let el = if sel.active && sel.start() < sel.end() {
+            let raw_el = rope.byte_to_line(sel.end()) ?? last_line
+            let el_s = rope.line_to_byte(raw_el) ?? 0
+            if raw_el > sl && sel.end() == el_s { raw_el - 1 } else { raw_el }
+        } else {
+            sl
+        }
+        let l = sl
+        while l <= el {
+            if seen.insert(l) {
+                target_lines.push(l)
+            }
+            l = l + 1
+        }
+    }
+    if target_lines.is_empty() {
+        return
+    }
+    target_lines.sort_by { a, b =>
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+
+    // Decide whether to uncomment (all non-blank lines already start with `prefix`) or comment
+    let has_non_blank = false
+    let all_commented = true
+    let min_indent: u64 = 1000000u64
+    for l in target_lines {
+        let ls = rope.line_to_byte(l) ?? 0
+        let le = rope.line_end_byte(l) ?? ls
+        let ltxt = rope.slice(ls, le) ?? ""
+        let ind = leading_indent_len(ltxt)
+        if ind < ltxt.len() {
+            has_non_blank = true
+            if ind < min_indent {
+                min_indent = ind
+            }
+            let rest = ec_slice_str(ltxt, ind, ltxt.len())
+            if !rest.starts_with(prefix) {
+                all_commented = false
+            }
+        }
+    }
+
+    let edits: Vec<typo.core.Edit> = []
+    let uncommenting = has_non_blank && all_commented
+    for l in target_lines {
+        let ls = rope.line_to_byte(l) ?? 0
+        let le = rope.line_end_byte(l) ?? ls
+        let ltxt = rope.slice(ls, le) ?? ""
+        let ind = leading_indent_len(ltxt)
+        if !has_non_blank {
+            // Single blank line: insert `// ` at line start
+            edits.push(typo.core.Edit { start: ls, end: ls, inserted: prefix_sp.clone() })
+        } else if ind >= ltxt.len() {
+            // Skip blank lines inside multi-line comment blocks
+        } else if uncommenting {
+            let rest = ec_slice_str(ltxt, ind, ltxt.len())
+            let del_len = if rest.starts_with(prefix_sp) { prefix_sp.len() } else { prefix.len() }
+            edits.push(typo.core.Edit { start: ls + ind, end: ls + ind + del_len, inserted: "" })
+        } else {
+            let insert_at = if min_indent <= ind { ls + min_indent } else { ls + ind }
+            edits.push(typo.core.Edit { start: insert_at, end: insert_at, inserted: prefix_sp.clone() })
+        }
+    }
+    if edits.is_empty() {
+        return
+    }
+    let before = s.layout.panes[pidx].selections.clone_sels()
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = before.map_through(cs, true)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        _ => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = if uncommenting {
+            "Uncommented ${target_lines.len()} line(s)"
+        } else {
+            "Commented ${target_lines.len()} line(s)"
+        }
+    }
+}
+
+// --- 2. Fill Paragraph (M-q) ---
+
+priv fn split_fill_prefix(line: str) -> (str, str) {
+    let ind = leading_indent_len(line)
+    let rest = ec_slice_str(line, ind, line.len())
+    let pfx_len: u64 = if rest.starts_with("/// ") {
+        4
+    } else if rest.starts_with("///") {
+        3
+    } else if rest.starts_with("//! ") {
+        4
+    } else if rest.starts_with("//!") {
+        3
+    } else if rest.starts_with("// ") {
+        3
+    } else if rest.starts_with("//") {
+        2
+    } else if rest.starts_with("# ") {
+        2
+    } else if rest.starts_with("#") && !rest.starts_with("##") {
+        1
+    } else if rest.starts_with("-- ") {
+        3
+    } else if rest.starts_with("--") {
+        2
+    } else if rest.starts_with("> ") {
+        2
+    } else if rest.starts_with(">") {
+        1
+    } else {
+        0
+    }
+    let full_pfx = ec_slice_str(line, 0, ind + pfx_len)
+    let body = ec_slice_str(line, ind + pfx_len, line.len()).trim()
+    (move full_pfx, move body)
+}
+
+/// Reflow words into lines bounded by `fill_column`, preserving `prefix` on every wrapped line.
+pub fn fill_words_with_prefix(words: Vec<str>, prefix: str, fill_column: u64) -> str {
+    if words.is_empty() {
+        return prefix.trim_end()
+    }
+    let width = if fill_column < 20 { 20u64 } else { fill_column }
+    let pfx_w = ui.tokens.str_width_with(prefix, .Unicode)
+    let out = ""
+    let cur = prefix.clone()
+    let cur_w = pfx_w
+    let first_in_line = true
+    for w in words {
+        let ww = ui.tokens.str_width_with(w, .Unicode)
+        if first_in_line {
+            cur.push(w)
+            cur_w = cur_w + ww
+            first_in_line = false
+        } else if cur_w + 1 + ww <= width {
+            cur.push(" ")
+            cur.push(w)
+            cur_w = cur_w + 1 + ww
+        } else {
+            if !out.is_empty() {
+                out.push("\n")
+            }
+            out.push(cur)
+            cur = "${prefix}${w}"
+            cur_w = pfx_w + ww
+        }
+    }
+    if !out.is_empty() {
+        out.push("\n")
+    }
+    out.push(cur)
+    out
+}
+
+priv fn split_ascii_words(text: str, mut out: Vec<str>) {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (text.byte(i) == 32u8 || text.byte(i) == 9u8 || text.byte(i) == 13u8 || text.byte(i) == 10u8) {
+            i = i + 1
+        }
+        let ws = i
+        while i < n && text.byte(i) != 32u8 && text.byte(i) != 9u8 && text.byte(i) != 13u8 && text.byte(i) != 10u8 {
+            i = i + 1
+        }
+        if i > ws {
+            out.push(ec_slice_str(text, ws, i))
+        }
+    }
+}
+
+priv fn run_fill_paragraph(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    if lc == 0 {
+        return
+    }
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    let (sl, el) = if prim.active && prim.start() < prim.end() {
+        let (a, b, _) = active_region_or_buffer_line_range(s, pidx, bidx)
+        (a, b)
+    } else {
+        let cur_line = rope.byte_to_line(prim.head) ?? 0
+        let cur_ls = rope.line_to_byte(cur_line) ?? 0
+        let cur_le = rope.line_end_byte(cur_line) ?? cur_ls
+        let cur_txt = rope.slice(cur_ls, cur_le) ?? ""
+        let (base_pfx, cur_body) = split_fill_prefix(cur_txt)
+        if cur_body.is_empty() {
+            s.message = "Nothing to fill on blank line"
+            return
+        }
+        let top = cur_line
+        while top > 0 {
+            let pls = rope.line_to_byte(top - 1) ?? 0
+            let ple = rope.line_end_byte(top - 1) ?? pls
+            let ptxt = rope.slice(pls, ple) ?? ""
+            let (ppfx, pbody) = split_fill_prefix(ptxt)
+            if pbody.is_empty() || ppfx != base_pfx {
+                break
+            }
+            top = top - 1
+        }
+        let bot = cur_line
+        while bot + 1 < lc {
+            let nls = rope.line_to_byte(bot + 1) ?? 0
+            let nle = rope.line_end_byte(bot + 1) ?? nls
+            let ntxt = rope.slice(nls, nle) ?? ""
+            let (npfx, nbody) = split_fill_prefix(ntxt)
+            if nbody.is_empty() || npfx != base_pfx {
+                break
+            }
+            bot = bot + 1
+        }
+        (top, bot)
+    }
+
+    let lines = collect_lines_in_range(rope, sl, el)
+    if lines.is_empty() {
+        return
+    }
+    let (pfx, _) = split_fill_prefix(lines[0])
+    let words: Vec<str> = []
+    for l in lines {
+        let (_, body) = split_fill_prefix(l)
+        split_ascii_words(body, mut words)
+    }
+    if words.is_empty() {
+        s.message = "Nothing to fill"
+        return
+    }
+    let filled = fill_words_with_prefix(words, pfx, s.config.fill_column)
+    let (lo, hi) = line_range_bytes(rope, sl, el)
+    let new_end = lo + filled.len()
+    if apply_single_range_edit(mut s, pidx, bidx, lo, hi, move filled, new_end) {
+        s.message = "Filled paragraph (col ${s.config.fill_column})"
+    }
+}
+
+// --- 3. Join Line (M-^), Case Transforms (M-l/u/c), Transpose (C-t), Open Line (C-o), Duplicate ---
+
+priv fn run_join_line(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    let cur_line = rope.byte_to_line(prim.head) ?? 0
+    if cur_line == 0 {
+        s.message = "Already on first line"
+        return
+    }
+    let prev_ls = rope.line_to_byte(cur_line - 1) ?? 0
+    let prev_le = rope.line_end_byte(cur_line - 1) ?? prev_ls
+    let prev_txt = rope.slice(prev_ls, prev_le) ?? ""
+    let cur_ls = rope.line_to_byte(cur_line) ?? prev_le
+    let cur_le = rope.line_end_byte(cur_line) ?? cur_ls
+    let cur_txt = rope.slice(cur_ls, cur_le) ?? ""
+
+    // Trim trailing spaces/tabs on previous line and leading spaces/tabs on current line
+    let prev_trim_end = prev_txt.len()
+    while prev_trim_end > 0 && ec_is_ws_byte(prev_txt.byte(prev_trim_end - 1)) {
+        prev_trim_end = prev_trim_end - 1
+    }
+    let cur_trim_start = leading_indent_len(cur_txt)
+    let del_start = prev_ls + prev_trim_end
+    let del_end = cur_ls + cur_trim_start
+    let need_space = prev_trim_end > 0 && cur_trim_start < cur_txt.len()
+    let ins = if need_space { " " } else { "" }
+    if apply_single_range_edit(mut s, pidx, bidx, del_start, del_end, move ins, del_start) {
+        s.message = "Joined line ${cur_line + 1} onto ${cur_line}"
+    }
+}
+
+priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let doc_len = rope.byte_len()
+    let before = s.layout.panes[pidx].selections.clone_sels()
+
+    let raw_ranges: Vec<(u64, u64)> = []
+    for sel in before.items {
+        if sel.active && sel.start() < sel.end() {
+            raw_ranges.push((sel.start(), sel.end()))
+        } else {
+            // Find next word from point (classic Emacs M-l / M-u / M-c)
+            let pos = sel.head
+            while pos < doc_len {
+                let ch = rope.slice(pos, rope.next_char_boundary(pos)) ?? ""
+                if !ch.is_empty() && ec_is_word_byte(ch.byte(0)) {
+                    break
+                }
+                let nx = rope.next_char_boundary(pos)
+                if nx <= pos { break }
+                pos = nx
+            }
+            let ws = pos
+            while pos < doc_len {
+                let ch = rope.slice(pos, rope.next_char_boundary(pos)) ?? ""
+                if ch.is_empty() || !ec_is_word_byte(ch.byte(0)) {
+                    break
+                }
+                let nx = rope.next_char_boundary(pos)
+                if nx <= pos { break }
+                pos = nx
+            }
+            if pos > ws {
+                raw_ranges.push((ws, pos))
+            }
+        }
+    }
+    if raw_ranges.is_empty() {
+        return
+    }
+    raw_ranges.sort_by { a, b =>
+        if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal }
+    }
+    let edits: Vec<typo.core.Edit> = []
+    let new_items: Vec<typo.core.Selection> = []
+    let prev_end: u64 = 0
+    let delta: i64 = 0
+    for r in raw_ranges {
+        let lo = if r.0 < prev_end { prev_end } else { r.0 }
+        let hi = r.1
+        if hi <= lo {
+            continue
+        }
+        let orig = rope.slice(lo, hi) ?? ""
+        let xform = ec_transform_case_text(orig, mode)
+        let new_end = (hi.to_i64() + delta + xform.len().to_i64() - (hi - lo).to_i64()).to_u64()
+        delta = delta + xform.len().to_i64() - (hi - lo).to_i64()
+        edits.push(typo.core.Edit { start: lo, end: hi, inserted: move xform })
+        new_items.push(typo.core.Selection.caret(new_end))
+        prev_end = hi
+    }
+    if edits.is_empty() {
+        return
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = typo.core.Selections.normalize(move new_items, before.primary)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        _ => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = match mode {
+            CaseTransform.Downcase => "Downcased"
+            CaseTransform.Upcase => "Upcased"
+            CaseTransform.Capitalize => "Capitalized"
+        }
+    }
+}
+
+priv fn run_transpose_chars(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    let line = rope.byte_to_line(prim.head) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    let pos = prim.head
+    if le <= ls {
+        return
+    }
+    // Classic Emacs C-t: at end-of-line, transpose the last two graphemes on the line
+    let pivot = if pos >= le {
+        rope.prev_grapheme_boundary(le)
+    } else {
+        pos
+    }
+    if pivot <= ls || pivot >= le {
+        return
+    }
+    let left_start = rope.prev_grapheme_boundary(pivot)
+    let right_end = rope.next_grapheme_boundary(pivot)
+    if left_start < ls || right_end > le || left_start >= pivot || right_end <= pivot {
+        return
+    }
+    let g_left = rope.slice(left_start, pivot) ?? ""
+    let g_right = rope.slice(pivot, right_end) ?? ""
+    let swapped = "${g_right}${g_left}"
+    let _ = apply_single_range_edit(mut s, pidx, bidx, left_start, right_end, move swapped, right_end)
+}
+
+priv fn run_open_line(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let before = s.layout.panes[pidx].selections.clone_sels()
+    let edits: Vec<typo.core.Edit> = []
+    let after_items: Vec<typo.core.Selection> = []
+    let inserted_before: u64 = 0
+    for sel in before.items {
+        edits.push(typo.core.Edit { start: sel.head, end: sel.head, inserted: "\n" })
+        // Keep cursor BEFORE the newly inserted newline!
+        after_items.push(typo.core.Selection.caret(sel.head + inserted_before))
+        inserted_before = inserted_before + 1
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = typo.core.Selections.normalize(move after_items, before.primary)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        _ => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = ""
+    }
+}
+
+priv fn run_duplicate_line(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    if prim.active && prim.start() < prim.end() {
+        let txt = rope.slice(prim.start(), prim.end()) ?? ""
+        let ins_at = prim.end()
+        let new_cur = ins_at + txt.len()
+        if apply_single_range_edit(mut s, pidx, bidx, ins_at, ins_at, move txt, new_cur) {
+            s.message = "Duplicated region"
+        }
+        return
+    }
+    let line = rope.byte_to_line(prim.head) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    let ltxt = rope.slice(ls, le) ?? ""
+    let col_off = if prim.head >= ls { prim.head - ls } else { 0 }
+    let ins = "\n${ltxt}"
+    let new_cur = le + 1 + col_off
+    if apply_single_range_edit(mut s, pidx, bidx, le, le, move ins, new_cur) {
+        s.message = "Duplicated line"
+    }
+}
+
+// --- 4. Line Processing: Sort, Reverse, Deduplicate, Delete Trailing Whitespace, Align Regexp ---
+
+priv fn run_sort_lines(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let (sl, el, _) = active_region_or_buffer_line_range(s, pidx, bidx)
+    let lines = collect_lines_in_range(rope, sl, el)
+    if lines.len() <= 1 {
+        s.message = "Nothing to sort"
+        return
+    }
+    lines.sort_by { a, b =>
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+    let joined = std.text.join(lines, "\n")
+    let (lo, hi) = line_range_bytes(rope, sl, el)
+    if apply_single_range_edit(mut s, pidx, bidx, lo, hi, move joined, lo) {
+        s.message = "Sorted ${lines.len()} line(s)"
+    }
+}
+
+priv fn run_reverse_lines(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let (sl, el, _) = active_region_or_buffer_line_range(s, pidx, bidx)
+    let lines = collect_lines_in_range(rope, sl, el)
+    if lines.len() <= 1 {
+        s.message = "Nothing to reverse"
+        return
+    }
+    let rev: Vec<str> = []
+    let i = lines.len()
+    while i > 0 {
+        i = i - 1
+        rev.push(lines[i].clone())
+    }
+    let joined = std.text.join(rev, "\n")
+    let (lo, hi) = line_range_bytes(rope, sl, el)
+    if apply_single_range_edit(mut s, pidx, bidx, lo, hi, move joined, lo) {
+        s.message = "Reversed ${lines.len()} line(s)"
+    }
+}
+
+priv fn run_delete_duplicate_lines(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let (sl, el, _) = active_region_or_buffer_line_range(s, pidx, bidx)
+    let lines = collect_lines_in_range(rope, sl, el)
+    let seen = Set.new<str>()
+    let kept: Vec<str> = []
+    let removed: u64 = 0
+    for l in lines {
+        if seen.insert(l.clone()) {
+            kept.push(l.clone())
+        } else {
+            removed = removed + 1
+        }
+    }
+    if removed == 0 {
+        s.message = "No duplicate lines found"
+        return
+    }
+    let joined = std.text.join(kept, "\n")
+    let (lo, hi) = line_range_bytes(rope, sl, el)
+    if apply_single_range_edit(mut s, pidx, bidx, lo, hi, move joined, lo) {
+        s.message = "Deleted ${removed} duplicate line(s)"
+    }
+}
+
+priv fn run_delete_trailing_whitespace(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let (sl, el, _) = active_region_or_buffer_line_range(s, pidx, bidx)
+    let edits: Vec<typo.core.Edit> = []
+    let cleaned_lines: u64 = 0
+    let l = sl
+    while l <= el {
+        let ls = rope.line_to_byte(l) ?? 0
+        let le = rope.line_end_byte(l) ?? ls
+        let ltxt = rope.slice(ls, le) ?? ""
+        let trimmed_len = ltxt.len()
+        while trimmed_len > 0 && ec_is_ws_byte(ltxt.byte(trimmed_len - 1)) {
+            trimmed_len = trimmed_len - 1
+        }
+        if trimmed_len < ltxt.len() {
+            edits.push(typo.core.Edit { start: ls + trimmed_len, end: le, inserted: "" })
+            cleaned_lines = cleaned_lines + 1
+        }
+        l = l + 1
+    }
+    if edits.is_empty() {
+        s.message = "No trailing whitespace found"
+        return
+    }
+    let before = s.layout.panes[pidx].selections.clone_sels()
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = before.map_through(cs, true)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        _ => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = "Stripped trailing whitespace on ${cleaned_lines} line(s)"
+    }
+}
+
+priv fn run_align_regexp(mut s: Session, pattern: str) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    if pattern.is_empty() {
+        s.message = "Align cancelled (empty pattern)"
+        return
+    }
+    let matcher_opt: Option<regex.Matcher> = try {
+        .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+    let matcher = match move matcher_opt {
+        .Some(m) => m
+        .None => {
+            s.message = "Invalid regex: ${pattern}"
+            return
+        }
+    }
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    let (sl, el) = if prim.active && prim.start() < prim.end() {
+        let (a, b, _) = active_region_or_buffer_line_range(s, pidx, bidx)
+        (a, b)
+    } else {
+        // Align contiguous non-blank block around point
+        let cur_line = rope.byte_to_line(prim.head) ?? 0
+        let top = cur_line
+        while top > 0 {
+            let pls = rope.line_to_byte(top - 1) ?? 0
+            let ple = rope.line_end_byte(top - 1) ?? pls
+            if (rope.slice(pls, ple) ?? "").trim().is_empty() { break }
+            top = top - 1
+        }
+        let bot = cur_line
+        while bot + 1 < lc {
+            let nls = rope.line_to_byte(bot + 1) ?? 0
+            let nle = rope.line_end_byte(bot + 1) ?? nls
+            if (rope.slice(nls, nle) ?? "").trim().is_empty() { break }
+            bot = bot + 1
+        }
+        (top, bot)
+    }
+
+    let lines = collect_lines_in_range(rope, sl, el)
+    let match_cols: Vec<Option<(u64, u64)>> = []
+    let max_col: u64 = 0
+    let matched_count: u64 = 0
+    for l in lines {
+        let hits = regex.find_all(matcher, l)
+        if hits.len() > 0 {
+            let hit_byte = hits[0].lo
+            // Trim spaces immediately preceding match so re-aligning shrinks extra padding too
+            let trim_b = hit_byte
+            while trim_b > 0 && l.byte(trim_b - 1) == 32u8 {
+                trim_b = trim_b - 1
+            }
+            let prefix_txt = ec_slice_str(l, 0, trim_b)
+            let w = ui.tokens.str_width_with(prefix_txt, .Unicode)
+            let target_w = if trim_b > 0 { w + 1 } else { w }
+            if target_w > max_col {
+                max_col = target_w
+            }
+            match_cols.push(.Some((trim_b, hit_byte)))
+            matched_count = matched_count + 1
+        } else {
+            match_cols.push(.None)
+        }
+    }
+    if matched_count < 2 {
+        s.message = "Align: need at least 2 matching lines"
+        return
+    }
+
+    let aligned: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        match match_cols[i] {
+            .Some((trim_b, hit_b)) => {
+                let left = ec_slice_str(l, 0, trim_b)
+                let right = ec_slice_str(l, hit_b, l.len())
+                let lw = ui.tokens.str_width_with(left, .Unicode)
+                let pad = if max_col > lw { max_col - lw } else { 0 }
+                let spaces = std.text.repeat(" ", pad)
+                aligned.push("${left}${spaces}${right}")
+            }
+            .None => aligned.push(l.clone())
+        }
+        i = i + 1
+    }
+    let joined = std.text.join(aligned, "\n")
+    let (lo, hi) = line_range_bytes(rope, sl, el)
+    if apply_single_range_edit(mut s, pidx, bidx, lo, hi, move joined, lo) {
+        s.message = "Aligned ${matched_count} line(s) on /${pattern}/"
+    }
+}
+
+// --- 5. Interactive Query-Replace (M-% and C-M-%) ---
+
+priv fn open_query_replace_prompt(mut s: Session, is_regex: bool) {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let lbl = if is_regex { "Query replace regexp: " } else { "Query replace: " }
+    let kind = if is_regex { PromptKind.QueryReplaceRegexPattern } else { PromptKind.QueryReplacePattern }
+    s.prompt = .Some(PromptState { kind: kind, label: lbl, input: "", cursor: 0 })
+}
+
+priv fn advance_query_replace_to_replacement_prompt(mut s: Session, pattern: str, is_regex: bool) {
+    if pattern.is_empty() {
+        s.message = "Query replace cancelled (empty pattern)"
+        return
+    }
+    if is_regex {
+        let ok = try {
+            let _ = regex.Matcher.compile(pattern, regex.CompileOptions {})?
+            true
+        } catch {
+            regex.Refused { .. } => false
+        }
+        if !ok {
+            s.message = "Invalid regex: ${pattern}"
+            return
+        }
+    }
+    s.pending_qr_pattern = pattern.clone()
+    s.pending_qr_regex = is_regex
+    let prefix = if is_regex { "Replace regexp" } else { "Replace" }
+    s.prompt = .Some(PromptState {
+        kind: .QueryReplaceReplacement
+        label: "${prefix} '${pattern}' with: "
+        input: ""
+        cursor: 0
+    })
+}
+
+priv fn find_next_qr_match(
+    rope: typo.core.Rope,
+    is_regex: bool,
+    pattern: str,
+    from: u64,
+    scoped: bool,
+    limit_end: u64,
+) -> Option<(u64, u64)> {
+    let doc_len = rope.byte_len()
+    let cap = if scoped && limit_end < doc_len { limit_end } else { doc_len }
+    if from >= cap || pattern.is_empty() {
+        return .None
+    }
+    let hay = rope.slice(from, cap) ?? ""
+    if is_regex {
+        let m_opt: Option<regex.Matcher> = try { .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?) } catch { regex.Refused { .. } => .None }
+        if m_opt is .Some(m) {
+            let hits = regex.find_all(m, hay)
+            let hi_idx: u64 = 0
+            while hi_idx < hits.len() {
+                let sp = hits[hi_idx]
+                if sp.hi > sp.lo {
+                    return .Some((from + sp.lo, from + sp.hi))
+                }
+                hi_idx = hi_idx + 1
+            }
+        }
+        .None
+    } else {
+        let idx_opt: Option<u64> = try { .Some(std.text.find(hay, pattern)?) } catch { NotFound => .None }
+        match idx_opt {
+            .Some(rel) => .Some((from + rel, from + rel + pattern.len()))
+            .None => .None
+        }
+    }
+}
+
+priv fn qr_prompt_message(qr: QueryReplaceState) -> str {
+    let kind_lbl = if qr.is_regex { "Query replace regexp" } else { "Query replace" }
+    "${kind_lbl} '${qr.pattern}' -> '${qr.replacement}' (y/Space replace, n skip, ! all, . once, q/Esc quit)"
+}
+
+priv fn begin_query_replace(mut s: Session, replacement: str) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let rope = s.buffers[bidx].rope
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    let scoped = prim.active && prim.start() < prim.end()
+    let start_pos = if scoped { prim.start() } else { prim.head }
+    let limit_end = if scoped { prim.end() } else { rope.byte_len() }
+    let pat = s.pending_qr_pattern.clone()
+    let is_rx = s.pending_qr_regex
+
+    let first_hit = find_next_qr_match(rope, is_rx, pat, start_pos, scoped, limit_end)
+    match first_hit {
+        .None => {
+            s.message = "No matches for '${pat}'"
+        }
+        .Some((ms, me)) => {
+            let origin = s.layout.panes[pidx].selections.clone_sels()
+            s.layout.panes[pidx].selections = typo.core.Selections {
+                items: [typo.core.Selection { anchor: ms, head: me, active: true, sticky_col: 0 }]
+                primary: 0
+            }
+            ensure_cursor_visible(mut s)
+            let qr = QueryReplaceState {
+                is_regex: is_rx
+                pattern: move pat
+                replacement: replacement.clone()
+                scoped: scoped
+                limit_end: limit_end
+                search_from: ms
+                current_match: .Some((ms, me))
+                replaced_count: 0
+                origin_sels: move origin
+            }
+            s.message = qr_prompt_message(qr)
+            s.query_replace = .Some(move qr)
+        }
+    }
+}
+
+priv fn advance_qr_state(mut s: Session, move qr: QueryReplaceState, next_from: u64) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let rope = s.buffers[bidx].rope
+    let next_hit = find_next_qr_match(rope, qr.is_regex, qr.pattern, next_from, qr.scoped, qr.limit_end)
+    match next_hit {
+        .None => {
+            let cnt = qr.replaced_count
+            s.layout.panes[pidx].selections.collapse_to_primary()
+            s.query_replace = .None
+            s.message = "Replaced ${cnt} occurrence(s)"
+        }
+        .Some((ms, me)) => {
+            qr.search_from = ms
+            qr.current_match = .Some((ms, me))
+            s.layout.panes[pidx].selections = typo.core.Selections {
+                items: [typo.core.Selection { anchor: ms, head: me, active: true, sticky_col: 0 }]
+                primary: 0
+            }
+            ensure_cursor_visible(mut s)
+            s.message = qr_prompt_message(qr)
+            s.query_replace = .Some(move qr)
+        }
+    }
+}
+
+priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    let qr = match std.mem.take(mut s.query_replace) {
+        .Some(q) => q
+        .None => return
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+
+    // Quit: q, Esc, C-g, Enter
+    if key == typo.core.KeyEvent.char_key(113)
+        || key == typo.core.KeyEvent.plain(.Escape)
+        || key == typo.core.KeyEvent.ctrl(103)
+        || key == typo.core.KeyEvent.plain(.Enter)
+    {
+        let cnt = qr.replaced_count
+        s.layout.panes[pidx].selections.collapse_to_primary()
+        s.message = "Replaced ${cnt} occurrence(s)"
+        return
+    }
+
+    let (ms, me) = match qr.current_match {
+        .Some(pair) => pair
+        .None => {
+            s.message = "Replaced ${qr.replaced_count} occurrence(s)"
+            return
+        }
+    }
+
+    // Replace one (`y` or `Space`) or replace one & exit (`.`)
+    if key == typo.core.KeyEvent.char_key(121)
+        || key == typo.core.KeyEvent.char_key(32)
+        || key == typo.core.KeyEvent.char_key(46)
+    {
+        let stop_after = key == typo.core.KeyEvent.char_key(46)
+        let rep = qr.replacement.clone()
+        let old_len = me - ms
+        let new_len = rep.len()
+        let next_pos = ms + new_len
+        if apply_single_range_edit(mut s, pidx, bidx, ms, me, move rep, next_pos) {
+            qr.replaced_count = qr.replaced_count + 1
+            if qr.scoped {
+                let adj = qr.limit_end.to_i64() + new_len.to_i64() - old_len.to_i64()
+                qr.limit_end = if adj < 0 { 0u64 } else { adj.to_u64() }
+            }
+        }
+        if stop_after {
+            s.message = "Replaced ${qr.replaced_count} occurrence(s)"
+            return
+        }
+        advance_qr_state(mut s, move qr, next_pos)
+        return
+    }
+
+    // Skip (`n`, Backspace, Delete)
+    if key == typo.core.KeyEvent.char_key(110)
+        || key == typo.core.KeyEvent.plain(.Backspace)
+        || key == typo.core.KeyEvent.plain(.Delete)
+    {
+        let next_from = if me > ms { me } else { s.buffers[bidx].rope.next_char_boundary(ms) }
+        advance_qr_state(mut s, move qr, next_from)
+        return
+    }
+
+    // Replace all remaining (`!`) in one atomic ChangeSet!
+    if key == typo.core.KeyEvent.char_key(33) {
+        let rope = s.buffers[bidx].rope
+        let cap = if qr.scoped && qr.limit_end < rope.byte_len() { qr.limit_end } else { rope.byte_len() }
+        let edits: Vec<typo.core.Edit> = []
+        let scan = ms
+        while scan < cap {
+            match find_next_qr_match(rope, qr.is_regex, qr.pattern, scan, qr.scoped, cap) {
+                .Some((hs, he)) => {
+                    edits.push(typo.core.Edit { start: hs, end: he, inserted: qr.replacement.clone() })
+                    scan = if he > hs { he } else { rope.next_char_boundary(hs) }
+                }
+                .None => break
+            }
+        }
+        let added = edits.len()
+        if added > 0 {
+            let before = s.layout.panes[pidx].selections.clone_sels()
+            let cs = typo.core.ChangeSet { edits: move edits }
+            let after = typo.core.Selections.single(ms).map_through(cs, true)
+            let ok = try {
+                s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+                true
+            } catch {
+                _ => false
+            }
+            if ok {
+                let bid = s.buffers[bidx].id
+                let active_pid = s.layout.active
+                s.layout.panes[pidx].selections = move after
+                clamp_sibling_panes(mut s, bid, active_pid)
+                mark_buffer_mutated(mut s, bidx)
+                ensure_cursor_visible(mut s)
+                qr.replaced_count = qr.replaced_count + added
+            }
+        }
+        s.message = "Replaced ${qr.replaced_count} occurrence(s)"
+        return
+    }
+
+    // Unknown key: keep query-replace active and remind the user of valid keys
+    s.message = qr_prompt_message(qr)
+    s.query_replace = .Some(move qr)
+}
+
+// --- 6. Keyboard Macros (C-x (, C-x ), C-x e) ---
+
+priv const MAX_MACRO_KEYS: u64 = 4096
+
+priv fn start_macro_recording(mut s: Session) {
+    if s.macro_recording {
+        s.message = "Already recording keyboard macro (C-x ) to finish)"
+        return
+    }
+    s.macro_recording = true
+    s.macro_buffer.clear()
+    s.macro_repeat_e_armed = false
+    s.message = "Defining keyboard macro... (C-x ) to end)"
+}
+
+priv fn stop_macro_recording(mut s: Session) {
+    if !s.macro_recording {
+        s.message = "Not currently defining a keyboard macro"
+        return
+    }
+    s.macro_recording = false
+    // Strip the trailing `C-x )` chord that triggered `macro.stop`
+    if s.macro_buffer.len() >= 2 {
+        let n = s.macro_buffer.len()
+        if s.macro_buffer[n - 2] == typo.core.KeyEvent.ctrl(120)
+            && s.macro_buffer[n - 1] == typo.core.KeyEvent.char_key(41)
+        {
+            let _ = s.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
+            let _ = s.macro_buffer.pop() ?? typo.core.KeyEvent.plain(.Escape)
+        }
+    }
+    let saved: Vec<typo.core.KeyEvent> = []
+    for k in s.macro_buffer {
+        saved.push(k)
+    }
+    let count = saved.len()
+    s.last_macro = move saved
+    s.macro_buffer.clear()
+    s.message = "Keyboard macro defined (${count} key(s) — press C-x e to play)"
+}
+
+priv fn play_last_macro(mut s: Session) needs { std.sys.Fs } {
+    if s.macro_playing {
+        s.message = "Cannot recursively invoke keyboard macro"
+        return
+    }
+    if s.macro_recording {
+        s.message = "Finish recording macro first (C-x )) before playing"
+        return
+    }
+    if s.last_macro.is_empty() {
+        s.message = "No keyboard macro defined yet (record with C-x ( ... C-x ))"
+        return
+    }
+    let keys_copy: Vec<typo.core.KeyEvent> = []
+    for k in s.last_macro {
+        keys_copy.push(k)
+    }
+    s.macro_playing = true
+    for k in keys_copy {
+        if s.closed {
+            break
+        }
+        handle_key(mut s, k)
+    }
+    s.macro_playing = false
+    s.macro_repeat_e_armed = true
+    s.message = "Macro executed (press e to repeat)"
+}

@@ -1,0 +1,191 @@
+namespace typo.server
+
+priv fn run_mx_cmd(mut s: Session, cmd_name: str) needs { std.sys.Fs } {
+    let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+    let _ = s.step(typo.proto.ClientEvent.Paste(cmd_name.clone()))
+    let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+}
+
+test "M-; comment-dwim toggles language-aware comments across regions and undoes atomically" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood", "fn f() {\n    let a = 1\n    let b = 2\n}\n")?
+        std.sys.write_text("demo.py", "x = 1\ny = 2\n")?
+
+        let s = Session.new()
+        s.open_file("demo.blood")?
+        // Move to line 2, set mark, move down to end of line 3, press M-;
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(59)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "fn f() {\n    // let a = 1\n    // let b = 2\n}\n"
+
+        // Press M-; again -> uncomments cleanly
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(59)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "fn f() {\n    let a = 1\n    let b = 2\n}\n"
+
+        // Single undo restores commented state
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "fn f() {\n    // let a = 1\n    // let b = 2\n}\n"
+
+        // Python file uses `# `
+        s.open_file("demo.py")?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(59)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "# x = 1\ny = 2\n"
+    }
+}
+
+test "M-q fill-paragraph reflows doc comments and prose to fill_column" {
+    provide { std.sys.MemFs } {
+        let cfg = EditorConfig.default_config()
+        cfg.fill_column = 32
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Paste("/// alpha beta gamma delta\n/// epsilon zeta eta\n\nkeep separate\n"))
+        // Move to top of buffer and press M-q
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(113)))
+        let out = s.buffers[s.active_buffer_index()].rope.to_str()
+        assert out == "/// alpha beta gamma delta\n/// epsilon zeta eta\n\nkeep separate\n"
+
+        // Now tighten fill_column to 22 and reflow again
+        s.config.fill_column = 22
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(113)))
+        let out2 = s.buffers[s.active_buffer_index()].rope.to_str()
+        assert out2 == "/// alpha beta gamma\n/// delta epsilon zeta\n/// eta\n\nkeep separate\n"
+    }
+}
+
+test "M-^ join-line, M-l/u/c case transforms, C-t transpose, C-o open-line, and duplicate-line" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Paste("hello   \n   world"))
+        // Cursor is on line 2 -> M-^ joins onto line 1 with single space
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(94)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "hello world"
+
+        // Move to start: M-u upcases `hello`, M-c capitalizes `world`, M-b M-l downcases `world`
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(117)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "HELLO world"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(99)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "HELLO World"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(98)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(108)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "HELLO world"
+
+        // C-t at end of line swaps last two chars (`ld` -> `dl`)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(116)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "HELLO wordl"
+
+        // C-o inserts newline after point while leaving cursor before newline
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(111)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "\nHELLO wordl"
+        assert s.snapshot().status.cursor.line == 1
+        assert s.snapshot().status.cursor.col == 1
+
+        // Move to line 2 and run edit.duplicate-line
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        run_mx_cmd(mut s, "edit.duplicate-line")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "\nHELLO wordl\nHELLO wordl"
+    }
+}
+
+test "sort-lines, reverse-lines, delete-duplicate-lines, delete-trailing-whitespace, and align-regexp" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Paste("cherry  \napple\t\nbanana\napple\t"))
+
+        run_mx_cmd(mut s, "edit.delete-trailing-whitespace")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "cherry\napple\nbanana\napple"
+
+        run_mx_cmd(mut s, "edit.delete-duplicate-lines")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "cherry\napple\nbanana"
+
+        run_mx_cmd(mut s, "edit.sort-lines")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "apple\nbanana\ncherry"
+
+        run_mx_cmd(mut s, "edit.reverse-lines")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "cherry\nbanana\napple"
+
+        // Align regexp on `=`
+        let s2 = Session.new()
+        let _ = s2.step(typo.proto.ClientEvent.Paste("a = 1\nlonger_name = 2\nxy = 3"))
+        run_mx_cmd(mut s2, "edit.align-regexp")
+        let _ = s2.step(typo.proto.ClientEvent.Paste("="))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "a           = 1\nlonger_name = 2\nxy          = 3"
+    }
+}
+
+test "M-% query-replace and C-M-% regex query-replace support y, n, !, and atomic undo" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Paste("foo one foo two foo three foo"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+
+        // M-% -> pattern `foo` -> replacement `bar`
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(37)))
+        let _ = s.step(typo.proto.ClientEvent.Paste("foo"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s.step(typo.proto.ClientEvent.Paste("bar"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        // Replace 1st (`y`), skip 2nd (`n`), replace all remaining (`!`)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(121)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(110)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(33)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "bar one foo two bar three bar"
+
+        // Single undo reverts the `!` replace-all batch atomically!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "bar one foo two foo three foo"
+
+        // Regex query-replace (C-M-%): replace `[0-9]+` with `N` via `!`
+        let s2 = Session.new()
+        let _ = s2.step(typo.proto.ClientEvent.Paste("item 10, item 205, item 3"))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_meta(37)))
+        let _ = s2.step(typo.proto.ClientEvent.Paste("[0-9]+"))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s2.step(typo.proto.ClientEvent.Paste("N"))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(33)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "item N, item N, item N"
+    }
+}
+
+test "keyboard macros C-x ( ... C-x ) record, show [REC], play with C-x e, and repeat with e" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Paste("one\ntwo\nthree\nfour"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+
+        // Start recording: C-x (
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(40)))
+        assert s.snapshot().status.mode_name.contains("[REC]")
+
+        // Record: C-a `- ` C-n
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(97)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(45)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(32)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+
+        // Stop recording: C-x )
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(41)))
+        assert !s.snapshot().status.mode_name.contains("[REC]")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "- one\ntwo\nthree\nfour"
+
+        // Replay with C-x e, then press `e` twice more to repeat!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(101)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(101)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(101)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "- one\n- two\n- three\n- four"
+    }
+}

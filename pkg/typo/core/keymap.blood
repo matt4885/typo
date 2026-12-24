@@ -414,9 +414,19 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.ctrl(95), "edit.undo", "Undo")                          // C-_
     km.bind(KeyEvent.ctrl_meta(47), "edit.redo", "Redo")                     // C-M-/
     km.bind(KeyEvent.ctrl_meta(95), "edit.redo", "Redo")                     // C-M-_
+    km.bind(KeyEvent.meta(59), "edit.comment-dwim", "Comment / uncomment")   // M-;
+    km.bind(KeyEvent.meta(113), "edit.fill-paragraph", "Fill paragraph")     // M-q
+    km.bind(KeyEvent.meta(94), "edit.join-line", "Join line")                // M-^
+    km.bind(KeyEvent.meta(108), "edit.downcase-word", "Downcase word")       // M-l
+    km.bind(KeyEvent.meta(117), "edit.upcase-word", "Upcase word")           // M-u
+    km.bind(KeyEvent.meta(99), "edit.capitalize-word", "Capitalize word")    // M-c
+    km.bind(KeyEvent.ctrl(116), "edit.transpose-chars", "Transpose chars")   // C-t
+    km.bind(KeyEvent.ctrl(111), "edit.open-line", "Open line")               // C-o
 
     // Command palette, search, xref & cancel
     km.bind(KeyEvent.meta(120), "editor.command-palette", "Command palette") // M-x
+    km.bind(KeyEvent.meta(37), "search.query-replace", "Query replace")      // M-%
+    km.bind(KeyEvent.ctrl_meta(37), "search.query-replace-regex", "Query replace regex") // C-M-%
     km.bind(KeyEvent.meta(46), "lsp.definition", "Goto definition")          // M-.
     km.bind(KeyEvent.meta(44), "lsp.jump-back", "Jump back")                 // M-,
     km.bind(KeyEvent.meta(47), "lsp.complete", "Complete at point")          // M-/
@@ -467,6 +477,9 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.char_key(117), KeyBinding.Command { name: "edit.undo", title: "Undo" })
     cx.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
     cx.insert(KeyEvent.char_key(96), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
+    cx.insert(KeyEvent.char_key(40), KeyBinding.Command { name: "macro.start", title: "Start macro" })
+    cx.insert(KeyEvent.char_key(41), KeyBinding.Command { name: "macro.stop", title: "Stop macro" })
+    cx.insert(KeyEvent.char_key(101), KeyBinding.Command { name: "macro.call-last", title: "Call last macro" })
     cx.insert(KeyEvent.ctrl(99), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
     km.bind_prefix(KeyEvent.ctrl(120), "Global (C-x)", move cx)
 

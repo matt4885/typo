@@ -25,6 +25,7 @@ pub struct EditorConfig {
     pub line_numbers: typo.proto.LineNumbers = .Absolute
     pub invalid_line_numbers: Option<str> = .None
     pub scroll_lines: u64 = 3
+    pub fill_column: u64 = 80
     pub git_gutter: bool = true
     pub soft_wrap: bool = false
     pub auto_complete: bool = true
@@ -91,6 +92,7 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         line_numbers: .Absolute
         invalid_line_numbers: .None
         scroll_lines: 3
+        fill_column: 80
         git_gutter: true
         soft_wrap: false
         auto_complete: true
@@ -186,6 +188,8 @@ scrolloff = 3
 # Line numbers: "absolute" | "relative" | "none"
 line_numbers = "absolute"
 scroll_lines = 3
+# Column width used by `M-q` (fill-paragraph):
+fill_column = 80
 git_gutter = true
 # Soft-wrap long lines at the pane width instead of scrolling horizontally:
 soft_wrap = false
@@ -272,6 +276,11 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         if ed.get_int("scroll_lines") is .Some(sl) {
             if sl > 0 && sl <= 20 {
                 base.scroll_lines = sl.to_u64()
+            }
+        }
+        if ed.get_int("fill_column") is .Some(fc) {
+            if fc >= 20 && fc <= 240 {
+                base.fill_column = fc.to_u64()
             }
         }
         if ed.get_bool("git_gutter") is .Some(gg) {

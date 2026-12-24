@@ -534,6 +534,18 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     }
                     start_compile_command(mut s, pr.input, cwd)
                 }
+                PromptKind.AlignRegexp => {
+                    run_align_regexp(mut s, pr.input)
+                }
+                PromptKind.QueryReplacePattern => {
+                    advance_query_replace_to_replacement_prompt(mut s, pr.input, false)
+                }
+                PromptKind.QueryReplaceRegexPattern => {
+                    advance_query_replace_to_replacement_prompt(mut s, pr.input, true)
+                }
+                PromptKind.QueryReplaceReplacement => {
+                    begin_query_replace(mut s, pr.input)
+                }
             }
         }
         return

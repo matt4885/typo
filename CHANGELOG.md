@@ -5,6 +5,13 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- High-value Emacs daily-driver commands and keyboard macros (`pkg/typo/server/emacs_cmds.blood`):
+  - **Interactive Query-Replace (`M-%` / `C-M-%`)**: `search.query-replace` and `search.query-replace-regex` supporting `y`/`Space` (replace), `n`/`Backspace`/`Delete` (skip), `!` (atomic single-undo replace all), `.` (replace and exit), `q`/`Esc`/`C-g`/`Enter` (quit), and active-region scoping.
+  - **Language-Aware Comment DWIM (`M-;`)**: `edit.comment-dwim` toggling single-line or multi-line region/multi-cursor comments at minimum common indentation using the buffer's detected language (`//`, `#`, `--`, `;`) as a single undoable edit.
+  - **Fill Paragraph (`M-q`)**: `edit.fill-paragraph` reflowing prose, doc comments (`///`, `//!`, `//`, `#`, `--`), and blockquotes (`> `) to `[editor].fill_column` (default `80`, configurable in `config.toml`).
+  - **Keyboard Macros (`C-x (` / `C-x )` / `C-x e`)**: `macro.start`, `macro.stop`, and `macro.call-last` with live `[REC]` statusline indicator, instant `e` repeat (`C-x e e e`), recursion guard, and `C-g` abort.
+  - **Classic Emacs Text & Line Transforms**: `edit.join-line` (`M-^`), `edit.downcase-word` (`M-l`), `edit.upcase-word` (`M-u`), `edit.capitalize-word` (`M-c`), `edit.transpose-chars` (`C-t`), `edit.open-line` (`C-o`), `edit.duplicate-line`, `edit.sort-lines`, `edit.reverse-lines`, `edit.delete-duplicate-lines`, `edit.delete-trailing-whitespace`, and `edit.align-regexp` (interactive regex column alignment).
+  - Extended Kitty/shifted-punctuation input normalization in `pkg/typo/tui/input.blood` to cover number-row shifted symbols (`! @ # $ % ^ & * ( )`) for `M-%`, `C-M-%`, `M-^`, `C-x (`, and `C-x )`.
 - Integrated interactive terminal pane (`M-x term` / `C-x p t`) powered by Blood's `pty` and `vt` packages (`pkg/typo/server/term.blood`):
   - Added `M-x Open terminal` (`C-x p t`), `M-x New terminal` (`term.new`), `M-x Toggle terminal char/line mode` (`C-x p m`), `M-x Kill terminal process` (`term.kill`), and optional `[editor].shell` config override (defaulting to `$SHELL` or `/bin/sh`).
   - Added `TermColor` / `TermRun` / `TermRow` / `TermPaneView` to `typo.proto` and full ANSI-16 / 256-color / 24-bit RGB + bold/dim/italic/underline/reverse + live cursor rendering in `typo.tui` without line-number gutters.

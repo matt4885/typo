@@ -17,6 +17,10 @@ priv enum PromptKind {
     RenameSymbol
     CompileCommand
     CompileDir
+    AlignRegexp
+    QueryReplacePattern
+    QueryReplaceRegexPattern
+    QueryReplaceReplacement
 }
 
 @derive(Copy, Eq)
@@ -65,6 +69,14 @@ pub struct ClientViewState {
     priv pending_compile_cwd: str
     priv prompt_history_idx: Option<u64>
     priv prompt_draft: str
+    priv query_replace: Option<QueryReplaceState>
+    priv pending_qr_pattern: str
+    priv pending_qr_regex: bool
+    priv macro_recording: bool
+    priv macro_buffer: Vec<typo.core.KeyEvent>
+    priv last_macro: Vec<typo.core.KeyEvent>
+    priv macro_playing: bool
+    priv macro_repeat_e_armed: bool
     priv jump_stack: Vec<JumpMark>
     priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     priv confirm_exit_pending: bool
@@ -138,6 +150,14 @@ pub struct Session {
     priv pending_compile_cwd: str
     priv prompt_history_idx: Option<u64>
     priv prompt_draft: str
+    priv query_replace: Option<QueryReplaceState>
+    priv pending_qr_pattern: str
+    priv pending_qr_regex: bool
+    priv macro_recording: bool
+    priv macro_buffer: Vec<typo.core.KeyEvent>
+    priv last_macro: Vec<typo.core.KeyEvent>
+    priv macro_playing: bool
+    priv macro_repeat_e_armed: bool
     priv jump_stack: Vec<JumpMark>
     priv ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     priv saved_views: Map<u64, SavedView>
@@ -228,6 +248,14 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         pending_compile_cwd: ""
         prompt_history_idx: .None
         prompt_draft: ""
+        query_replace: .None
+        pending_qr_pattern: ""
+        pending_qr_regex: false
+        macro_recording: false
+        macro_buffer: []
+        last_macro: []
+        macro_playing: false
+        macro_repeat_e_armed: false
         jump_stack: []
         ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         saved_views: Map.new<u64, SavedView>()
@@ -283,6 +311,14 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         pending_compile_cwd: ""
         prompt_history_idx: .None
         prompt_draft: ""
+        query_replace: .None
+        pending_qr_pattern: ""
+        pending_qr_regex: false
+        macro_recording: false
+        macro_buffer: []
+        last_macro: []
+        macro_playing: false
+        macro_repeat_e_armed: false
         jump_stack: []
         ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         confirm_exit_pending: false
@@ -360,6 +396,34 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
 
     let tmp_pd = std.mem.replace(mut s.prompt_draft, "")
     s.prompt_draft = std.mem.replace(mut view.prompt_draft, move tmp_pd)
+
+    let tmp_qr = std.mem.take(mut s.query_replace)
+    s.query_replace = std.mem.replace(mut view.query_replace, move tmp_qr)
+
+    let tmp_qrp = std.mem.replace(mut s.pending_qr_pattern, "")
+    s.pending_qr_pattern = std.mem.replace(mut view.pending_qr_pattern, move tmp_qrp)
+
+    let tmp_qrr = s.pending_qr_regex
+    s.pending_qr_regex = view.pending_qr_regex
+    view.pending_qr_regex = tmp_qrr
+
+    let tmp_mrec = s.macro_recording
+    s.macro_recording = view.macro_recording
+    view.macro_recording = tmp_mrec
+
+    let tmp_mbuf = std.mem.take(mut s.macro_buffer)
+    s.macro_buffer = std.mem.replace(mut view.macro_buffer, move tmp_mbuf)
+
+    let tmp_mlast = std.mem.take(mut s.last_macro)
+    s.last_macro = std.mem.replace(mut view.last_macro, move tmp_mlast)
+
+    let tmp_mplay = s.macro_playing
+    s.macro_playing = view.macro_playing
+    view.macro_playing = tmp_mplay
+
+    let tmp_mrep = s.macro_repeat_e_armed
+    s.macro_repeat_e_armed = view.macro_repeat_e_armed
+    view.macro_repeat_e_armed = tmp_mrep
 
     let tmp_jumps = std.mem.take(mut s.jump_stack)
     s.jump_stack = std.mem.replace(mut view.jump_stack, move tmp_jumps)

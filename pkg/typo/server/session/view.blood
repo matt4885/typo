@@ -1252,6 +1252,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         buffer_language(active_buf).mode_name
     }
 
+    let final_mode_label = if s.macro_recording { "${mode_label} [REC]" } else { move mode_label }
+
     typo.proto.ViewFrame {
         rev: s.rev
         cols: s.cols
@@ -1264,7 +1266,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         status: typo.proto.StatusModel {
             buffer_name: active_buf.name.clone()
             dirty: active_buf.is_dirty()
-            mode_name: mode_label
+            mode_name: final_mode_label
             git_branch: s.git_ctx.branch.clone()
             lsp_status: build_lsp_status(s)
             cursor: typo.core.TextPos { line: status_line, col: status_col }

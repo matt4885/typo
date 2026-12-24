@@ -327,6 +327,63 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "search.occur" {
         open_occur_picker(mut s)
         return
+    } else if name == "search.query-replace" {
+        open_query_replace_prompt(mut s, false)
+        return
+    } else if name == "search.query-replace-regex" {
+        open_query_replace_prompt(mut s, true)
+        return
+    } else if name == "edit.comment-dwim" {
+        run_comment_dwim(mut s)
+        return
+    } else if name == "edit.fill-paragraph" {
+        run_fill_paragraph(mut s)
+        return
+    } else if name == "edit.join-line" {
+        run_join_line(mut s)
+        return
+    } else if name == "edit.downcase-word" {
+        run_case_transform(mut s, .Downcase)
+        return
+    } else if name == "edit.upcase-word" {
+        run_case_transform(mut s, .Upcase)
+        return
+    } else if name == "edit.capitalize-word" {
+        run_case_transform(mut s, .Capitalize)
+        return
+    } else if name == "edit.transpose-chars" {
+        run_transpose_chars(mut s)
+        return
+    } else if name == "edit.open-line" {
+        run_open_line(mut s)
+        return
+    } else if name == "edit.duplicate-line" {
+        run_duplicate_line(mut s)
+        return
+    } else if name == "edit.sort-lines" {
+        run_sort_lines(mut s)
+        return
+    } else if name == "edit.reverse-lines" {
+        run_reverse_lines(mut s)
+        return
+    } else if name == "edit.delete-duplicate-lines" {
+        run_delete_duplicate_lines(mut s)
+        return
+    } else if name == "edit.delete-trailing-whitespace" {
+        run_delete_trailing_whitespace(mut s)
+        return
+    } else if name == "edit.align-regexp" {
+        s.prompt = .Some(PromptState { kind: .AlignRegexp, label: "Align regexp: ", input: "", cursor: 0 })
+        return
+    } else if name == "macro.start" {
+        start_macro_recording(mut s)
+        return
+    } else if name == "macro.stop" {
+        stop_macro_recording(mut s)
+        return
+    } else if name == "macro.call-last" {
+        play_last_macro(mut s)
+        return
     } else if name == "edit.yank-picker" {
         open_kill_ring_picker(mut s)
         return
@@ -677,6 +734,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "editor.quit-action" {
         s.pending_keys.clear()
         s.search = .None
+        s.query_replace = .None
         close_picker_and_cancel(mut s)
         restore_picker_preview_if_cancelled(mut s)
         s.completion = .None
@@ -684,8 +742,16 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.prompt = .None
         s.confirm_exit_pending = false
         s.confirm_kill_pending = false
-        s.layout.panes[pidx].selections.collapse_to_primary()
-        s.message = "Quit"
+        s.macro_repeat_e_armed = false
+        if s.macro_recording {
+            s.macro_recording = false
+            s.macro_buffer.clear()
+            s.layout.panes[pidx].selections.collapse_to_primary()
+            s.message = "Quit (keyboard macro cancelled)"
+        } else {
+            s.layout.panes[pidx].selections.collapse_to_primary()
+            s.message = "Quit"
+        }
     } else if name == "editor.exit" {
         if s.daemon_mode {
             // In daemon mode, C-x C-c detaches this client cleanly while keeping buffers warm in the daemon
@@ -718,6 +784,24 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
 }
 
 priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    if s.macro_repeat_e_armed {
+        if !s.macro_playing
+            && !s.macro_recording
+            && s.picker.is_none()
+            && s.prompt.is_none()
+            && s.search.is_none()
+            && s.query_replace.is_none()
+            && s.pending_keys.is_empty()
+            && key == typo.core.KeyEvent.char_key(101)
+        {
+            play_last_macro(mut s)
+            return
+        }
+        s.macro_repeat_e_armed = false
+    }
+    if s.macro_recording && !s.macro_playing && s.macro_buffer.len() < MAX_MACRO_KEYS {
+        s.macro_buffer.push(key)
+    }
     if s.hover.is_some() {
         s.hover = .None
         if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
@@ -736,6 +820,10 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     }
     if s.prompt.is_some() {
         handle_prompt_key(mut s, key)
+        return
+    }
+    if s.query_replace.is_some() {
+        handle_query_replace_key(mut s, key)
         return
     }
     if s.search.is_some() {

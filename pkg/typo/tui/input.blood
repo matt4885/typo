@@ -9,12 +9,24 @@ priv fn shifted_punct(code: u32) -> Option<u32> {
     if code == 61u32 { return .Some(43u32) }  // = -> +
     if code == 91u32 { return .Some(123u32) } // [ -> {
     if code == 93u32 { return .Some(125u32) } // ] -> }
+    if code == 49u32 { return .Some(33u32) }  // 1 -> !
+    if code == 50u32 { return .Some(64u32) }  // 2 -> @
+    if code == 51u32 { return .Some(35u32) }  // 3 -> #
+    if code == 52u32 { return .Some(36u32) }  // 4 -> $
+    if code == 53u32 { return .Some(37u32) }  // 5 -> %
+    if code == 54u32 { return .Some(94u32) }  // 6 -> ^
+    if code == 55u32 { return .Some(38u32) }  // 7 -> &
+    if code == 56u32 { return .Some(42u32) }  // 8 -> *
+    if code == 57u32 { return .Some(40u32) }  // 9 -> (
+    if code == 48u32 { return .Some(41u32) }  // 0 -> )
     .None
 }
 
 priv fn is_already_shifted_symbol(code: u32) -> bool {
     code == 60u32 || code == 62u32 || code == 95u32 || code == 63u32 || code == 58u32 || code == 43u32
         || code == 123u32 || code == 125u32
+        || code == 33u32 || code == 64u32 || code == 35u32 || code == 36u32 || code == 37u32
+        || code == 94u32 || code == 38u32 || code == 42u32 || code == 40u32 || code == 41u32
 }
 
 priv fn is_kitty_functional_or_control(code: u32) -> bool {
