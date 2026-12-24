@@ -90,7 +90,15 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.complete" {
         if s.buffers[bidx].path is .Some(p) {
             let lang = detect_language(p).mode_name
-            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            let head = sels.primary_sel().head
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+            let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+            s.pending_comp_req = .Some(PendingCompReq {
+                buffer_id: active_bid
+                line: u16_pos.line
+                prefix_start_byte: pstart
+                is_auto: false
+            })
             s.lsp_outbox.push(LspDocSync.RequestCompletion { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Requesting completions..."
         } else {
@@ -557,6 +565,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     clamp_sibling_panes(mut s, bid, active_pid)
                     refresh_visible_git_diffs(mut s)
                     queue_lsp_sync_for_buffer(mut s, bidx, false)
+                    maybe_auto_trigger_completion(mut s, bidx, pidx, c)
                     s.message = ""
                     ensure_cursor_visible(mut s)
                     return

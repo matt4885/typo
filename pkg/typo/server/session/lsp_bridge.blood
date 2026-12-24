@@ -236,33 +236,72 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             true
         }
         LspEvent.CompletionResult { lang, items } => {
+            let req = std.mem.take(mut s.pending_comp_req)
+            let is_auto = match req {
+                .Some(r) => r.is_auto
+                .None => false
+            }
             if items.is_empty() {
                 s.completion = .None
-                s.message = "No completions at cursor"
+                if !is_auto {
+                    s.message = "No completions at cursor"
+                }
             } else {
                 let pidx = s.layout.active_index()
                 let bidx = s.active_buffer_index()
                 let bid = s.buffers[bidx].id
                 let head = s.layout.panes[pidx].selections.primary_sel().head
+                let cur_line = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+
+                // Drop stale auto-completion responses if user moved lines, opened a modal, or typed a non-ident char
+                let stale_auto = false
                 let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
-                let prefix = if head > pstart { s.buffers[bidx].rope.slice(pstart, head) ?? "" } else { "" }
-                let comp = CompletionState {
-                    lang: move lang
-                    buffer_id: bid
-                    prefix_start_byte: pstart
-                    items: move items
-                    filtered: []
-                    selected: 0
-                    scroll_offset: 0
+                if is_auto {
+                    if s.picker.is_some() || s.prompt.is_some() || s.search.is_some() || s.hover.is_some() {
+                        stale_auto = true
+                    } else if req is .Some(r) {
+                        if r.buffer_id != bid || r.line != cur_line || head < r.prefix_start_byte {
+                            stale_auto = true
+                        } else {
+                            let typed_since = if head > r.prefix_start_byte {
+                                s.buffers[bidx].rope.slice(r.prefix_start_byte, head) ?? ""
+                            } else {
+                                ""
+                            }
+                            if !all_ident_bytes(typed_since) {
+                                stale_auto = true
+                            } else {
+                                pstart = r.prefix_start_byte
+                            }
+                        }
+                    }
                 }
-                refilter_completion(mut comp, prefix)
-                if comp.filtered.is_empty() {
-                    s.completion = .None
-                    s.message = "No matching completions for '${prefix}'"
-                } else {
-                    s.hover = .None
-                    s.completion = .Some(move comp)
-                    s.message = ""
+
+                if !stale_auto {
+                    let prefix = if head > pstart { s.buffers[bidx].rope.slice(pstart, head) ?? "" } else { "" }
+                    let comp = CompletionState {
+                        lang: move lang
+                        buffer_id: bid
+                        prefix_start_byte: pstart
+                        user_navigated: !is_auto
+                        items: move items
+                        filtered: []
+                        selected: 0
+                        scroll_offset: 0
+                    }
+                    refilter_completion(mut comp, prefix)
+                    if comp.filtered.is_empty() {
+                        s.completion = .None
+                        if !is_auto {
+                            s.message = "No matching completions for '${prefix}'"
+                        }
+                    } else {
+                        s.hover = .None
+                        s.completion = .Some(move comp)
+                        if !is_auto {
+                            s.message = ""
+                        }
+                    }
                 }
             }
             s.rev = typo.core.Revision.next(s.rev)

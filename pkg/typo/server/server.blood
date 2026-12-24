@@ -47,6 +47,7 @@ pub struct ClientViewState {
     priv last_search_query: str
     priv picker: Option<PickerState>
     priv completion: Option<CompletionState>
+    priv pending_comp_req: Option<PendingCompReq>
     priv code_actions: Vec<LspCodeAction>
     priv code_actions_lang: str
     priv hover: Option<typo.proto.HoverOverlay>
@@ -83,6 +84,7 @@ pub struct Session {
     priv last_search_query: str
     priv picker: Option<PickerState>
     priv completion: Option<CompletionState>
+    priv pending_comp_req: Option<PendingCompReq>
     priv code_actions: Vec<LspCodeAction>
     priv code_actions_lang: str
     priv hover: Option<typo.proto.HoverOverlay>
@@ -132,6 +134,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         last_search_query: ""
         picker: .None
         completion: .None
+        pending_comp_req: .None
         code_actions: []
         code_actions_lang: ""
         hover: .None
@@ -175,6 +178,7 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         last_search_query: ""
         picker: .None
         completion: .None
+        pending_comp_req: .None
         code_actions: []
         code_actions_lang: ""
         hover: .None
@@ -222,6 +226,9 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
 
     let tmp_comp = std.mem.take(mut s.completion)
     s.completion = std.mem.replace(mut view.completion, move tmp_comp)
+
+    let tmp_pcreq = std.mem.take(mut s.pending_comp_req)
+    s.pending_comp_req = std.mem.replace(mut view.pending_comp_req, move tmp_pcreq)
 
     let tmp_ca = std.mem.take(mut s.code_actions)
     s.code_actions = std.mem.replace(mut view.code_actions, move tmp_ca)

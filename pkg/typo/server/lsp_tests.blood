@@ -467,3 +467,70 @@ test "Milestone 4.3 Session: floating completion, multi-file C-c r rename, C-c a
         assert session.buffers[session.active_buffer_index()].rope.to_str().starts_with("\"use strict\";\n")
     }
 }
+
+test "Auto-complete triggers on dot/ident, respects config.toml, and keeps Enter safe unless navigated" {
+    // 1. Config parsing for auto_complete & auto_complete_min_chars
+    let cfg_off = parse_config_toml("[editor]\nauto_complete = false\nauto_complete_min_chars = 0\n")?
+    assert !cfg_off.auto_complete
+    assert cfg_off.auto_complete_min_chars == 0
+
+    let cfg_dot_only = parse_config_toml("[editor]\nauto_complete = true\nauto_complete_min_chars = 0\n")?
+    assert cfg_dot_only.auto_complete
+    assert cfg_dot_only.auto_complete_min_chars == 0
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.ts", "console\n3\n")?
+        // A. Default config (auto_complete = true, min_chars = 2): typing '.' after `console` auto-triggers!
+        let session = Session.new()
+        session.open_file("demo.ts")?
+        let _ = session.drain_lsp_outbox()
+
+        // Move to end of `console` and type '.'
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(46)))
+        let out1 = session.drain_lsp_outbox()
+        let saw_comp = false
+        for item in move out1 {
+            if item is LspDocSync.RequestCompletion { .. } {
+                saw_comp = true
+            }
+        }
+        assert saw_comp
+
+        // Deliver auto-completion result -> popup opens, Enter without navigating inserts newline instead of accepting!
+        let items = parse_completion_result(r#"[{"label":"log","kind":2,"detail":"(...data: any[]): void"},{"label":"warn","kind":2}]"#)
+        let _ = session.apply_lsp_event(LspEvent.CompletionResult { lang: "typescript", items: move items })
+        assert session.snapshot().completion.is_some()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.snapshot().completion.is_none()
+        assert session.buffers[session.active_buffer_index()].rope.to_str().starts_with("console.\n")
+
+        // Typing '.' after digit '3' on line 3 does NOT auto-trigger completion!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = session.drain_lsp_outbox()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(46)))
+        let out_num = session.drain_lsp_outbox()
+        let saw_num_comp = false
+        for item in move out_num {
+            if item is LspDocSync.RequestCompletion { .. } {
+                saw_num_comp = true
+            }
+        }
+        assert !saw_num_comp
+
+        // B. auto_complete = false suppresses auto-trigger on `console.`
+        let s_off = Session.new_with_config(move cfg_off)
+        s_off.open_file("demo.ts")?
+        let _ = s_off.drain_lsp_outbox()
+        let _ = s_off.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = s_off.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(46)))
+        let out_off = s_off.drain_lsp_outbox()
+        let saw_off_comp = false
+        for item in move out_off {
+            if item is LspDocSync.RequestCompletion { .. } {
+                saw_off_comp = true
+            }
+        }
+        assert !saw_off_comp
+    }
+}

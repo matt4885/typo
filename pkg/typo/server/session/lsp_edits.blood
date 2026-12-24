@@ -2,10 +2,19 @@ namespace typo.server
 
 priv const COMPLETION_VISIBLE_ROWS: u64 = 10
 
+@derive(Copy, Eq)
+priv struct PendingCompReq {
+    buffer_id: typo.core.BufferId
+    line: u64
+    prefix_start_byte: u64
+    is_auto: bool
+}
+
 priv struct CompletionState {
     lang: str
     buffer_id: typo.core.BufferId
     prefix_start_byte: u64
+    user_navigated: bool
     items: Vec<LspCompletionItem>
     filtered: Vec<RankedCandidate>
     selected: u64
@@ -18,6 +27,102 @@ priv fn is_ident_scalar(c: u32) -> bool {
 
 priv fn is_ident_byte(b: u8) -> bool {
     (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn is_ascii_digit_byte(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn all_ident_bytes(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_ident_byte(text.byte(i)) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// Automatically queue a silent LSP completion request after typing trigger characters
+/// (`.`, `::`, `->`) or `>= auto_complete_min_chars` identifier characters, when enabled in config.
+priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inserted_scalar: u32) {
+    if !s.config.auto_complete || s.completion.is_some() {
+        return
+    }
+    if s.layout.panes[pidx].selections.len() != 1 {
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let lang = detect_language(path).mode_name
+    if s.config.lsp_for_lang(lang).is_none() {
+        return
+    }
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let line_idx = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+    let line_start = s.buffers[bidx].rope.line_to_byte(line_idx) ?? 0
+    if head <= line_start {
+        return
+    }
+    let should_trigger = false
+    if inserted_scalar == 46 {
+        // '.' preceded by ident, ')', or ']' (so `console.`, `fn().`, `arr[0].` trigger; `3.14` / `..` / ` .` don't)
+        if head >= line_start + 2 {
+            let prev = s.buffers[bidx].rope.slice(head - 2, head - 1) ?? ""
+            if prev.len() == 1 {
+                let pb = prev.byte(0)
+                if (is_ident_byte(pb) && !is_ascii_digit_byte(pb)) || pb == 41u8 || pb == 93u8 {
+                    should_trigger = true
+                }
+            }
+        }
+    } else if inserted_scalar == 58 {
+        // '::'
+        if head >= line_start + 2 {
+            let prev = s.buffers[bidx].rope.slice(head - 2, head - 1) ?? ""
+            if prev == ":" {
+                should_trigger = true
+            }
+        }
+    } else if inserted_scalar == 62 {
+        // '->'
+        if head >= line_start + 2 {
+            let prev = s.buffers[bidx].rope.slice(head - 2, head - 1) ?? ""
+            if prev == "-" {
+                should_trigger = true
+            }
+        }
+    } else if s.config.auto_complete_min_chars > 0 && is_ident_scalar(inserted_scalar) {
+        let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+        let plen = if head > pstart { head - pstart } else { 0 }
+        if plen >= s.config.auto_complete_min_chars {
+            let first = s.buffers[bidx].rope.slice(pstart, pstart + 1) ?? ""
+            if first.len() == 1 && !is_ascii_digit_byte(first.byte(0)) {
+                should_trigger = true
+            }
+        }
+    }
+
+    if !should_trigger {
+        return
+    }
+    let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+    let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+    s.pending_comp_req = .Some(PendingCompReq {
+        buffer_id: s.buffers[bidx].id
+        line: u16_pos.line
+        prefix_start_byte: pstart
+        is_auto: true
+    })
+    s.lsp_outbox.push(LspDocSync.RequestCompletion {
+        lang: move lang
+        path: move path
+        line: u16_pos.line
+        col_u16: u16_pos.col
+    })
 }
 
 /// Find the byte offset of the start of the identifier prefix immediately before `head`.
@@ -280,12 +385,26 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
         s.message = ""
         return true
     }
-    if key == typo.core.KeyEvent.plain(.Enter) || key == typo.core.KeyEvent.plain(.Tab) {
+    if key == typo.core.KeyEvent.plain(.Tab) {
         accept_completion(mut s)
         return true
     }
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        let should_accept = match s.completion {
+            .Some(c) => c.user_navigated
+            .None => false
+        }
+        if should_accept {
+            accept_completion(mut s)
+            return true
+        }
+        // Auto-triggered popup that the user didn't navigate: dismiss and insert a normal newline!
+        s.completion = .None
+        return false
+    }
     if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
         if std.mem.take(mut s.completion) is .Some(comp) {
+            comp.user_navigated = true
             move_completion_selection(mut comp, 1)
             s.completion = .Some(move comp)
         }
@@ -293,6 +412,7 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
     }
     if key == typo.core.KeyEvent.ctrl(112) || key == typo.core.KeyEvent.plain(.Up) {
         if std.mem.take(mut s.completion) is .Some(comp) {
+            comp.user_navigated = true
             move_completion_selection(mut comp, -1)
             s.completion = .Some(move comp)
         }
