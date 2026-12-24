@@ -1,12 +1,13 @@
 namespace typo.core
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum EditGroup {
     Typing
     Delete
     Command
 }
 
+@derive(bind.Pack)
 pub struct UndoNode {
     pub parent: Option<u64>
     pub children: Vec<u64>
@@ -18,6 +19,7 @@ pub struct UndoNode {
     pub group: EditGroup
 }
 
+@derive(bind.Pack)
 pub struct UndoTree {
     priv nodes: Vec<UndoNode>
     pub current: u64
@@ -49,6 +51,40 @@ pub fn UndoTree.mark_saved(mut tree: UndoTree) {
 
 pub fn UndoTree.node_count(tree: UndoTree) -> u64 {
     tree.nodes.len()
+}
+
+/// Structural integrity check for deserialized undo trees loaded from disk.
+pub fn UndoTree.is_valid(tree: UndoTree) -> bool {
+    let n = tree.nodes.len()
+    if n == 0 || tree.current >= n || tree.saved_node >= n {
+        return false
+    }
+    if tree.nodes[0].parent.is_some() {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        let node = tree.nodes[i]
+        if node.parent is .Some(p) {
+            if p >= n || p == i {
+                return false
+            }
+        } else if i != 0 {
+            return false
+        }
+        if node.last_child is .Some(lc) {
+            if lc >= n || lc == i {
+                return false
+            }
+        }
+        for c in node.children {
+            if c >= n || c == i {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    true
 }
 
 priv fn is_coalescable_typing_piece(s: str) -> bool {

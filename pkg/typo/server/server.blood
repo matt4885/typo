@@ -88,6 +88,7 @@ pub struct Session {
     pub user_config_path: str
     pub memory_dir: str = ""
     pub memory: WorkspaceMemory
+    pub state_dir: str = ""
     pub git_ctx: GitContext
     pub ast_ctx: AstContext
     pub diagnostics: Map<str, Vec<Diagnostic>>
@@ -120,6 +121,7 @@ pub struct Session {
     priv disk_base: Map<u64, Vec<u8>>
     priv external_warned_meta: Map<u64, (u64, i64)>
     priv config_disk_meta: Map<str, (u64, i64)>
+    priv recovery_revs: Map<u64, u64>
     priv confirm_exit_pending: bool
     priv confirm_kill_pending: bool
     priv confirm_overwrite_pending: bool
@@ -157,6 +159,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         user_config_path: ""
         memory_dir: ""
         memory: WorkspaceMemory.new()
+        state_dir: ""
         git_ctx: GitContext.new()
         ast_ctx: AstContext.new()
         diagnostics: Map.new<str, Vec<Diagnostic>>()
@@ -189,6 +192,7 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         disk_base: Map.new<u64, Vec<u8>>()
         external_warned_meta: Map.new<u64, (u64, i64)>()
         config_disk_meta: Map.new<str, (u64, i64)>()
+        recovery_revs: Map.new<u64, u64>()
         confirm_exit_pending: false
         confirm_kill_pending: false
         confirm_overwrite_pending: false
@@ -547,8 +551,20 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
                 let text = std.sys.Fs.read_text(norm_path)?
                 record_disk_meta(mut s, new_id, norm_path)
                 record_disk_base(mut s, new_id, text)
-                log_message(mut s, "Opened ${norm_path}")
-                typo.core.Buffer.from_file(new_id, norm_path, text)
+                let loaded = typo.core.Buffer.from_file(new_id, norm_path, text)
+                let restored_undo = false
+                if try_restore_buffer_undo(s, norm_path, text) is .Some(prev_undo) {
+                    loaded.undo = move prev_undo
+                    restored_undo = true
+                }
+                if has_newer_recovery_snapshot(s, norm_path, text) {
+                    log_message(mut s, "Crash-recovery snapshot found for ${norm_path} — run M-x recover-buffer (or save to discard)")
+                } else if restored_undo {
+                    log_message(mut s, "Opened ${norm_path} (undo history restored)")
+                } else {
+                    log_message(mut s, "Opened ${norm_path}")
+                }
+                move loaded
             } else {
                 record_disk_base(mut s, new_id, "")
                 log_message(mut s, "New file ${norm_path}")
@@ -649,6 +665,8 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
         } else {
             let _ = s.disk_base.remove(bid.raw)
         }
+        persist_buffer_undo(s, bidx, text)
+        remove_recovery_snapshot_for_path(mut s, bid, target)
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
         let _ = s.flush_workspace_memory()
         let lang = buffer_language(s.buffers[bidx]).mode_name

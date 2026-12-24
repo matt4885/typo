@@ -29,6 +29,8 @@ pub struct EditorConfig {
     pub soft_wrap: bool = false
     pub auto_complete: bool = true
     pub auto_complete_min_chars: u64 = 2
+    pub persistent_undo: bool = true
+    pub crash_recovery: bool = true
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
@@ -91,6 +93,8 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         soft_wrap: false
         auto_complete: true
         auto_complete_min_chars: 2
+        persistent_undo: true
+        crash_recovery: true
         key_overrides: []
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
@@ -185,6 +189,9 @@ soft_wrap = false
 auto_complete = true
 # Minimum identifier characters before auto-trigger (set to 0 for trigger chars like `.` only):
 auto_complete_min_chars = 2
+# Persist Zstd-compressed undo trees across restarts and write dirty crash-recovery snapshots:
+persistent_undo = true
+crash_recovery = true
 
 [keys]
 # Override or add Emacs-style chords and prefix sequences to any command in M-x:
@@ -272,6 +279,12 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
             if mc >= 0 && mc <= 16 {
                 base.auto_complete_min_chars = mc.to_u64()
             }
+        }
+        if ed.get_bool("persistent_undo") is .Some(pu) {
+            base.persistent_undo = pu
+        }
+        if ed.get_bool("crash_recovery") is .Some(cr) {
+            base.crash_recovery = cr
         }
     }
 

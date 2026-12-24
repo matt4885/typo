@@ -269,6 +269,12 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "buffer.merge-external" {
         merge_external_active_buffer(mut s)
         return
+    } else if name == "buffer.recover" {
+        recover_active_buffer_from_snapshot(mut s)
+        return
+    } else if name == "buffer.discard-recovery" {
+        discard_active_buffer_recovery(mut s)
+        return
     } else if name == "buffer.kill" {
         kill_current_buffer(mut s)
         return

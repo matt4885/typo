@@ -555,6 +555,7 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
             record_disk_meta(mut s, bid, path)
             record_disk_base(mut s, bid, content)
             let _ = s.external_warned_meta.remove(bid.raw)
+            remove_recovery_snapshot_for_path(mut s, bid, path)
             s.confirm_overwrite_pending = false
             let pidx = s.layout.active_index()
             clamp_pane_selections(mut s, pidx)

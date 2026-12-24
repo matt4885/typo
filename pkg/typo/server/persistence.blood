@@ -1,0 +1,497 @@
+namespace typo.server
+
+priv const UNDO_MAGIC_0: u8 = 84u8 // 'T'
+priv const UNDO_MAGIC_1: u8 = 89u8 // 'Y'
+priv const UNDO_MAGIC_2: u8 = 80u8 // 'P'
+priv const UNDO_MAGIC_3: u8 = 85u8 // 'U'
+
+priv const REC_MAGIC_0: u8 = 84u8 // 'T'
+priv const REC_MAGIC_1: u8 = 89u8 // 'Y'
+priv const REC_MAGIC_2: u8 = 80u8 // 'P'
+priv const REC_MAGIC_3: u8 = 82u8 // 'R'
+
+priv const PERSIST_FORMAT_VERSION: u32 = 1u32
+priv const MAX_PERSIST_RAW_BYTES: u64 = 4194304
+priv const MAX_PERSIST_COMPRESSED_BYTES: u64 = 4194304
+
+@derive(bind.Pack)
+pub struct PersistedUndoFile {
+    pub version: u32
+    pub path: str
+    pub content_hash: u64
+    pub undo: typo.core.UndoTree
+}
+
+@derive(bind.Pack)
+pub struct CrashRecoveryFile {
+    pub version: u32
+    pub path: str
+    pub base_hash: u64
+    pub content: str
+    pub cursor_offset: u64
+}
+
+/// Resolve the user's persistent state directory (`$XDG_STATE_HOME/typo` or `~/.local/state/typo`).
+pub fn default_state_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return std.path.join(xdg, "typo")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return std.path.join(home, ".local/state/typo")
+        }
+    }
+    ".typo-state"
+}
+
+/// Fast 64-bit Xxh64 hash of UTF-8 text (used for content-integrity verification and path keys).
+pub fn hash_text_u64(text: str) -> u64 {
+    let raw = std.bytes.of_str(text)
+    let h = std.hash.Xxh64.new(0u64)
+    h.update(raw.view_of())
+    h.finish()
+}
+
+priv fn u64_to_hex16(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    let shift: u64 = 60
+    loop {
+        let nib = (v >> shift) & 15u64
+        out.push_byte(digits.byte(nib))
+        if shift == 0 {
+            break
+        }
+        shift = shift - 4
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn canonical_persist_key(workspace_root: str, path: str) -> str {
+    let norm = normalize_file_path(path)
+    if norm.starts_with("/") || workspace_root.is_empty() || workspace_root == "." {
+        norm
+    } else {
+        std.path.normalize(std.path.join(workspace_root, norm))
+    }
+}
+
+priv fn undo_artifact_path(state_dir: str, workspace_root: str, path: str) -> str {
+    let key = canonical_persist_key(workspace_root, path)
+    let hex = u64_to_hex16(hash_text_u64(key))
+    std.path.join(std.path.join(state_dir, "undo"), "${hex}.undo.zst")
+}
+
+priv fn recovery_artifact_path(state_dir: str, workspace_root: str, path: str) -> str {
+    let key = canonical_persist_key(workspace_root, path)
+    let hex = u64_to_hex16(hash_text_u64(key))
+    std.path.join(std.path.join(state_dir, "recovery"), "${hex}.rec.zst")
+}
+
+/// Pack and Zstandard-compress a `PersistedUndoFile` with `"TYPU"` magic header.
+pub fn encode_undo_zstd(record: PersistedUndoFile) -> Option<Vec<u8>> {
+    let payload = std.buf.new<u8>()
+    std.buf.reserve(mut payload, 256)
+    record.pack(mut payload)
+    if payload.len() > MAX_PERSIST_RAW_BYTES {
+        return .None
+    }
+    let compressed = std.compress.zstd.compress(payload.view_of())
+    let out: Vec<u8> = []
+    out.push(UNDO_MAGIC_0)
+    out.push(UNDO_MAGIC_1)
+    out.push(UNDO_MAGIC_2)
+    out.push(UNDO_MAGIC_3)
+    for b in move compressed {
+        out.push(b)
+    }
+    .Some(move out)
+}
+
+/// Decompress and unpack a `"TYPU"` Zstandard-compressed `PersistedUndoFile`.
+pub fn decode_undo_zstd(bytes: [u8]) -> Option<PersistedUndoFile> {
+    if bytes.len() <= 4 || bytes.len() > MAX_PERSIST_COMPRESSED_BYTES {
+        return .None
+    }
+    if bytes[0] != UNDO_MAGIC_0 || bytes[1] != UNDO_MAGIC_1 || bytes[2] != UNDO_MAGIC_2 || bytes[3] != UNDO_MAGIC_3 {
+        return .None
+    }
+    let raw_opt: Option<Vec<u8>> = try {
+        .Some(std.compress.zstd.decompress(bytes[4..bytes.len()], MAX_PERSIST_RAW_BYTES)?)
+    } catch {
+        std.compress.zstd.Error.BadMagic
+        | std.compress.zstd.Error.Corrupt
+        | std.compress.zstd.Error.OutputTooLarge
+        | std.compress.zstd.Error.UnsupportedDict
+        | std.compress.zstd.Error.DictMismatch
+        | std.compress.zstd.Error.WindowTooLarge
+        | std.compress.zstd.Error.ChecksumMismatch
+        | std.compress.zstd.Error.Truncated => .None
+    }
+    let raw = match move raw_opt {
+        .Some(v) => v
+        .None => return .None
+    }
+    let slice = raw.view_of()
+    let rec_opt: Option<PersistedUndoFile> = try {
+        let r = bind.reader_with_limit(slice, MAX_PERSIST_RAW_BYTES)?
+        let rec = bind.Pack.unpack<PersistedUndoFile>(slice, mut r)?
+        bind.finished(slice, r)?
+        .Some(move rec)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+    match move rec_opt {
+        .Some(rec) => {
+            if rec.version == PERSIST_FORMAT_VERSION && rec.undo.is_valid() {
+                .Some(move rec)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+/// Pack and Zstandard-compress a `CrashRecoveryFile` with `"TYPR"` magic header.
+pub fn encode_recovery_zstd(record: CrashRecoveryFile) -> Option<Vec<u8>> {
+    let payload = std.buf.new<u8>()
+    std.buf.reserve(mut payload, 512)
+    record.pack(mut payload)
+    if payload.len() > MAX_PERSIST_RAW_BYTES {
+        return .None
+    }
+    let compressed = std.compress.zstd.compress(payload.view_of())
+    let out: Vec<u8> = []
+    out.push(REC_MAGIC_0)
+    out.push(REC_MAGIC_1)
+    out.push(REC_MAGIC_2)
+    out.push(REC_MAGIC_3)
+    for b in move compressed {
+        out.push(b)
+    }
+    .Some(move out)
+}
+
+/// Decompress and unpack a `"TYPR"` Zstandard-compressed `CrashRecoveryFile`.
+pub fn decode_recovery_zstd(bytes: [u8]) -> Option<CrashRecoveryFile> {
+    if bytes.len() <= 4 || bytes.len() > MAX_PERSIST_COMPRESSED_BYTES {
+        return .None
+    }
+    if bytes[0] != REC_MAGIC_0 || bytes[1] != REC_MAGIC_1 || bytes[2] != REC_MAGIC_2 || bytes[3] != REC_MAGIC_3 {
+        return .None
+    }
+    let raw_opt: Option<Vec<u8>> = try {
+        .Some(std.compress.zstd.decompress(bytes[4..bytes.len()], MAX_PERSIST_RAW_BYTES)?)
+    } catch {
+        std.compress.zstd.Error.BadMagic
+        | std.compress.zstd.Error.Corrupt
+        | std.compress.zstd.Error.OutputTooLarge
+        | std.compress.zstd.Error.UnsupportedDict
+        | std.compress.zstd.Error.DictMismatch
+        | std.compress.zstd.Error.WindowTooLarge
+        | std.compress.zstd.Error.ChecksumMismatch
+        | std.compress.zstd.Error.Truncated => .None
+    }
+    let raw = match move raw_opt {
+        .Some(v) => v
+        .None => return .None
+    }
+    let slice = raw.view_of()
+    let rec_opt: Option<CrashRecoveryFile> = try {
+        let r = bind.reader_with_limit(slice, MAX_PERSIST_RAW_BYTES)?
+        let rec = bind.Pack.unpack<CrashRecoveryFile>(slice, mut r)?
+        bind.finished(slice, r)?
+        .Some(move rec)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+    match move rec_opt {
+        .Some(rec) => {
+            if rec.version == PERSIST_FORMAT_VERSION {
+                .Some(move rec)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() && dir != "." {
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+/// Persist the active buffer's compressed undo tree alongside its content hash on save.
+priv fn persist_buffer_undo(s: Session, bidx: u64, disk_text: str) needs { std.sys.Fs } {
+    if s.state_dir.is_empty() || !s.config.persistent_undo || bidx >= s.buffers.len() {
+        return
+    }
+    if s.buffers[bidx].read_only || disk_text.len() > MAX_PERSIST_RAW_BYTES {
+        return
+    }
+    if s.buffers[bidx].undo.node_count() <= 1 {
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    // Clone undo tree via bind.Pack encode/decode helper or direct pack
+    let key = canonical_persist_key(s.workspace_root, path)
+    let undo_buf = std.buf.new<u8>()
+    s.buffers[bidx].undo.pack(mut undo_buf)
+    if undo_buf.len() > MAX_PERSIST_RAW_BYTES {
+        return
+    }
+    let undo_copy_opt: Option<typo.core.UndoTree> = try {
+        let r = bind.reader_with_limit(undo_buf.view_of(), MAX_PERSIST_RAW_BYTES)?
+        let u = bind.Pack.unpack<typo.core.UndoTree>(undo_buf.view_of(), mut r)?
+        .Some(move u)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+    let undo_copy = match move undo_copy_opt {
+        .Some(u) => u
+        .None => return
+    }
+    let rec = PersistedUndoFile {
+        version: PERSIST_FORMAT_VERSION
+        path: move key
+        content_hash: hash_text_u64(disk_text)
+        undo: move undo_copy
+    }
+    if encode_undo_zstd(rec) is .Some(blob) {
+        let out_path = undo_artifact_path(s.state_dir, s.workspace_root, path)
+        ensure_parent_dir(out_path)
+        let _ = try {
+            std.sys.Fs.write_atomic(out_path, blob.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+/// Attempt to restore a persisted compressed undo tree for `path`, verifying exact disk content hash.
+priv fn try_restore_buffer_undo(s: Session, path: str, disk_text: str) -> Option<typo.core.UndoTree> needs { std.sys.Fs } {
+    if s.state_dir.is_empty() || !s.config.persistent_undo || disk_text.len() > MAX_PERSIST_RAW_BYTES {
+        return .None
+    }
+    let art_path = undo_artifact_path(s.state_dir, s.workspace_root, path)
+    if !(std.sys.Fs.exists(art_path) ?? false) {
+        return .None
+    }
+    let raw_opt: Option<std.bytes.Bytes> = try {
+        .Some(std.sys.Fs.read_regular_bounded(art_path, MAX_PERSIST_COMPRESSED_BYTES)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let raw = match move raw_opt {
+        .Some(b) => b
+        .None => return .None
+    }
+    let rec = match decode_undo_zstd(raw.view_of()) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let expected_key = canonical_persist_key(s.workspace_root, path)
+    if rec.path != expected_key || rec.content_hash != hash_text_u64(disk_text) {
+        return .None
+    }
+    .Some(move rec.undo)
+}
+
+/// Remove any saved crash-recovery snapshot for `path` (e.g. after a clean save, revert, or discard).
+priv fn remove_recovery_snapshot_for_path(mut s: Session, bid: typo.core.BufferId, path: str) needs { std.sys.Fs } {
+    let _ = s.recovery_revs.remove(bid.raw)
+    if s.state_dir.is_empty() {
+        return
+    }
+    let rec_path = recovery_artifact_path(s.state_dir, s.workspace_root, path)
+    if (std.sys.Fs.exists(rec_path) ?? false) {
+        let _ = try {
+            std.sys.Fs.remove(rec_path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+/// Write compressed crash-recovery snapshots for all dirty file buffers whose revision changed.
+pub fn Session.write_recovery_snapshots(mut s: Session) -> u64 needs { std.sys.Fs } {
+    if s.state_dir.is_empty() || !s.config.crash_recovery {
+        return 0
+    }
+    let written: u64 = 0
+    let active_pidx = s.layout.active_index()
+    let active_bid = s.layout.panes[active_pidx].buffer_id
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        let bid = s.buffers[i].id
+        if s.buffers[i].path is .Some(path) {
+            if !s.buffers[i].read_only && s.buffers[i].is_dirty() {
+                if s.buffers[i].rope.byte_len() <= MAX_PERSIST_RAW_BYTES {
+                    let cur_rev = s.buffers[i].rev.value
+                    let already = match s.recovery_revs.get_view(bid.raw) {
+                        .Some(prev_r) => prev_r == cur_rev
+                        .None => false
+                    }
+                    if !already {
+                        let cursor_off = if bid == active_bid {
+                            s.layout.panes[active_pidx].selections.primary_sel().head
+                        } else if s.saved_views.get_view(bid.raw) is .Some(sv) {
+                            sv.selections.primary_sel().head
+                        } else {
+                            0u64
+                        }
+                        let content = s.buffers[i].rope.to_str()
+                        let key = canonical_persist_key(s.workspace_root, path)
+                        let rec = CrashRecoveryFile {
+                            version: PERSIST_FORMAT_VERSION
+                            path: move key
+                            base_hash: 0u64
+                            content: move content
+                            cursor_offset: cursor_off
+                        }
+                        if encode_recovery_zstd(rec) is .Some(blob) {
+                            let rec_path = recovery_artifact_path(s.state_dir, s.workspace_root, path)
+                            ensure_parent_dir(rec_path)
+                            let ok = try {
+                                std.sys.Fs.write_atomic(rec_path, blob.view_of())?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => false
+                            }
+                            if ok {
+                                s.recovery_revs.insert(bid.raw, cur_rev)
+                                written = written + 1
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Clean buffer: ensure stale recovery file is cleared if we wrote one earlier
+                if s.recovery_revs.contains(bid.raw) {
+                    remove_recovery_snapshot_for_path(mut s, bid, path)
+                }
+            }
+        }
+        i = i + 1
+    }
+    written
+}
+
+/// Load a crash-recovery snapshot for `path` if it exists and is valid.
+priv fn load_recovery_snapshot_for_path(s: Session, path: str) -> Option<CrashRecoveryFile> needs { std.sys.Fs } {
+    if s.state_dir.is_empty() || !s.config.crash_recovery {
+        return .None
+    }
+    let rec_path = recovery_artifact_path(s.state_dir, s.workspace_root, path)
+    if !(std.sys.Fs.exists(rec_path) ?? false) {
+        return .None
+    }
+    let raw_opt: Option<std.bytes.Bytes> = try {
+        .Some(std.sys.Fs.read_regular_bounded(rec_path, MAX_PERSIST_COMPRESSED_BYTES)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let raw = match move raw_opt {
+        .Some(b) => b
+        .None => return .None
+    }
+    let rec = match decode_recovery_zstd(raw.view_of()) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let expected_key = canonical_persist_key(s.workspace_root, path)
+    if rec.path != expected_key {
+        return .None
+    }
+    .Some(move rec)
+}
+
+/// Check if an unsaved crash-recovery snapshot exists on disk that differs from `disk_text`.
+priv fn has_newer_recovery_snapshot(s: Session, path: str, disk_text: str) -> bool needs { std.sys.Fs } {
+    match load_recovery_snapshot_for_path(s, path) {
+        .Some(rec) => rec.content != disk_text
+        .None => false
+    }
+}
+
+/// Restore the saved crash-recovery snapshot for the active buffer as a single undoable edit (`M-x recover-buffer`).
+priv fn recover_active_buffer_from_snapshot(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            log_message(mut s, "Recover requires a file buffer")
+            return
+        }
+    }
+    let rec = match load_recovery_snapshot_for_path(s, path) {
+        .Some(r) => r
+        .None => {
+            log_message(mut s, "No crash-recovery snapshot found for ${path}")
+            return
+        }
+    }
+    let cur_len = s.buffers[bidx].rope.byte_len()
+    let before_sels = s.layout.panes[pidx].selections.clone_sels()
+    let new_len = rec.content.len()
+    let target_cursor = if rec.cursor_offset <= new_len { rec.cursor_offset } else { new_len }
+    let after_sels = typo.core.Selections.single(target_cursor)
+    let cs = typo.core.ChangeSet.single(0, cur_len, move rec.content)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        log_message(mut s, "Recovered snapshot for ${path} — review with C-x v d and save with C-x C-s")
+    } else {
+        log_message(mut s, "Failed to apply crash-recovery snapshot for ${path}")
+    }
+}
+
+/// Delete any crash-recovery snapshot for the active buffer (`M-x recovery-discard`).
+priv fn discard_active_buffer_recovery(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            log_message(mut s, "Discard recovery requires a file buffer")
+            return
+        }
+    }
+    if load_recovery_snapshot_for_path(s, path).is_none() {
+        log_message(mut s, "No crash-recovery snapshot for ${path}")
+        return
+    }
+    remove_recovery_snapshot_for_path(mut s, bid, path)
+    log_message(mut s, "Discarded crash-recovery snapshot for ${path}")
+}

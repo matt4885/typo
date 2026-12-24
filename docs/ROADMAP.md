@@ -109,7 +109,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Crash-safe atomic saves (`std.sys.Fs.write_atomic`) for buffer writes, config creation, and daemon session files
   - [x] External-modification guard (`std.sys.Fs.stat` mtime/size tracking before save) + `M-x revert-buffer`
   - [x] Safe bounded previews & binary skipping (`std.sys.Fs.read_regular_bounded` + `diff.is_binary`)
-  - [ ] Persistent compressed undo trees & crash-recovery snapshots (`std.compress.zstd` / `gzip` + `bind.Pack`)
+  - [x] Persistent compressed undo trees & crash-recovery snapshots (`std.compress.zstd` + `bind.Pack`, `M-x buffer.recover` / `buffer.discard-recovery`)
   - [x] Debounced LSP `didChange` / Git diff refresh (`poll_host` idle timer + instant pre-query flush + adaptive LSP actor polling)
 - **Terminal & Theme Ergonomics (`terminal`, `ui.tokens`, `color`)**:
   - [x] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq_for`)

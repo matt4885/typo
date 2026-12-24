@@ -43,7 +43,7 @@ pub struct TextPos {
     pub col: u64
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub struct Selection {
     pub anchor: u64
     pub head: u64

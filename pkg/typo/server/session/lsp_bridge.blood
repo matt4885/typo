@@ -101,6 +101,7 @@ pub fn Session.flush_debounced_sync(mut s: Session) -> bool needs { std.sys.Fs }
         flushed = true
     }
     let _ = s.flush_workspace_memory()
+    let _ = s.write_recovery_snapshots()
     if flushed {
         s.rev = typo.core.Revision.next(s.rev)
     }
