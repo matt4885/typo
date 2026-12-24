@@ -2,6 +2,7 @@ namespace typo.tui
 
 pub struct ThemePalette {
     pub bg: tui.Color
+    pub cursorline_bg: tui.Color
     pub surface: tui.Color
     pub fg: tui.Color
     pub gutter_fg: tui.Color
@@ -43,6 +44,7 @@ pub fn theme_palette(name: str) -> ThemePalette {
     let raw = typo.core.raw_theme_palette(name)
     let base = ThemePalette {
         bg: tui.Color.from_raw(raw.bg)
+        cursorline_bg: tui.Color.from_raw(raw.bg)
         surface: tui.Color.from_raw(raw.surface)
         fg: tui.Color.from_raw(raw.fg)
         gutter_fg: tui.Color.from_raw(raw.gutter_fg)

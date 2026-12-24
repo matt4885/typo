@@ -28,6 +28,12 @@ pub struct EditorConfig {
     pub fill_column: u64 = 80
     pub git_gutter: bool = true
     pub soft_wrap: bool = false
+    pub auto_pairs: bool = true
+    pub cursorline: bool = true
+    pub indent_guides: bool = true
+    pub ruler_column: u64 = 0
+    pub inline_diagnostics: typo.proto.InlineDiagnosticsMode = .CursorLine
+    pub invalid_inline_diagnostics: Option<str> = .None
     pub auto_complete: bool = true
     pub auto_complete_min_chars: u64 = 2
     pub persistent_undo: bool = true
@@ -46,6 +52,18 @@ pub fn parse_line_numbers(raw: str) -> Option<typo.proto.LineNumbers> {
     } else if raw == "relative" {
         .Some(.Relative)
     } else if raw == "none" {
+        .Some(.None)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_inline_diagnostics(raw: str) -> Option<typo.proto.InlineDiagnosticsMode> {
+    if raw == "cursor-line" || raw == "cursor_line" {
+        .Some(.CursorLine)
+    } else if raw == "all" {
+        .Some(.All)
+    } else if raw == "none" || raw == "disable" {
         .Some(.None)
     } else {
         .None
@@ -195,6 +213,15 @@ fill_column = 80
 git_gutter = true
 # Soft-wrap long lines at the pane width instead of scrolling horizontally:
 soft_wrap = false
+# Smart auto-closing brackets/quotes with skip-over and paired backspace:
+auto_pairs = true
+# Subtle highlight on the active cursor line and vertical indent guides:
+cursorline = true
+indent_guides = true
+# Optional vertical column ruler (e.g., ruler_column = 80 or rulers = [80]; 0 disables):
+ruler_column = 0
+# Inline end-of-line LSP diagnostics: "cursor-line" | "all" | "none"
+inline_diagnostics = "cursor-line"
 # Automatically trigger LSP completion popup on `.` / `::` / `->` and identifier typing:
 auto_complete = true
 # Minimum identifier characters before auto-trigger (set to 0 for trigger chars like `.` only):
@@ -293,6 +320,48 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("soft_wrap") is .Some(sw) {
             base.soft_wrap = sw
+        }
+        if ed.get_bool("auto_pairs") is .Some(ap) {
+            base.auto_pairs = ap
+        }
+        if ed.get_bool("cursorline") is .Some(cl) {
+            base.cursorline = cl
+        }
+        if ed.get_bool("indent_guides") is .Some(ig) {
+            base.indent_guides = ig
+        }
+        if ed.get_int("ruler_column") is .Some(rc) {
+            if rc >= 0 && rc <= 300 {
+                base.ruler_column = rc.to_u64()
+            }
+        }
+        if ed.get_array("rulers") is .Some(r_arr) {
+            if r_arr.is_empty() {
+                base.ruler_column = 0
+            } else {
+                for item in r_arr {
+                    match item {
+                        toml.Value.Int { v } => {
+                            if v > 0 && v <= 300 {
+                                base.ruler_column = v.to_u64()
+                                break
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if ed.get_str("inline_diagnostics") is .Some(id_raw) {
+            match parse_inline_diagnostics(id_raw) {
+                .Some(mode) => {
+                    base.inline_diagnostics = mode
+                    base.invalid_inline_diagnostics = .None
+                }
+                .None => {
+                    base.invalid_inline_diagnostics = .Some(id_raw.clone())
+                }
+            }
         }
         if ed.get_bool("auto_complete") is .Some(ac) {
             base.auto_complete = ac
@@ -571,6 +640,17 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         return match suggest_closest(bad_ln, valid_ln, 3) {
             .Some(hint) => .Some("Unknown line_numbers '${bad_ln}' — did you mean '${hint}'?")
             .None => .Some("Unknown line_numbers '${bad_ln}' (expected \"absolute\", \"relative\", or \"none\")")
+        }
+    }
+
+    if config.invalid_inline_diagnostics is .Some(bad_id) {
+        let valid_id: Vec<str> = []
+        valid_id.push("cursor-line")
+        valid_id.push("all")
+        valid_id.push("none")
+        return match suggest_closest(bad_id, valid_id, 3) {
+            .Some(hint) => .Some("Unknown inline_diagnostics '${bad_id}' — did you mean '${hint}'?")
+            .None => .Some("Unknown inline_diagnostics '${bad_id}' (expected \"cursor-line\", \"all\", or \"none\")")
         }
     }
 

@@ -60,13 +60,19 @@ priv fn safe_span_text(s: str) -> str {
     }
 }
 
-priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palette: ThemePalette) -> tui.Style {
+priv fn span_style_with_bg(
+    kind: typo.proto.SpanKind,
+    tone: typo.proto.SyntaxTone,
+    palette: ThemePalette,
+    row_bg: tui.Color,
+) -> tui.Style {
     let fg = syntax_tone_color(palette, tone)
     let is_bold = tone == .Keyword || tone == .Heading || tone == .Emphasis
     let is_italic = tone == .Comment
     match kind {
         typo.proto.SpanKind.Normal => tui.Style {
             foreground: fg
+            background: row_bg
             bold: is_bold
             italic: is_italic
         }
@@ -89,11 +95,13 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
         }
         typo.proto.SpanKind.DiagError => tui.Style {
             foreground: palette.deletion
+            background: row_bg
             attributes: ui.tokens.ATTR_UNDERCURL
             bold: true
         }
         typo.proto.SpanKind.DiagWarning => tui.Style {
             foreground: palette.parameter
+            background: row_bg
             attributes: ui.tokens.ATTR_UNDERCURL
         }
         typo.proto.SpanKind.PrimaryCursor => tui.Style {
@@ -118,9 +126,40 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
         }
         typo.proto.SpanKind.JumpDim => tui.Style {
             foreground: palette.gutter_fg
+            background: row_bg
             dim: true
         }
+        typo.proto.SpanKind.IndentGuide => tui.Style {
+            foreground: palette.border
+            background: row_bg
+            dim: true
+        }
+        typo.proto.SpanKind.Ruler => tui.Style {
+            foreground: fg
+            background: palette.surface
+            bold: is_bold
+            italic: is_italic
+        }
+        typo.proto.SpanKind.InlineDiagError => tui.Style {
+            foreground: palette.deletion
+            background: row_bg
+            italic: true
+        }
+        typo.proto.SpanKind.InlineDiagWarning => tui.Style {
+            foreground: palette.parameter
+            background: row_bg
+            italic: true
+        }
+        typo.proto.SpanKind.InlineDiagInfo => tui.Style {
+            foreground: palette.info
+            background: row_bg
+            italic: true
+        }
     }
+}
+
+priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palette: ThemePalette) -> tui.Style {
+    span_style_with_bg(kind, tone, palette, tui.Color.default())
 }
 
 priv fn display_line_number(line_number: u64, cursor_line: u64, mode: typo.proto.LineNumbers) -> u64 {
@@ -175,6 +214,7 @@ priv fn draw_pane(
     avail_cols: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
+    cursorline: bool,
     palette: ThemePalette,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
@@ -276,7 +316,12 @@ priv fn draw_pane(
         v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
             hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id(), gutter_cells: gutter_cells })
             for line in pane.lines {
-                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8 }) { mut v =>
+                let row_bg = if cursorline && pane.active && line.is_cursor_line {
+                    palette.cursorline_bg
+                } else {
+                    palette.bg
+                }
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8, background: row_bg }) { mut v =>
                     if show_git_gutter {
                         let (g_glyph, g_color) = if line.is_continuation {
                             (" ", palette.gutter_fg)
@@ -310,7 +355,7 @@ priv fn draw_pane(
                         } else {
                             let is_cursor_line = line.line_number == pane.cursor.line
                             let display_num = display_line_number(line.line_number, pane.cursor.line, line_numbers)
-                            let highlight_cur = is_relative && is_cursor_line && pane.active
+                            let highlight_cur = (is_relative || cursorline) && is_cursor_line && pane.active
                             v.text(
                                 "${display_num} ",
                                 tui.TextOptions {
@@ -325,7 +370,7 @@ priv fn draw_pane(
                     v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
                         for sp in line.spans {
                             let clean = safe_span_text(sp.text)
-                            v.span(clean, span_style(sp.kind, sp.tone, palette))
+                            v.span(clean, span_style_with_bg(sp.kind, sp.tone, palette, row_bg))
                         }
                     }
                 }
@@ -340,13 +385,14 @@ priv fn draw_layout(
     avail_cols: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
+    cursorline: bool,
     palette: ThemePalette,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
     match layout {
         typo.proto.LayoutView.Leaf(pane) => {
-            draw_pane(pane, is_split, avail_cols, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+            draw_pane(pane, is_split, avail_cols, line_numbers, show_git_gutter, cursorline, palette, mut v, mut hit_map)
         }
         typo.proto.LayoutView.Split { axis, children } => {
             match axis {
@@ -357,7 +403,7 @@ priv fn draw_layout(
                             if idx > 0 {
                                 v.divider(tui.DividerOptions { foreground: palette.border })
                             }
-                            draw_layout(child, true, avail_cols, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+                            draw_layout(child, true, avail_cols, line_numbers, show_git_gutter, cursorline, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -373,7 +419,7 @@ priv fn draw_layout(
                             if idx > 0 {
                                 v.divider(tui.DividerOptions { axis: .Vertical, foreground: palette.border })
                             }
-                            draw_layout(child, true, child_cols, line_numbers, show_git_gutter, palette, mut v, mut hit_map)
+                            draw_layout(child, true, child_cols, line_numbers, show_git_gutter, cursorline, palette, mut v, mut hit_map)
                             idx = idx + 1
                         }
                     }
@@ -1047,6 +1093,7 @@ pub fn draw_frame_with_hits(
             fc_cols,
             frame.line_numbers,
             frame.show_git_gutter,
+            frame.cursorline,
             palette,
             mut v,
             mut hit_map,

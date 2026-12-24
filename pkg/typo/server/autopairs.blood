@@ -1,0 +1,433 @@
+namespace typo.server
+
+priv fn rope_byte_opt(rope: typo.core.Rope, idx: u64) -> Option<u8> {
+    if idx >= rope.byte_len() {
+        return .None
+    }
+    try {
+        .Some(rope.byte_at(idx)?)
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => .None
+    }
+}
+
+priv fn collapsed_sel(pos: u64) -> typo.core.Selection {
+    typo.core.Selection { anchor: pos, head: pos, active: false, sticky_col: 0 }
+}
+
+priv fn autopair_close_for(open_ch: u32) -> Option<u32> {
+    if open_ch == 40u32 { return .Some(41u32) }   // ( -> )
+    if open_ch == 91u32 { return .Some(93u32) }   // [ -> ]
+    if open_ch == 123u32 { return .Some(125u32) } // { -> }
+    if open_ch == 34u32 { return .Some(34u32) }   // " -> "
+    if open_ch == 39u32 { return .Some(39u32) }   // ' -> '
+    if open_ch == 96u32 { return .Some(96u32) }   // ` -> `
+    .None
+}
+
+priv fn autopair_is_closing(ch: u32) -> bool {
+    ch == 41u32 || ch == 93u32 || ch == 125u32 || ch == 34u32 || ch == 39u32 || ch == 96u32
+}
+
+priv fn autopair_is_quote(ch: u32) -> bool {
+    ch == 34u32 || ch == 39u32 || ch == 96u32
+}
+
+priv fn autopair_is_ident_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+priv fn autopair_can_open_before(next_byte: Option<u8>, is_quote: bool) -> bool {
+    match next_byte {
+        .None => true
+        .Some(b) => {
+            if is_quote {
+                !autopair_is_ident_byte(b) && b != 34u8 && b != 39u8 && b != 96u8
+            } else {
+                b == 32u8
+                    || b == 9u8
+                    || b == 10u8
+                    || b == 13u8
+                    || b == 41u8
+                    || b == 93u8
+                    || b == 125u8
+                    || b == 44u8
+                    || b == 59u8
+                    || b == 46u8
+                    || b == 58u8
+            }
+        }
+    }
+}
+
+priv fn autopair_can_open_quote_after(prev_byte: Option<u8>, quote_ch: u32, lang: str) -> bool {
+    match prev_byte {
+        .None => true
+        .Some(b) => {
+            if b == 92u8 {
+                // Escaped quote (\" or \')
+                return false
+            }
+            if autopair_is_ident_byte(b) || b == 34u8 || b == 39u8 || b == 96u8 {
+                return false
+            }
+            if quote_ch == 39u32 && (lang == "blood" || lang == "rust") && (b == 60u8 || b == 38u8) {
+                // Lifetimes like <'a> or &'a
+                return false
+            }
+            true
+        }
+    }
+}
+
+priv fn sort_selection_indices_by_start(sels: typo.core.Selections) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let i: u64 = 0
+    while i < sels.items.len() {
+        order.push(i)
+        i = i + 1
+    }
+    let k: u64 = 1
+    while k < order.len() {
+        let cur = order[k]
+        let cur_start = sels.items[cur].start()
+        let cur_end = sels.items[cur].end()
+        let j = k
+        while j > 0 {
+            let prev = order[j - 1]
+            let ps = sels.items[prev].start()
+            let pe = sels.items[prev].end()
+            if ps > cur_start || (ps == cur_start && pe > cur_end) {
+                let _ = std.Vec.replace(mut order, j, prev) ?? 0
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        let _ = std.Vec.replace(mut order, j, cur) ?? 0
+        k = k + 1
+    }
+    order
+}
+
+/// Apply smart auto-pairs on printable character input `ch`:
+/// - Active non-empty selections + opening delimiter -> wrap each selection in the pair
+/// - Collapsed cursors + closing delimiter matching next char -> skip over without duplicating
+/// - Collapsed cursors + opening delimiter in a valid context -> insert open+close and place cursor inside
+/// Returns `true` if handled (mutating buffer or moving cursors); `false` falls back to normal insert.
+priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bool needs { std.sys.Fs } {
+    if !s.config.auto_pairs || bidx >= s.buffers.len() || s.buffers[bidx].read_only {
+        return false
+    }
+    let bid = s.buffers[bidx].id
+    if find_term_index_by_buffer(s, bid).is_some() {
+        return false
+    }
+    let close_opt = autopair_close_for(ch)
+    let is_closing = autopair_is_closing(ch)
+    if close_opt.is_none() && !is_closing {
+        return false
+    }
+
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    if sels.items.is_empty() {
+        return false
+    }
+
+    let any_active_region = for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            break true
+        }
+    } else {
+        false
+    }
+
+    // Case 1: Wrap active non-empty selection(s) in matching delimiters
+    if any_active_region {
+        let close_ch = match close_opt {
+            .Some(c) => c
+            .None => return false
+        }
+        let open_str = std.text.from_scalar(ch)
+        let close_str = std.text.from_scalar(close_ch)
+        let open_len = open_str.len()
+        let close_len = close_str.len()
+        let order = sort_selection_indices_by_start(sels)
+        let edits: Vec<typo.core.Edit> = []
+        let new_items: Vec<typo.core.Selection> = []
+        for sel in sels.items {
+            new_items.push(sel)
+        }
+        let last_end: u64 = 0
+        let added_bytes: u64 = 0
+        for idx in order {
+            let sel = sels.items[idx]
+            let lo = sel.start()
+            let hi = sel.end()
+            if !edits.is_empty() && lo < last_end {
+                return false
+            }
+            if sel.active && lo < hi {
+                edits.push(typo.core.Edit { start: lo, end: lo, inserted: open_str.clone() })
+                edits.push(typo.core.Edit { start: hi, end: hi, inserted: close_str.clone() })
+                let new_lo = lo + added_bytes + open_len
+                let new_hi = hi + added_bytes + open_len
+                let new_sel = if sel.head >= sel.anchor {
+                    typo.core.Selection { anchor: new_lo, head: new_hi, active: true, sticky_col: 0 }
+                } else {
+                    typo.core.Selection { anchor: new_hi, head: new_lo, active: true, sticky_col: 0 }
+                }
+                let _ = std.Vec.replace(mut new_items, idx, new_sel) ?? new_sel
+                added_bytes = added_bytes + open_len + close_len
+                last_end = hi
+            } else {
+                edits.push(typo.core.Edit { start: lo, end: lo, inserted: open_str.clone() })
+                let new_pos = lo + added_bytes + open_len
+                let new_sel = collapsed_sel(new_pos)
+                let _ = std.Vec.replace(mut new_items, idx, new_sel) ?? new_sel
+                added_bytes = added_bytes + open_len
+                last_end = lo
+            }
+        }
+        let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
+        let ok = try {
+            let cs = typo.core.ChangeSet { edits: move edits }
+            s.buffers[bidx].apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
+            true
+        } catch {
+            typo.core.Error.OutOfBounds { .. }
+            | typo.core.Error.InvalidCharBoundary { .. }
+            | typo.core.Error.InvalidRange { .. }
+            | typo.core.Error.UnsortedEdits
+            | typo.core.Error.OverlappingEdits => false
+        }
+        if ok {
+            s.kill_ring.break_chain()
+            s.layout.panes[pidx].recenter_phase = 0u8
+            s.layout.panes[pidx].window_line_phase = 0u8
+            clear_pane_ast_stack(mut s, active_pid)
+            s.layout.panes[pidx].selections = move after_sels
+            clamp_sibling_panes(mut s, bid, active_pid)
+            s.message = ""
+            mark_buffer_mutated(mut s, bidx)
+            ensure_cursor_visible(mut s)
+            return true
+        }
+        return false
+    }
+
+    // Case 2: Skip over an already-present closing delimiter at every collapsed cursor
+    if is_closing {
+        let ch_byte = ch.to_u8()
+        let all_match_next = for sel in sels.items {
+            match rope_byte_opt(s.buffers[bidx].rope, sel.head) {
+                .Some(b) => {
+                    if b != ch_byte {
+                        break false
+                    }
+                }
+                .None => break false
+            }
+        } else {
+            true
+        }
+        if all_match_next {
+            let moved_items: Vec<typo.core.Selection> = []
+            for sel in sels.items {
+                let np = sel.head + 1
+                moved_items.push(collapsed_sel(np))
+            }
+            s.kill_ring.break_chain()
+            s.layout.panes[pidx].recenter_phase = 0u8
+            s.layout.panes[pidx].window_line_phase = 0u8
+            clear_pane_ast_stack(mut s, active_pid)
+            s.layout.panes[pidx].selections = typo.core.Selections { items: move moved_items, primary: sels.primary }
+            s.message = ""
+            ensure_cursor_visible(mut s)
+            return true
+        }
+    }
+
+    // Case 3: Smart opening auto-close at collapsed cursor(s)
+    let close_ch = match close_opt {
+        .Some(c) => c
+        .None => return false
+    }
+    let is_quote = autopair_is_quote(ch)
+    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let all_can_open = for sel in sels.items {
+        let next_b = rope_byte_opt(s.buffers[bidx].rope, sel.head)
+        if !autopair_can_open_before(next_b, is_quote) {
+            break false
+        }
+        if is_quote {
+            let prev_b: Option<u8> = if sel.head > 0 { rope_byte_opt(s.buffers[bidx].rope, sel.head - 1) } else { .None }
+            if !autopair_can_open_quote_after(prev_b, ch, lang) {
+                break false
+            }
+        }
+    } else {
+        true
+    }
+    if !all_can_open {
+        return false
+    }
+
+    let open_str = std.text.from_scalar(ch)
+    let close_str = std.text.from_scalar(close_ch)
+    let pair_str = "${open_str}${close_str}"
+    let open_len = open_str.len()
+    let pair_len = pair_str.len()
+    let order = sort_selection_indices_by_start(sels)
+    let edits: Vec<typo.core.Edit> = []
+    let new_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        new_items.push(sel)
+    }
+    let added: u64 = 0
+    let prev_pos: Option<u64> = .None
+    for idx in order {
+        let pos = sels.items[idx].head
+        let dup = match prev_pos {
+            .Some(pp) => pp == pos
+            .None => false
+        }
+        if dup {
+            let cur_pos = pos + added - (pair_len - open_len)
+            let new_sel = collapsed_sel(cur_pos)
+            let _ = std.Vec.replace(mut new_items, idx, new_sel) ?? new_sel
+        } else {
+            edits.push(typo.core.Edit { start: pos, end: pos, inserted: pair_str.clone() })
+            let cur_pos = pos + added + open_len
+            let new_sel = collapsed_sel(cur_pos)
+            let _ = std.Vec.replace(mut new_items, idx, new_sel) ?? new_sel
+            added = added + pair_len
+            prev_pos = .Some(pos)
+        }
+    }
+    let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
+    let ok = try {
+        let cs = typo.core.ChangeSet { edits: move edits }
+        s.buffers[bidx].apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        s.kill_ring.break_chain()
+        s.layout.panes[pidx].recenter_phase = 0u8
+        s.layout.panes[pidx].window_line_phase = 0u8
+        clear_pane_ast_stack(mut s, active_pid)
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, bid, active_pid)
+        s.message = ""
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        return true
+    }
+    false
+}
+
+/// Delete both delimiters of an empty auto-pair (`(|)`, `[|]`, `{|}`, `"|"`, `'|'`, `` `|` ``)
+/// atomically on Backspace when `auto_pairs` is enabled.
+priv fn try_autopair_backspace(mut s: Session, bidx: u64, pidx: u64) -> bool needs { std.sys.Fs } {
+    if !s.config.auto_pairs || bidx >= s.buffers.len() || s.buffers[bidx].read_only {
+        return false
+    }
+    let bid = s.buffers[bidx].id
+    if find_term_index_by_buffer(s, bid).is_some() {
+        return false
+    }
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    if sels.items.is_empty() {
+        return false
+    }
+
+    let all_empty_pairs = for sel in sels.items {
+        if sel.active && sel.anchor != sel.head {
+            break false
+        }
+        if sel.head == 0 {
+            break false
+        }
+        let prev_b = match rope_byte_opt(s.buffers[bidx].rope, sel.head - 1) {
+            .Some(b) => b
+            .None => break false
+        }
+        let next_b = match rope_byte_opt(s.buffers[bidx].rope, sel.head) {
+            .Some(b) => b
+            .None => break false
+        }
+        let expected_close = match autopair_close_for(prev_b.to_u32()) {
+            .Some(c) => c
+            .None => break false
+        }
+        if expected_close != next_b.to_u32() {
+            break false
+        }
+    } else {
+        true
+    }
+    if !all_empty_pairs {
+        return false
+    }
+
+    let order = sort_selection_indices_by_start(sels)
+    let edits: Vec<typo.core.Edit> = []
+    let new_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        new_items.push(sel)
+    }
+    let removed: u64 = 0
+    let last_end: u64 = 0
+    for idx in order {
+        let head = sels.items[idx].head
+        let lo = head - 1
+        let hi = head + 1
+        if !edits.is_empty() && lo < last_end {
+            return false
+        }
+        edits.push(typo.core.Edit { start: lo, end: hi, inserted: "" })
+        let new_pos = lo - removed
+        let new_sel = collapsed_sel(new_pos)
+        let _ = std.Vec.replace(mut new_items, idx, new_sel) ?? new_sel
+        removed = removed + 2
+        last_end = hi
+    }
+
+    let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
+    let ok = try {
+        let cs = typo.core.ChangeSet { edits: move edits }
+        s.buffers[bidx].apply_edit(move cs, sels.clone_sels(), after_sels.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, bid, active_pid)
+        s.message = ""
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        return true
+    }
+    false
+}

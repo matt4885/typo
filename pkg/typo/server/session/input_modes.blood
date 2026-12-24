@@ -546,6 +546,12 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 PromptKind.QueryReplaceReplacement => {
                     begin_query_replace(mut s, pr.input)
                 }
+                PromptKind.ShellPipe => {
+                    queue_shell_pipe(mut s, pr.input, false)
+                }
+                PromptKind.ShellInsert => {
+                    queue_shell_pipe(mut s, pr.input, true)
+                }
             }
         }
         return

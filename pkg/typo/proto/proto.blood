@@ -54,6 +54,11 @@ pub enum SpanKind {
     InactiveCursor
     JumpLabel
     JumpDim
+    IndentGuide
+    Ruler
+    InlineDiagError
+    InlineDiagWarning
+    InlineDiagInfo
 }
 
 @derive(Copy, Eq, bind.Pack)
@@ -92,6 +97,13 @@ pub enum LineNumbers {
 }
 
 @derive(Copy, Eq, bind.Pack)
+pub enum InlineDiagnosticsMode {
+    None
+    CursorLine
+    All
+}
+
+@derive(Copy, Eq, bind.Pack)
 pub enum GutterMark {
     None
     Added
@@ -112,6 +124,7 @@ pub enum DiagSeverity {
 pub struct VisibleLine {
     pub line_number: u64
     pub is_continuation: bool = false
+    pub is_cursor_line: bool = false
     pub gutter: GutterMark
     pub diag: DiagSeverity
     pub spans: Vec<StyledSpan>
@@ -276,6 +289,7 @@ pub struct ViewFrame {
     pub rows: u32
     pub line_numbers: LineNumbers
     pub show_git_gutter: bool
+    pub cursorline: bool = true
     pub theme_name: str
     pub tabs: Vec<BufferTab>
     pub layout: LayoutView

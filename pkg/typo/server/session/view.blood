@@ -550,24 +550,51 @@ priv fn diag_rank(sev: typo.proto.DiagSeverity) -> u8 {
     }
 }
 
+priv fn sanitize_inline_diag_msg(msg: str) -> str {
+    let out: Vec<u8> = []
+    let prev_space = true
+    let i: u64 = 0
+    let n = msg.len()
+    while i < n {
+        let b = msg.byte(i)
+        if b == 10u8 || b == 13u8 || b == 9u8 || b == 32u8 {
+            if !prev_space {
+                out.push(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push(b)
+            prev_space = false
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim()
+}
+
 priv fn line_diag_info(
     s: Session,
     buf: typo.core.Buffer,
     line_idx: u64,
-) -> (typo.proto.DiagSeverity, Vec<(u64, u64, typo.proto.DiagSeverity)>) {
+) -> (typo.proto.DiagSeverity, Vec<(u64, u64, typo.proto.DiagSeverity)>, str) {
     let max_sev = typo.proto.DiagSeverity.None
     let ranges: Vec<(u64, u64, typo.proto.DiagSeverity)> = []
+    let best_msg = ""
+    let diag_count: u64 = 0
     let path = match buf.path {
         .Some(p) => normalize_file_path(p)
-        .None => return (max_sev, move ranges)
+        .None => return (max_sev, move ranges, "")
     }
     if s.diagnostics.get_view(path) is .Some(diags) {
         let line_start = buf.rope.line_to_byte(line_idx) ?? 0
         let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
         for d in diags.view_of() {
             if line_idx >= d.start_line && line_idx <= d.end_line {
+                diag_count = diag_count + 1
                 if diag_rank(d.severity) > diag_rank(max_sev) {
                     max_sev = d.severity
+                    best_msg = sanitize_inline_diag_msg(d.message)
+                } else if best_msg.is_empty() && diag_rank(d.severity) == diag_rank(max_sev) {
+                    best_msg = sanitize_inline_diag_msg(d.message)
                 }
                 let lo = if line_idx == d.start_line {
                     buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: line_idx, col: d.start_col_u16 }) ?? line_start
@@ -586,7 +613,105 @@ priv fn line_diag_info(
             }
         }
     }
-    (max_sev, move ranges)
+    let summary = if best_msg.is_empty() {
+        ""
+    } else if diag_count > 1 {
+        "${best_msg} (+${diag_count - 1})"
+    } else {
+        move best_msg
+    }
+    (max_sev, move ranges, move summary)
+}
+
+priv fn line_leading_ws_end(text: str) -> u64 {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == 32u8 || b == 9u8 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+priv fn push_ws_cells_with_guides(
+    mut spans: Vec<typo.proto.StyledSpan>,
+    start_col: u64,
+    count: u64,
+    tw: u64,
+    is_indent: bool,
+    kind: typo.proto.SpanKind,
+    jump_active: bool,
+    show_guides: bool,
+    ruler_col: u64,
+) {
+    if count == 0 {
+        return
+    }
+    let need_guide = show_guides && is_indent && kind == .Normal && !jump_active
+    let need_ruler = ruler_col > 0 && !jump_active && kind == .Normal
+        && ruler_col >= start_col && ruler_col < start_col + count
+    if !need_guide && !need_ruler {
+        push_styled_piece(mut spans, std.text.repeat(" ", count), kind, .Plain)
+        return
+    }
+    let i: u64 = 0
+    while i < count {
+        let c = start_col + i
+        if need_ruler && c == ruler_col {
+            push_styled_piece(mut spans, " ", .Ruler, .Plain)
+        } else if need_guide && c > 0 && c % tw == 0 {
+            push_styled_piece(mut spans, "│", .IndentGuide, .Plain)
+        } else {
+            push_styled_piece(mut spans, " ", kind, .Plain)
+        }
+        i = i + 1
+    }
+}
+
+priv fn append_eol_ruler_and_inline_diag(
+    mut spans: Vec<typo.proto.StyledSpan>,
+    col: u64,
+    win_start: u64,
+    win_end: u64,
+    jump_active: bool,
+    ruler_col: u64,
+    diag_sev: typo.proto.DiagSeverity,
+    inline_diag_msg: str,
+) {
+    if jump_active {
+        return
+    }
+    let cur_col = if col < win_start { win_start } else { col }
+    if !inline_diag_msg.is_empty() && diag_sev != .None {
+        let pad: u64 = 2
+        let badge = match diag_sev {
+            typo.proto.DiagSeverity.Error => "● "
+            typo.proto.DiagSeverity.Warning => "▲ "
+            _ => "i "
+        }
+        let kind: typo.proto.SpanKind = match diag_sev {
+            typo.proto.DiagSeverity.Error => .InlineDiagError
+            typo.proto.DiagSeverity.Warning => .InlineDiagWarning
+            _ => .InlineDiagInfo
+        }
+        if cur_col + pad + 4 < win_end {
+            let avail = win_end - (cur_col + pad + 2)
+            let fitted = ui.tokens.fit(inline_diag_msg, avail, ui.tokens.Cut.Right)
+            push_styled_piece(mut spans, "  ", .Normal, .Plain)
+            push_styled_piece(mut spans, "${badge}${fitted}", kind, .Plain)
+            return
+        }
+    }
+    if ruler_col > 0 && ruler_col >= win_start && ruler_col < win_end && cur_col <= ruler_col {
+        if ruler_col > cur_col {
+            push_styled_piece(mut spans, std.text.repeat(" ", ruler_col - cur_col), .Normal, .Plain)
+        }
+        push_styled_piece(mut spans, " ", .Ruler, .Plain)
+    }
 }
 
 priv fn style_at_cluster(
@@ -729,6 +854,7 @@ priv fn collect_line_jump_labels(
 priv fn build_visible_line_slice(
     pane: typo.core.Pane,
     is_active_pane: bool,
+    is_cursor_line: bool,
     search: Option<SearchState>,
     bracket_pair: Option<(u64, u64)>,
     jump_active: bool,
@@ -742,9 +868,12 @@ priv fn build_visible_line_slice(
     gutter: typo.proto.GutterMark,
     diag_sev: typo.proto.DiagSeverity,
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
+    inline_diag_msg: str,
     tones: Vec<ToneSpan>,
     tab_width: u64,
     max_cols: u64,
+    show_indent_guides: bool,
+    ruler_col: u64,
 ) -> typo.proto.VisibleLine {
     let spans: Vec<typo.proto.StyledSpan> = []
     let win_start = pane.scroll_col
@@ -754,6 +883,7 @@ priv fn build_visible_line_slice(
     let text_len = text.len()
     let tw = if tab_width == 0 { 4 } else { tab_width }
     let slice_tone_off = if slice_start_byte >= tone_base_byte { slice_start_byte - tone_base_byte } else { 0 }
+    let leading_ws_end = if slice_start_col == 0 && show_indent_guides { line_leading_ws_end(text) } else { 0 }
     let tone_idx: u64 = 0
     let jump_idx: u64 = 0
     let skip_cols: u64 = 0
@@ -817,23 +947,55 @@ priv fn build_visible_line_slice(
                 )
                 let kind = if jump_active && raw_kind == .Normal { typo.proto.SpanKind.JumpDim } else { raw_kind }
                 let tone = tone_at_byte_cursor(tones, slice_tone_off + pos, mut tone_idx)
+                let in_indent = pos < leading_ws_end
                 if is_tab {
                     let vis_lo = if win_start > col { win_start - col } else { 0 }
                     let vis_hi = if col + w > win_end { win_end - col } else { w }
                     if vis_hi > vis_lo {
                         let count = vis_hi - vis_lo
+                        let vis_col = col + vis_lo
                         if (kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor) && vis_lo == 0 {
                             push_styled_piece(mut spans, " ", kind, .Plain)
                             if count > 1 {
                                 let rest_kind: typo.proto.SpanKind = if jump_active { .JumpDim } else { .Normal }
-                                push_styled_piece(mut spans, std.text.repeat(" ", count - 1), rest_kind, .Plain)
+                                push_ws_cells_with_guides(
+                                    mut spans,
+                                    vis_col + 1,
+                                    count - 1,
+                                    tw,
+                                    in_indent,
+                                    rest_kind,
+                                    jump_active,
+                                    show_indent_guides,
+                                    ruler_col,
+                                )
                             }
                         } else {
-                            push_styled_piece(mut spans, std.text.repeat(" ", count), kind, .Plain)
+                            push_ws_cells_with_guides(
+                                mut spans,
+                                vis_col,
+                                count,
+                                tw,
+                                in_indent,
+                                kind,
+                                jump_active,
+                                show_indent_guides,
+                                ruler_col,
+                            )
                         }
                     }
                 } else if col >= win_start {
-                    push_styled_piece(mut spans, g, kind, tone)
+                    if in_indent && b == 32u8 && show_indent_guides && kind == .Normal && !jump_active && col > 0 && col % tw == 0 {
+                        if ruler_col > 0 && col == ruler_col {
+                            push_styled_piece(mut spans, "│", .Ruler, .Plain)
+                        } else {
+                            push_styled_piece(mut spans, "│", .IndentGuide, .Plain)
+                        }
+                    } else if ruler_col > 0 && col == ruler_col && kind == .Normal && !jump_active {
+                        push_styled_piece(mut spans, g, .Ruler, tone)
+                    } else {
+                        push_styled_piece(mut spans, g, kind, tone)
+                    }
                 } else {
                     let rem = col + w - win_start
                     push_styled_piece(mut spans, std.text.repeat(" ", rem), kind, tone)
@@ -845,14 +1007,34 @@ priv fn build_visible_line_slice(
     }
 
     let eol_kind = style_at_cluster(pane, is_active_pane, search, bracket_pair, diag_ranges, line_end, line_end)
-    if (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
+    let emitted_eol_cursor = (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
         && slice_start_byte + pos >= line_end
         && col >= win_start && col < win_end
-    {
+    if emitted_eol_cursor {
         push_styled_piece(mut spans, " ", eol_kind, .Plain)
+        col = col + 1
+    }
+    if slice_start_byte + pos >= line_end {
+        append_eol_ruler_and_inline_diag(
+            mut spans,
+            col,
+            win_start,
+            win_end,
+            jump_active,
+            ruler_col,
+            diag_sev,
+            inline_diag_msg,
+        )
     }
 
-    typo.proto.VisibleLine { line_number: line_idx + 1, is_continuation: false, gutter: gutter, diag: diag_sev, spans: move spans }
+    typo.proto.VisibleLine {
+        line_number: line_idx + 1
+        is_continuation: false
+        is_cursor_line: is_cursor_line
+        gutter: gutter
+        diag: diag_sev
+        spans: move spans
+    }
 }
 
 priv fn cursor_kind_in_range(
@@ -886,6 +1068,7 @@ priv fn cursor_kind_in_range(
 priv fn build_wrapped_visible_line(
     pane: typo.core.Pane,
     is_active_pane: bool,
+    is_cursor_line: bool,
     search: Option<SearchState>,
     bracket_pair: Option<(u64, u64)>,
     jump_active: bool,
@@ -901,15 +1084,20 @@ priv fn build_wrapped_visible_line(
     gutter: typo.proto.GutterMark,
     diag_sev: typo.proto.DiagSeverity,
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
+    inline_diag_msg: str,
     tones: Vec<ToneSpan>,
     mut tone_idx: u64,
     tab_width: u64,
+    wrap_cols: u64,
+    show_indent_guides: bool,
 ) -> typo.proto.VisibleLine {
     let spans: Vec<typo.proto.StyledSpan> = []
     let tw = if tab_width == 0 { 4 } else { tab_width }
     let col = seg.start_col
+    let seg_col: u64 = 0
     let pos = seg.start_byte
     let end_b = if seg.end_byte <= ltxt.len() { seg.end_byte } else { ltxt.len() }
+    let leading_ws_end = if !is_continuation && show_indent_guides { line_leading_ws_end(ltxt) } else { 0 }
     let skip_cols: u64 = 0
 
     while pos < end_b {
@@ -964,21 +1152,25 @@ priv fn build_wrapped_visible_line(
             )
             let kind = if jump_active && raw_kind == .Normal { typo.proto.SpanKind.JumpDim } else { raw_kind }
             let tone = tone_at_byte_cursor(tones, pos, mut tone_idx)
+            let in_indent = pos < leading_ws_end
             if is_tab {
                 if kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor {
                     push_styled_piece(mut spans, " ", kind, .Plain)
                     if w > 1 {
                         let rest_kind: typo.proto.SpanKind = if jump_active { .JumpDim } else { .Normal }
-                        push_styled_piece(mut spans, std.text.repeat(" ", w - 1), rest_kind, .Plain)
+                        push_ws_cells_with_guides(mut spans, col + 1, w - 1, tw, in_indent, rest_kind, jump_active, show_indent_guides, 0)
                     }
                 } else {
-                    push_styled_piece(mut spans, std.text.repeat(" ", w), kind, .Plain)
+                    push_ws_cells_with_guides(mut spans, col, w, tw, in_indent, kind, jump_active, show_indent_guides, 0)
                 }
+            } else if in_indent && b == 32u8 && show_indent_guides && kind == .Normal && !jump_active && col > 0 && col % tw == 0 {
+                push_styled_piece(mut spans, "│", .IndentGuide, .Plain)
             } else {
                 push_styled_piece(mut spans, g, kind, tone)
             }
         }
         col = col + w
+        seg_col = seg_col + w
         pos = next
     }
 
@@ -986,7 +1178,9 @@ priv fn build_wrapped_visible_line(
         let eol_kind = cursor_kind_in_range(pane, is_active_pane, line_start + end_b, line_end, true)
         if eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor {
             push_styled_piece(mut spans, " ", eol_kind, .Plain)
+            seg_col = seg_col + 1
         }
+        append_eol_ruler_and_inline_diag(mut spans, seg_col, 0, wrap_cols, jump_active, 0, diag_sev, inline_diag_msg)
     } else if seg.next_byte > end_b {
         let break_kind = cursor_kind_in_range(pane, is_active_pane, line_start + end_b, line_start + seg.next_byte, false)
         if break_kind == .PrimaryCursor || break_kind == .SecondaryCursor || break_kind == .InactiveCursor {
@@ -997,6 +1191,7 @@ priv fn build_wrapped_visible_line(
     typo.proto.VisibleLine {
         line_number: line_idx + 1
         is_continuation: is_continuation
+        is_cursor_line: is_cursor_line
         gutter: if is_continuation { .None } else { gutter }
         diag: if is_continuation { .None } else { diag_sev }
         spans: move spans
@@ -1060,6 +1255,10 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         .Some(js) => !js.add_cursor || is_active
         .None => false
     }
+    let primary_head = pane.selections.primary_sel().head
+    let cursor_line_0 = buf.rope.byte_to_line(primary_head) ?? 0
+    let show_indent_guides = s.config.indent_guides && !buf.read_only
+    let ruler_col = if buf.read_only { 0 } else { s.config.ruler_column }
 
     let lines: Vec<typo.proto.VisibleLine> = []
     let line_idx = pane.scroll_line
@@ -1068,7 +1267,14 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
         let line_len = line_end - line_start
         let gutter = s.git_ctx.cached_mark_at(buf.id.raw, line_idx)
-        let (diag_sev, diag_ranges) = line_diag_info(s, buf, line_idx)
+        let (diag_sev, diag_ranges, diag_msg) = line_diag_info(s, buf, line_idx)
+        let is_cur_line = is_active && line_idx == cursor_line_0
+        let show_inline = match s.config.inline_diagnostics {
+            typo.proto.InlineDiagnosticsMode.None => false
+            typo.proto.InlineDiagnosticsMode.CursorLine => is_cur_line
+            typo.proto.InlineDiagnosticsMode.All => true
+        }
+        let inline_msg = if show_inline { move diag_msg } else { "" }
         let line_jump_labels = if jump_active {
             collect_line_jump_labels(s.jump, pane_id, line_idx)
         } else {
@@ -1089,9 +1295,11 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                         break
                     }
                     let is_last_seg = seg.next_byte >= ltxt.len()
+                    let seg_diag: view str = if is_last_seg { inline_msg } else { "" }
                     lines.push(build_wrapped_visible_line(
                         pane,
                         is_active,
+                        is_cur_line,
                         s.search,
                         bracket_pair,
                         jump_active,
@@ -1107,9 +1315,12 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                         gutter,
                         diag_sev,
                         diag_ranges,
+                        seg_diag,
                         tones,
                         mut wrap_tone_idx,
                         tw,
+                        wrap_cols,
+                        show_indent_guides,
                     ))
                     seg_idx = seg_idx + 1
                 }
@@ -1117,6 +1328,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 lines.push(build_visible_line_slice(
                     pane,
                     is_active,
+                    is_cur_line,
                     s.search,
                     bracket_pair,
                     jump_active,
@@ -1130,9 +1342,12 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                     gutter,
                     diag_sev,
                     diag_ranges,
+                    inline_msg,
                     tones,
                     tw,
                     max_cols,
+                    show_indent_guides,
+                    ruler_col,
                 ))
             }
         } else {
@@ -1201,6 +1416,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             lines.push(build_visible_line_slice(
                 pane,
                 is_active,
+                is_cur_line,
                 s.search,
                 bracket_pair,
                 jump_active,
@@ -1214,9 +1430,12 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 gutter,
                 diag_sev,
                 diag_ranges,
+                inline_msg,
                 tones,
                 tw,
                 max_cols,
+                false,
+                ruler_col,
             ))
         }
         line_idx = line_idx + 1
@@ -1422,6 +1641,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         rows: s.rows
         line_numbers: s.config.line_numbers
         show_git_gutter: s.config.git_gutter
+        cursorline: s.config.cursorline
         theme_name: s.config.theme.clone()
         tabs: move tabs
         layout: move layout_view

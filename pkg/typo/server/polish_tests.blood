@@ -1,0 +1,278 @@
+namespace typo.server
+
+priv fn polish_type_ascii(mut s: Session, text: str) needs { std.sys.Fs } {
+    for ch in text.chars() {
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+    }
+}
+
+priv fn polish_first_pane(move frame: typo.proto.ViewFrame) -> Option<typo.proto.PaneView> {
+    match move frame.layout {
+        typo.proto.LayoutView.Leaf(pv) => .Some(move pv)
+        _ => .None
+    }
+}
+
+priv fn line_has_span_kind(line: typo.proto.VisibleLine, kind: typo.proto.SpanKind) -> bool {
+    for sp in line.spans {
+        if sp.kind == kind {
+            return true
+        }
+    }
+    false
+}
+
+priv fn line_inline_diag_text(line: typo.proto.VisibleLine) -> str {
+    let out = ""
+    for sp in line.spans {
+        if sp.kind == .InlineDiagError || sp.kind == .InlineDiagWarning || sp.kind == .InlineDiagInfo {
+            out.push(sp.text)
+        }
+    }
+    out
+}
+
+test "Visual polish: cursorline, indent guides, column ruler, and inline end-of-line diagnostics" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood", "fn main() {\n        let x = 1\n    let y = 2\n}\n")?
+        let cfg = EditorConfig.default_config()
+        cfg.ruler_column = 10
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("demo.blood")?
+
+        // Inject two diagnostics on line 1 (0-based 0) and one warning on line 2 (0-based 1)
+        let diags: Vec<Diagnostic> = []
+        diags.push(Diagnostic {
+            uri: "file:///demo.blood"
+            path: "demo.blood"
+            start_line: 0
+            start_col_u16: 0
+            end_line: 0
+            end_col_u16: 2
+            severity: .Error
+            message: "expected type\nfound int"
+            source: "blood"
+        })
+        diags.push(Diagnostic {
+            uri: "file:///demo.blood"
+            path: "demo.blood"
+            start_line: 0
+            start_col_u16: 3
+            end_line: 0
+            end_col_u16: 7
+            severity: .Warning
+            message: "unused item"
+            source: "blood"
+        })
+        diags.push(Diagnostic {
+            uri: "file:///demo.blood"
+            path: "demo.blood"
+            start_line: 1
+            start_col_u16: 8
+            end_line: 1
+            end_col_u16: 11
+            severity: .Warning
+            message: "unused variable x"
+            source: "blood"
+        })
+        s.diagnostics.insert(normalize_file_path("demo.blood"), move diags)
+
+        let snap = s.snapshot()
+        assert snap.cursorline
+        if polish_first_pane(move snap) is .Some(pv) {
+            assert pv.lines.len() >= 4
+            // Cursorline flag only true on active cursor line (line 1)
+            assert pv.lines[0].is_cursor_line
+            assert !pv.lines[1].is_cursor_line
+
+            // Indent guides appear on 8-space indented line 2 (column 4) and NOT on unindented line 1
+            assert !line_has_span_kind(pv.lines[0], .IndentGuide)
+            assert line_has_span_kind(pv.lines[1], .IndentGuide)
+
+            // Column ruler at col 10 appears on line 3 (has text past col 10) AND line 4 (short line "}")
+            assert line_has_span_kind(pv.lines[2], .Ruler)
+            assert line_has_span_kind(pv.lines[3], .Ruler)
+
+            // Inline diagnostics default to CursorLine: line 1 shows sanitized error + (+1), line 2 hidden
+            let d0 = line_inline_diag_text(pv.lines[0])
+            assert d0.contains("expected type found int (+1)")
+            assert line_inline_diag_text(pv.lines[1]).is_empty()
+        } else {
+            assert false
+        }
+
+        // Cycle inline diagnostics -> All (now line 2 also renders inline warning!)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        polish_type_ascii(mut s, "Cycle inline diagnostics")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.inline_diagnostics == .All
+        if polish_first_pane(s.snapshot()) is .Some(pv2) {
+            assert line_inline_diag_text(pv2.lines[1]).contains("unused variable x")
+        } else {
+            assert false
+        }
+
+        // Toggle indent guides and ruler off via M-x
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        polish_type_ascii(mut s, "Toggle indent guides")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.indent_guides
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        polish_type_ascii(mut s, "Toggle column ruler")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.ruler_column == 0
+
+        if polish_first_pane(s.snapshot()) is .Some(pv3) {
+            assert !line_has_span_kind(pv3.lines[1], .IndentGuide)
+            assert !line_has_span_kind(pv3.lines[3], .Ruler)
+        } else {
+            assert false
+        }
+    }
+}
+
+test "Smart auto-pairs: auto-close, skip-over, paired backspace, selection wrap, quote guards, and undo" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+
+        // Typing '(' inserts '()' with cursor inside
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(40)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "()"
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 1
+
+        // Typing ')' skips over existing ')' without duplicating
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(41)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "()"
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 2
+
+        // Move left inside '(|)' and press Backspace -> deletes both '(' and ')' atomically
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Left)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == ""
+
+        // Undo restores '()'
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "()"
+
+        // Undo again restores empty buffer
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == ""
+
+        // Quote guard: typing "don't" does NOT insert a stray closing apostrophe!
+        polish_type_ascii(mut s, "don't")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "don't"
+
+        // Active selection wrapping: select all ("don't") and press '(' -> "(don't)"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(40)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "(don't)"
+
+        // Wrap again with '"' since inner selection stayed active -> "(\"don't\")"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(34)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "(\"don't\")"
+    }
+}
+
+test "M-| shell pipe on selections and M-! shell insert with atomic undo and stale-rev guard" {
+    provide { std.sys.Host } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = s.step(typo.proto.ClientEvent.Paste("hello world\nsecond line\n"))
+
+        // Move to start of line 1 and select "hello world" (first 11 bytes)
+        let pidx = s.layout.active_index()
+        let items: Vec<typo.core.Selection> = []
+        items.push(typo.core.Selection { anchor: 0, head: 11, active: true, sticky_col: 0 })
+        s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+
+        // Press M-|, type "tr a-z A-Z", press Enter -> queues CompileReq.ShellPipe
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(124)))
+        polish_type_ascii(mut s, "tr a-z A-Z")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        let reqs = s.drain_compile_outbox()
+        assert reqs.len() == 1
+        for req in move reqs {
+            match move req {
+                CompileReq.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
+                    assert !insert_only
+                    assert slices.len() == 1
+                    assert slices[0].input == "hello world"
+                    let done = execute_shell_pipe_batch(buffer_id, buffer_rev, command, cwd, move slices, insert_only)
+                    assert s.apply_compile_event(move done)
+                }
+                _ => assert false
+            }
+        }
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "HELLO WORLD\nsecond line\n"
+
+        // C-/ undoes the shell pipe atomically
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(47)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "hello world\nsecond line\n"
+
+        // M-! inserts shell output at collapsed cursor
+        s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(33)))
+        polish_type_ascii(mut s, "printf '[prefix] '")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let reqs2 = s.drain_compile_outbox()
+        assert reqs2.len() == 1
+        for req2 in move reqs2 {
+            match move req2 {
+                CompileReq.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
+                    assert insert_only
+                    let done2 = execute_shell_pipe_batch(buffer_id, buffer_rev, command, cwd, move slices, insert_only)
+                    assert s.apply_compile_event(move done2)
+                }
+                _ => assert false
+            }
+        }
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "[prefix] hello world\nsecond line\n"
+
+        // Stale buffer_rev guard discards outdated shell result safely
+        let stale_slices: Vec<ShellPipeSlice> = []
+        stale_slices.push(ShellPipeSlice { start: 0, end: 5, input: "stale" })
+        let stale_outs: Vec<str> = []
+        stale_outs.push("OVERWRITTEN")
+        let stale_ev = CompileEvent.ShellPipeDone {
+            buffer_id: s.buffers[s.active_buffer_index()].id
+            buffer_rev: typo.core.Revision.zero()
+            command: "echo"
+            slices: move stale_slices
+            outputs: move stale_outs
+            error: .None
+            insert_only: false
+        }
+        assert s.apply_compile_event(move stale_ev)
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "[prefix] hello world\nsecond line\n"
+    }
+}
+
+test "config.toml parses auto_pairs, cursorline, indent_guides, rulers, and inline_diagnostics" {
+    let toml_text = r#"
+[editor]
+auto_pairs = false
+cursorline = false
+indent_guides = false
+rulers = [100]
+inline_diagnostics = "all"
+"#
+    let cfg = parse_config_toml(toml_text)?
+    assert !cfg.auto_pairs
+    assert !cfg.cursorline
+    assert !cfg.indent_guides
+    assert cfg.ruler_column == 100
+    assert cfg.inline_diagnostics == .All
+
+    // Typo suggestion works for invalid inline_diagnostics
+    let bad = parse_config_toml("[editor]\ninline_diagnostics = \"cursorline\"\n")?
+    let warn = validate_config_semantics(bad)
+    assert warn.is_some()
+    if warn is .Some(msg) {
+        assert msg.contains("cursor-line")
+    }
+}

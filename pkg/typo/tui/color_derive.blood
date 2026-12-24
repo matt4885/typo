@@ -166,6 +166,7 @@ pub fn derive_accessible_palette(raw: ThemePalette) -> ThemePalette {
 
     // 1. Perceptually uniform elevated floating surface when theme left `surface == bg`
     if tui_color_to_linear_rgb(out.bg).is_some() && tui_color_to_linear_rgb(out.surface).is_some() {
+        out.cursorline_bg = elevate_surface_oklab(out.bg, is_dark, if is_dark { 0.032f32 } else { 0.028f32 }, 1.04)
         let surf_sep = contrast_ratio(out.surface, out.bg) ?? 2.0
         if surf_sep < 1.06 {
             out.surface = elevate_surface_oklab(out.bg, is_dark, if is_dark { 0.055f32 } else { 0.045f32 }, 1.08)

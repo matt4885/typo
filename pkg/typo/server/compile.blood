@@ -19,6 +19,14 @@ pub enum CompileReq {
     Kill {
         job_id: u64
     }
+    ShellPipe {
+        buffer_id: typo.core.BufferId
+        buffer_rev: typo.core.Revision
+        command: str
+        cwd: str
+        slices: Vec<ShellPipeSlice>
+        insert_only: bool
+    }
     Shutdown
 }
 
@@ -42,6 +50,15 @@ pub enum CompileEvent {
         status: CompileExitStatus
         elapsed_ms: u64
         detail: str
+    }
+    ShellPipeDone {
+        buffer_id: typo.core.BufferId
+        buffer_rev: typo.core.Revision
+        command: str
+        slices: Vec<ShellPipeSlice>
+        outputs: Vec<str>
+        error: Option<str>
+        insert_only: bool
     }
 }
 
@@ -717,6 +734,11 @@ priv fn run_one_compile_job(
                     preempted = true
                     break
                 }
+                .Ok(CompileReq.ShellPipe { buffer_id: sp_bid, buffer_rev: sp_rev, command: sp_cmd, cwd: sp_cwd, slices: sp_slices, insert_only: sp_ins }) => {
+                    let done_ev = execute_shell_pipe_batch(sp_bid, sp_rev, sp_cmd, sp_cwd, move sp_slices, sp_ins)
+                    let _ = ev_tx.try_send(move done_ev)
+                    on_wake()
+                }
                 .Err(std.sync.TryRecvError.Empty) => break
                 .Err(std.sync.TryRecvError.Closed) => {
                     next_req = .Some(.Shutdown)
@@ -856,6 +878,11 @@ pub fn run_compile_actor(
             CompileReq.Kill { .. } => {}
             CompileReq.Start { job_id, command, cwd } => {
                 pending = run_one_compile_job(job_id, command, cwd, req_ch, ev_tx, on_wake)
+            }
+            CompileReq.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
+                let done_ev = execute_shell_pipe_batch(buffer_id, buffer_rev, command, cwd, move slices, insert_only)
+                let _ = ev_tx.try_send(move done_ev)
+                on_wake()
             }
         }
     }
@@ -1283,6 +1310,9 @@ pub fn Session.apply_compile_event(mut s: Session, move ev: CompileEvent) -> boo
             log_message(mut s, summary)
             s.rev = typo.core.Revision.next(s.rev)
             true
+        }
+        CompileEvent.ShellPipeDone { buffer_id, buffer_rev, command, slices, outputs, error, insert_only } => {
+            apply_shell_pipe_done(mut s, buffer_id, buffer_rev, command, slices, outputs, error, insert_only)
         }
     }
 }

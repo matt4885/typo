@@ -424,6 +424,8 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.meta(99), "edit.capitalize-word", "Capitalize word")    // M-c
     km.bind(KeyEvent.ctrl(116), "edit.transpose-chars", "Transpose chars")   // C-t
     km.bind(KeyEvent.ctrl(111), "edit.open-line", "Open line")               // C-o
+    km.bind(KeyEvent.meta(124), "edit.shell-pipe", "Pipe through shell")     // M-|
+    km.bind(KeyEvent.meta(33), "edit.shell-insert", "Insert shell output")   // M-!
 
     // Command palette, search, xref & cancel
     km.bind(KeyEvent.meta(120), "editor.command-palette", "Command palette") // M-x

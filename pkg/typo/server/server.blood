@@ -21,6 +21,8 @@ priv enum PromptKind {
     QueryReplacePattern
     QueryReplaceRegexPattern
     QueryReplaceReplacement
+    ShellPipe
+    ShellInsert
 }
 
 @derive(Copy, Eq)

@@ -1,0 +1,400 @@
+namespace typo.server
+
+/// Maximum stdout bytes accepted from a single `M-|` / `M-!` shell command (4 MB).
+priv const MAX_SHELL_PIPE_BYTES: u64 = 4194304
+
+/// Maximum wall-clock duration for a single `M-|` / `M-!` shell command (15 seconds).
+priv const MAX_SHELL_PIPE_NS: u64 = 15000000000u64
+
+/// One buffer range and its input text queued for `M-|` (shell pipe) or `M-!` (shell insert).
+pub struct ShellPipeSlice {
+    pub start: u64
+    pub end: u64
+    pub input: str
+}
+
+priv fn normalize_shell_newlines(raw: str) -> str {
+    if !raw.contains("\r") {
+        return raw.clone()
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let b = raw.byte(i)
+        if b == 13u8 {
+            if i + 1 < n && raw.byte(i + 1) == 10u8 {
+                // Skip CR before LF
+            } else {
+                out.push(10u8)
+            }
+        } else {
+            out.push(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn strip_single_trailing_newline(s: str) -> str {
+    let n = s.len()
+    if n > 0 && s.byte(n - 1) == 10u8 {
+        copy_str_range(s, 0, n - 1)
+    } else {
+        s.clone()
+    }
+}
+
+/// Run a shell command with `input` piped to stdin and capture its stdout.
+/// Returns `.Ok(stdout)` on exit code 0, or `.Err(reason)` on failure/timeout.
+pub fn run_shell_pipe_once(
+    command: str,
+    cwd: str,
+    input: str,
+    strip_trailing_nl: bool,
+) -> Result<str, str> needs { std.sys.Process, std.sys.Clock } {
+    let trimmed = command.trim()
+    if trimmed.is_empty() {
+        return .Err("empty shell command")
+    }
+    let sh_args: Vec<str> = []
+    sh_args.push("-c")
+    sh_args.push(trimmed.clone())
+
+    let cmd = std.sys.Command {
+        program: "/bin/sh"
+        args: move sh_args
+        cwd: if !cwd.is_empty() && cwd != "." { cwd.clone() } else { "" }
+        env: .None
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 0u64
+        raw_win_args: .None
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .MergeStdout
+        own_group: true
+        reset_sigpipe: true
+    }
+    let child_opt: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let child = match move child_opt {
+        .Some(c) => c
+        .None => return .Err("failed to spawn /bin/sh")
+    }
+    defer std.sys.IoChild.abort(move child)
+
+    if !input.is_empty() {
+        let in_bytes = std.bytes.of_str(input)
+        let _ = try {
+            child.write_all(in_bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    child.close_stdin()
+
+    let start_ns = std.sys.Clock.now()
+    let collected = std.bytes.Bytes.with_capacity(1024)
+    let chunk = std.bytes.Bytes.with_capacity(4096)
+    let exited: Option<std.sys.Exit> = .None
+    let timed_out = false
+
+    loop {
+        if std.sys.Clock.now() - start_ns >= MAX_SHELL_PIPE_NS {
+            timed_out = true
+            break
+        }
+        chunk.clear()
+        let got = try {
+            child.read_stdout_within(mut chunk, 10000000u64)?
+        } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if got > 0 {
+            if collected.len() + chunk.len() <= MAX_SHELL_PIPE_BYTES {
+                collected.push_bytes(chunk.view_of())
+            }
+        } else {
+            let wait_res: Option<std.sys.Exit> = try {
+                child.try_wait()?
+            } catch {
+                std.sys.IoError { .. } => .Some(.Unknown)
+            }
+            if wait_res is .Some(ex) {
+                // Drain any remaining bytes buffered in the pipe
+                let drain_i: u64 = 0
+                while drain_i < 32 {
+                    chunk.clear()
+                    let more = try {
+                        child.read_stdout_within(mut chunk, 1000000u64)?
+                    } catch {
+                        std.sys.IoError { .. } => 0u64
+                    }
+                    if more == 0 {
+                        break
+                    }
+                    if collected.len() + chunk.len() <= MAX_SHELL_PIPE_BYTES {
+                        collected.push_bytes(chunk.view_of())
+                    }
+                    drain_i = drain_i + 1
+                }
+                exited = .Some(ex)
+                break
+            }
+        }
+    }
+
+    if timed_out {
+        return .Err("command timed out after 15s")
+    }
+
+    let raw_out = std.text.from_utf8_lossy(collected.view_of())
+    let norm = normalize_shell_newlines(raw_out)
+
+    match exited {
+        .Some(std.sys.Exit.Code { code }) => {
+            if code != 0u8 {
+                let first_err = first_line_only(norm).trim()
+                if !first_err.is_empty() {
+                    return .Err("exit ${code}: ${first_err}")
+                }
+                return .Err("exited with code ${code}")
+            }
+        }
+        .Some(std.sys.Exit.Signal { number }) => {
+            return .Err("terminated by signal ${number}")
+        }
+        _ => return .Err("unknown exit status")
+    }
+
+    if strip_trailing_nl && !input.ends_with("\n") && norm.ends_with("\n") {
+        return .Ok(strip_single_trailing_newline(norm))
+    }
+    .Ok(move norm)
+}
+
+/// Execute all slices of a `CompileReq.ShellPipe` request and produce the `CompileEvent.ShellPipeDone`.
+pub fn execute_shell_pipe_batch(
+    buffer_id: typo.core.BufferId,
+    buffer_rev: typo.core.Revision,
+    command: str,
+    cwd: str,
+    move slices: Vec<ShellPipeSlice>,
+    insert_only: bool,
+) -> CompileEvent needs { std.sys.Process, std.sys.Clock } {
+    let outputs: Vec<str> = []
+    let err_opt: Option<str> = .None
+    for sl in slices {
+        let strip_nl = !insert_only
+        match run_shell_pipe_once(command, cwd, sl.input, strip_nl) {
+            .Ok(text) => outputs.push(move text)
+            .Err(reason) => {
+                err_opt = .Some(move reason)
+                break
+            }
+        }
+    }
+    CompileEvent.ShellPipeDone {
+        buffer_id: buffer_id
+        buffer_rev: buffer_rev
+        command: command.clone()
+        slices: move slices
+        outputs: move outputs
+        error: move err_opt
+        insert_only: insert_only
+    }
+}
+
+priv fn open_shell_pipe_prompt(mut s: Session, insert_only: bool) {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    s.prompt_history_idx = .None
+    s.prompt_draft = ""
+    let (kind, label) = if insert_only {
+        (PromptKind.ShellInsert, "Shell command (insert output): ")
+    } else {
+        (PromptKind.ShellPipe, "Shell command on region (pipe): ")
+    }
+    s.prompt = .Some(PromptState {
+        kind: kind
+        label: label
+        input: ""
+        cursor: 0
+    })
+}
+
+priv fn queue_shell_pipe(mut s: Session, command: str, insert_only: bool) {
+    let trimmed = command.trim()
+    if trimmed.is_empty() {
+        s.message = "Shell command cancelled"
+        return
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    let order = sort_selection_indices_by_start(sels)
+    let any_region = for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            break true
+        }
+    } else {
+        false
+    }
+
+    let slices: Vec<ShellPipeSlice> = []
+    let last_end: u64 = 0
+    for idx in order {
+        let sel = sels.items[idx]
+        let (lo, hi) = if insert_only {
+            if sel.active && sel.start() < sel.end() {
+                (sel.start(), sel.end())
+            } else {
+                (sel.head, sel.head)
+            }
+        } else if any_region {
+            (sel.start(), sel.end())
+        } else {
+            // No active region: pipe the full current line (excluding newline)
+            let line_0 = s.buffers[bidx].rope.byte_to_line(sel.head) ?? 0
+            let ls = s.buffers[bidx].rope.line_to_byte(line_0) ?? 0
+            let le = s.buffers[bidx].rope.line_end_byte(line_0) ?? ls
+            (ls, le)
+        }
+        if !slices.is_empty() && lo < last_end {
+            continue
+        }
+        let inp = if insert_only || lo >= hi {
+            ""
+        } else {
+            s.buffers[bidx].rope.slice(lo, hi) ?? ""
+        }
+        slices.push(ShellPipeSlice { start: lo, end: hi, input: move inp })
+        last_end = hi
+    }
+
+    if slices.is_empty() {
+        s.message = "Nothing to pipe"
+        return
+    }
+
+    let cwd = active_buffer_dir(s)
+    s.compile_outbox.push(CompileReq.ShellPipe {
+        buffer_id: s.buffers[bidx].id
+        buffer_rev: s.buffers[bidx].rev
+        command: trimmed.clone()
+        cwd: move cwd
+        slices: move slices
+        insert_only: insert_only
+    })
+    s.message = "Running shell: ${trimmed}..."
+}
+
+priv fn apply_shell_pipe_done(
+    mut s: Session,
+    buffer_id: typo.core.BufferId,
+    buffer_rev: typo.core.Revision,
+    command: str,
+    slices: Vec<ShellPipeSlice>,
+    outputs: Vec<str>,
+    error: Option<str>,
+    insert_only: bool,
+) -> bool {
+    if error is .Some(reason) {
+        log_message(mut s, "Shell '${command}' failed: ${reason}")
+        s.rev = typo.core.Revision.next(s.rev)
+        return true
+    }
+    let bidx = match s.find_buffer_index(buffer_id) {
+        .Some(i) => i
+        .None => return false
+    }
+    if s.buffers[bidx].read_only || s.buffers[bidx].rev != buffer_rev {
+        log_message(mut s, "Shell result discarded (buffer changed while running)")
+        s.rev = typo.core.Revision.next(s.rev)
+        return true
+    }
+    if slices.len() != outputs.len() || slices.is_empty() {
+        return false
+    }
+
+    let pidx = s.layout.active_index()
+    let is_active_buf = s.layout.panes[pidx].buffer_id == buffer_id
+    let before_sels = if is_active_buf {
+        s.layout.panes[pidx].selections.clone_sels()
+    } else {
+        typo.core.Selections.single(slices[0].start)
+    }
+
+    let edits: Vec<typo.core.Edit> = []
+    let new_items: Vec<typo.core.Selection> = []
+    let delta: i64 = 0
+    let i: u64 = 0
+    while i < slices.len() {
+        let lo = slices[i].start
+        let hi = slices[i].end
+        let out_txt = outputs[i].clone()
+        let out_len = out_txt.len()
+        edits.push(typo.core.Edit { start: lo, end: hi, inserted: move out_txt })
+        let new_lo_i = lo.to_i64() + delta
+        let new_lo = if new_lo_i < 0 { 0u64 } else { new_lo_i.to_u64() }
+        let new_hi = new_lo + out_len
+        if insert_only {
+            new_items.push(collapsed_sel(new_hi))
+        } else {
+            new_items.push(typo.core.Selection {
+                anchor: new_lo
+                head: new_hi
+                active: new_lo < new_hi
+                sticky_col: 0
+            })
+        }
+        delta = delta + out_len.to_i64() - (hi - lo).to_i64()
+        i = i + 1
+    }
+
+    let after_sels = typo.core.Selections { items: move new_items, primary: 0 }
+    let applied = try {
+        let cs = typo.core.ChangeSet { edits: move edits }
+        s.buffers[bidx].apply_edit(move cs, before_sels.clone_sels(), after_sels.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if !applied {
+        log_message(mut s, "Failed to apply shell output to buffer")
+        s.rev = typo.core.Revision.next(s.rev)
+        return true
+    }
+
+    if is_active_buf {
+        s.layout.panes[pidx].selections = move after_sels
+        clear_pane_ast_stack(mut s, s.layout.active)
+    }
+    clamp_sibling_panes(mut s, buffer_id, s.layout.active)
+    s.git_diff_dirty = true
+    queue_lsp_sync_for_buffer_opts(mut s, bidx, false, true)
+    ensure_cursor_visible(mut s)
+    let verb = if insert_only { "Inserted output of" } else { "Piped ${outputs.len()} selection(s) through" }
+    log_message(mut s, "${verb} '${command}'")
+    s.rev = typo.core.Revision.next(s.rev)
+    true
+}

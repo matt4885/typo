@@ -526,6 +526,49 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         }
         ensure_cursor_visible(mut s)
         return
+    } else if name == "view.toggle-cursorline" {
+        s.config.cursorline = !s.config.cursorline
+        s.message = if s.config.cursorline { "Cursorline enabled" } else { "Cursorline disabled" }
+        return
+    } else if name == "view.toggle-indent-guides" {
+        s.config.indent_guides = !s.config.indent_guides
+        s.message = if s.config.indent_guides { "Indent guides enabled" } else { "Indent guides disabled" }
+        return
+    } else if name == "view.toggle-ruler" {
+        if s.config.ruler_column > 0 {
+            s.config.ruler_column = 0
+            s.message = "Column ruler disabled"
+        } else {
+            s.config.ruler_column = if s.config.fill_column > 0 { s.config.fill_column } else { 80 }
+            s.message = "Column ruler enabled at column ${s.config.ruler_column}"
+        }
+        return
+    } else if name == "view.cycle-inline-diagnostics" {
+        match s.config.inline_diagnostics {
+            typo.proto.InlineDiagnosticsMode.CursorLine => {
+                s.config.inline_diagnostics = .All
+                s.message = "Inline diagnostics: all"
+            }
+            typo.proto.InlineDiagnosticsMode.All => {
+                s.config.inline_diagnostics = .None
+                s.message = "Inline diagnostics: none"
+            }
+            typo.proto.InlineDiagnosticsMode.None => {
+                s.config.inline_diagnostics = .CursorLine
+                s.message = "Inline diagnostics: cursor-line"
+            }
+        }
+        return
+    } else if name == "edit.toggle-auto-pairs" {
+        s.config.auto_pairs = !s.config.auto_pairs
+        s.message = if s.config.auto_pairs { "Auto-pairs enabled" } else { "Auto-pairs disabled" }
+        return
+    } else if name == "edit.shell-pipe" {
+        open_shell_pipe_prompt(mut s, false)
+        return
+    } else if name == "edit.shell-insert" {
+        open_shell_pipe_prompt(mut s, true)
+        return
     } else if name == "edit.newline" {
         if jump_compile_error_at_cursor(mut s) {
             return
@@ -542,6 +585,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         mutated_buffer = true
         s.message = ""
     } else if name == "edit.delete-backward" {
+        if try_autopair_backspace(mut s, bidx, pidx) {
+            return
+        }
         s.layout.panes[pidx].selections = s.buffers[bidx].delete_backward(sels) ?? sels
         mutated_buffer = true
         s.message = ""
@@ -887,10 +933,13 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
             s.confirm_kill_pending = false
             if was_single && !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
                 if key.code is typo.core.KeyCode.Char(c) {
-                    let ch = std.text.from_scalar(c)
-                    s.kill_ring.break_chain()
                     let pidx = s.layout.active_index()
                     let bidx = s.active_buffer_index()
+                    if try_autopair_insert(mut s, bidx, pidx, c) {
+                        return
+                    }
+                    let ch = std.text.from_scalar(c)
+                    s.kill_ring.break_chain()
                     let bid = s.buffers[bidx].id
                     let active_pid = s.layout.active
                     let sels = s.layout.panes[pidx].selections.clone_sels()
