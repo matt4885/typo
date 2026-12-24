@@ -12,3 +12,4 @@ All notable changes to Typo are documented in this file.
 
 ### Changed
 - Changed `[editor].line_numbers` from a boolean to a string mode (`"absolute"` | `"relative"` | `"none"`, default `"absolute"`), backed by `typo.proto.LineNumbers` in `EditorConfig` and `ViewFrame`.
+- Upgraded Blood toolchain and locked dependencies (`package.lock`) from `v0.0.21` to `v0.0.22`.
