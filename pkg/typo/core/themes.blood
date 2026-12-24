@@ -12,7 +12,7 @@ pub struct ThemeInfo {
     pub description: str
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct RawThemePalette {
     pub bg: u32
     pub surface: u32

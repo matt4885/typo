@@ -182,8 +182,11 @@ pub fn is_ignored_watch_path(path: str) -> bool {
     {
         return true
     }
-    let base: str = try { std.path.file_name(norm)? } catch { NotFound => "" }
-    is_temp_staging_name(base)
+    let base_opt: Option<str> = try { .Some(std.path.file_name(norm)?) } catch { NotFound => .None }
+    match base_opt {
+        .Some(base) => is_temp_staging_name(base)
+        .None => false
+    }
 }
 
 priv fn is_under_workspace_root(norm_path: str, workspace_root: str) -> bool {

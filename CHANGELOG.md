@@ -54,6 +54,7 @@ All notable changes to Typo are documented in this file.
 - Typo-tolerant *"Did you mean?"* config validation warnings for invalid `line_numbers` values.
 
 ### Changed
+- Cleaned up `blood lint` warnings/advices across `typo.core`, `typo.server`, and `typo` (explicit `typo.core.Error` catches, zero-clone loop in `run_smart_newline`, non-Copy `RawThemePalette`, `options` parameter naming in `DaemonOptions`, explicit `Option` match in `watcher.blood`, removed needless clone in `term.blood`) and refreshed `typo --help` with all current keybindings and features.
 - Upgraded live Git gutter diffing in `GitContext` (`pkg/typo/server/git_vc.blood`) to maintain reusable per-file `diff.Differ` instances initialized once from cached HEAD blobs and updated incrementally via `Differ.update(..., diff.Algorithm.Standard)` across edits (with full reset on `GitContext.refresh`), avoiding fresh line-index and scratch allocations on every buffer revision.
 - Optimized large-file and ultra-long single-line (e.g., 100 MB pretty/minified JSON) performance across `typo.core` and `typo.server`:
   - Upgraded `Rope.replace_range` to an O(log N + |text|) B-tree `split`/`concat` with larger leaves (2 KB target / 4 KB max, 16-way branching), eliminating full-tree rebuild spikes and reducing memory overhead.

@@ -152,7 +152,11 @@ priv fn apply_single_range_edit(
         s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
         true
     } catch {
-        _ => false
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
     }
     if ok {
         let bid = s.buffers[bidx].id
@@ -289,7 +293,11 @@ priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
         s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
         true
     } catch {
-        _ => false
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
     }
     if ok {
         let bid = s.buffers[bidx].id
@@ -583,7 +591,11 @@ priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.
         s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
         true
     } catch {
-        _ => false
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
     }
     if ok {
         let bid = s.buffers[bidx].id
@@ -659,7 +671,11 @@ priv fn run_open_line(mut s: Session) needs { std.sys.Fs } {
         s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
         true
     } catch {
-        _ => false
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
     }
     if ok {
         let bid = s.buffers[bidx].id
@@ -823,7 +839,11 @@ priv fn run_delete_trailing_whitespace(mut s: Session) needs { std.sys.Fs } {
         s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
         true
     } catch {
-        _ => false
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
     }
     if ok {
         let bid = s.buffers[bidx].id
@@ -1175,7 +1195,11 @@ priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs 
                 s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
                 true
             } catch {
-                _ => false
+                typo.core.Error.OutOfBounds { .. }
+                | typo.core.Error.InvalidRange { .. }
+                | typo.core.Error.InvalidCharBoundary { .. }
+                | typo.core.Error.UnsortedEdits
+                | typo.core.Error.OverlappingEdits => false
             }
             if ok {
                 let bid = s.buffers[bidx].id
@@ -1293,16 +1317,11 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
         let ind_len = leading_indent_len(prefix)
         let indent_str = ec_slice_str(prefix, 0, ind_len)
         let trimmed_pre = prefix.trim_end()
-        let extra = if trimmed_pre.ends_with("{")
+        let add_extra = trimmed_pre.ends_with("{")
             || trimmed_pre.ends_with("(")
             || trimmed_pre.ends_with("[")
             || trimmed_pre.ends_with(":")
-        {
-            tab_unit.clone()
-        } else {
-            ""
-        }
-        let ins = "\n${indent_str}${extra}"
+        let ins = if add_extra { "\n${indent_str}${tab_unit}" } else { "\n${indent_str}" }
         let ins_len = ins.len()
         edits.push(typo.core.Edit { start: lo, end: hi, inserted: move ins })
         let new_head = (lo.to_i64() + delta + ins_len.to_i64()).to_u64()

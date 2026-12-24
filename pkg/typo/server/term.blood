@@ -603,7 +603,7 @@ priv fn open_or_focus_terminal(mut s: Session, force_new: bool) {
     let name = next_term_buffer_name(s)
     let buf_id = typo.core.BufferId { raw: s.next_buffer_id }
     s.next_buffer_id = s.next_buffer_id + 1
-    s.buffers.push(typo.core.Buffer.new_readonly(buf_id, name.clone(), ""))
+    s.buffers.push(typo.core.Buffer.new_readonly(buf_id, name, ""))
 
     if !force_new && s.layout.panes.len() == 1 {
         let new_pid = s.layout.split_active(.Horizontal)

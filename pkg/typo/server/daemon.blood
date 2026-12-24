@@ -854,7 +854,7 @@ pub fn run_tcp_daemon_with_state(
 /// Start a multi-client loopback TCP daemon configured via `DaemonOptions` with full feature parity
 /// (multi-language lazy LSP, live watcher, async grep/index, compile, PTY term, kv memory, and recovery).
 pub fn run_tcp_daemon_with_options(
-    opts: DaemonOptions,
+    options: DaemonOptions,
     move ready_port_tx: Option<std.sync.Sink<u16>>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     defer match move ready_port_tx {
@@ -868,8 +868,8 @@ pub fn run_tcp_daemon_with_options(
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
 
-    if !opts.session_path.is_empty() {
-        write_session_file(opts.session_path, port, opts.auth_token)?
+    if !options.session_path.is_empty() {
+        write_session_file(options.session_path, port, options.auth_token)?
     }
     match std.mem.take(mut ready_port_tx) {
         .Some(ptx) => {
@@ -879,15 +879,15 @@ pub fn run_tcp_daemon_with_options(
         .None => {}
     }
 
-    let ws_root = if opts.workspace_root.is_empty() { "." } else { opts.workspace_root.clone() }
-    let cfg_res = load_layered_config(opts.user_cfg_path, ws_root)
+    let ws_root = if options.workspace_root.is_empty() { "." } else { options.workspace_root.clone() }
+    let cfg_res = load_layered_config(options.user_cfg_path, ws_root)
     let cfg_ch = std.sync.Channel.new<EditorConfig>(1)
     defer std.sync.Channel.release(move cfg_ch)
     let _ = cfg_ch.try_send(move cfg_res.config)
 
     let ucp_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move ucp_ch)
-    let _ = ucp_ch.try_send(opts.user_cfg_path.clone())
+    let _ = ucp_ch.try_send(options.user_cfg_path.clone())
 
     let ws_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move ws_ch)
@@ -895,17 +895,17 @@ pub fn run_tcp_daemon_with_options(
 
     let tok_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move tok_ch)
-    let _ = tok_ch.try_send(opts.auth_token.clone())
+    let _ = tok_ch.try_send(options.auth_token.clone())
 
     let home_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move home_ch)
-    let _ = home_ch.try_send(opts.home_dir.clone())
+    let _ = home_ch.try_send(options.home_dir.clone())
 
     let shell_ch = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move shell_ch)
-    let _ = shell_ch.try_send(opts.shell_program.clone())
+    let _ = shell_ch.try_send(options.shell_program.clone())
 
-    let state_dir_str = match opts.state_dir {
+    let state_dir_str = match options.state_dir {
         .Some(sd) => sd.clone()
         .None => ""
     }
@@ -913,7 +913,7 @@ pub fn run_tcp_daemon_with_options(
     defer std.sync.Channel.release(move state_ch)
     let _ = state_ch.try_send(move state_dir_str)
 
-    let mem_dir_str = match opts.memory_dir {
+    let mem_dir_str = match options.memory_dir {
         .Some(md) => md.clone()
         .None => ""
     }
@@ -921,11 +921,11 @@ pub fn run_tcp_daemon_with_options(
     defer std.sync.Channel.release(move mem_ch)
     let _ = mem_ch.try_send(move mem_dir_str)
 
-    let lsp_enabled = opts.enable_lsp
+    let lsp_enabled = options.enable_lsp
 
     let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(opts.user_cfg_path, ws_root)))
+    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(options.user_cfg_path, ws_root)))
 
     let watch_cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move watch_cancel)
@@ -1424,7 +1424,7 @@ pub fn run_tcp_daemon_with_options(
         }
     }
 
-    if !opts.session_path.is_empty() {
-        remove_session_file(opts.session_path)
+    if !options.session_path.is_empty() {
+        remove_session_file(options.session_path)
     }
 }
