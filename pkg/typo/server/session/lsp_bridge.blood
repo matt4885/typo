@@ -1,0 +1,253 @@
+namespace typo.server
+
+pub fn Session.drain_lsp_outbox(mut s: Session) -> Vec<LspDocSync> {
+    std.mem.take(mut s.lsp_outbox)
+}
+
+priv fn queue_lsp_sync_for_buffer(mut s: Session, bidx: u64, is_open: bool) {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let lang = detect_language(path).mode_name
+    if s.config.lsp_for_lang(lang).is_none() {
+        return
+    }
+    let text = s.buffers[bidx].rope.to_str()
+    let ver = s.buffers[bidx].rev.value + 1
+    if is_open {
+        s.lsp_outbox.push(LspDocSync.DidOpen { lang: move lang, path: move path, version: ver, text: move text })
+    } else {
+        s.lsp_outbox.push(LspDocSync.DidChange { lang: move lang, path: move path, version: ver, text: move text })
+    }
+}
+
+pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].path is .Some(p) {
+            if detect_language(p).mode_name == lang {
+                queue_lsp_sync_for_buffer(mut s, i, true)
+            }
+        }
+        i = i + 1
+    }
+}
+
+priv fn push_jump_mark(mut s: Session) {
+    let pidx = s.layout.active_index()
+    let bid = s.layout.panes[pidx].buffer_id
+    let off = s.layout.panes[pidx].selections.primary_sel().head
+    let sc = s.layout.panes[pidx].scroll_line
+    if s.jump_stack.len() >= 64 {
+        let _ = s.jump_stack.remove(0) ?? JumpMark { buffer_id: bid, offset: 0, scroll_line: 0 }
+    }
+    s.jump_stack.push(JumpMark { buffer_id: bid, offset: off, scroll_line: sc })
+}
+
+priv fn jump_back(mut s: Session) {
+    let mark_opt: Option<JumpMark> = try { .Some(s.jump_stack.pop()?) } catch { NotFound => .None }
+    match mark_opt {
+        .None => s.message = "Jump stack is empty"
+        .Some(mark) => {
+            if s.find_buffer_index(mark.buffer_id).is_some() {
+                switch_active_pane_to_buffer(mut s, mark.buffer_id)
+                let pidx = s.layout.active_index()
+                s.layout.panes[pidx].selections = typo.core.Selections.single(mark.offset)
+                s.layout.panes[pidx].scroll_line = mark.scroll_line
+                clamp_pane_selections(mut s, pidx)
+                ensure_cursor_visible(mut s)
+                s.message = "Jumped back (${s.jump_stack.len()} left)"
+            } else {
+                s.message = "Previous buffer was closed"
+            }
+        }
+    }
+}
+
+priv fn jump_to_lsp_location(mut s: Session, path: str, line_0: u64, col_u16: u64) needs { std.sys.Fs } {
+    push_jump_mark(mut s)
+    let target = if path.starts_with("/") || s.workspace_root == "." || s.workspace_root.is_empty() {
+        path.clone()
+    } else {
+        std.path.join(s.workspace_root, path)
+    }
+    let opened = try {
+        s.open_file(target)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+    if !opened {
+        log_message(mut s, "Could not open ${path}")
+        return
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let off = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: line_0, col: col_u16 }) ?? 0
+    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
+    ensure_cursor_visible(mut s)
+    s.message = "Jumped to ${path}:${line_0 + 1} (M-, to go back)"
+}
+
+priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLocation>) {
+    let cands: Vec<PickerCandidate> = []
+    for loc in locations {
+        let line1 = loc.line + 1
+        cands.push(PickerCandidate {
+            label: "${loc.path}:${line1}:${loc.col_u16 + 1}"
+            detail: ""
+            badge: ""
+            search_text: "${loc.path}:${line1}"
+            target_path: .Some(loc.path.clone())
+            target_buffer: .None
+            target_line: line1
+            target_col_u16: loc.col_u16
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .Locations
+        title: title.clone()
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>) {
+    let cands: Vec<PickerCandidate> = []
+    for sym in symbols {
+        let line1 = sym.line + 1
+        let detail = if !sym.container.is_empty() {
+            "${sym.container} — ${sym.path}:${line1}"
+        } else {
+            "${sym.path}:${line1}"
+        }
+        cands.push(PickerCandidate {
+            label: sym.name.clone()
+            detail: move detail
+            badge: sym.kind_label.clone()
+            search_text: "${sym.name} ${sym.kind_label} ${sym.container} ${sym.path}"
+            target_path: .Some(sym.path.clone())
+            target_buffer: .None
+            target_line: line1
+            target_col_u16: sym.col_u16
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .Symbols
+        title: title.clone()
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+/// Apply an asynchronous `LspEvent` delivered by the background LSP actor.
+pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs { std.sys.Fs } {
+    match move ev {
+        LspEvent.Ready { lang, server_name } => {
+            s.lsp_active_lang = lang.clone()
+            s.sync_open_buffers_to_lsp(lang)
+            log_message(mut s, "LSP ready: ${server_name} (${s.lsp_active_lang})")
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.Diagnostics { lang: _, uri: _, path, diagnostics } => {
+            let norm = normalize_file_path(path)
+            if diagnostics.is_empty() {
+                let _ = s.diagnostics.remove(norm)
+            } else {
+                s.diagnostics.insert(norm, move diagnostics)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.HoverResult { lang, markdown } => {
+            match move markdown {
+                .Some(md) => {
+                    let max_h = if s.rows > 8 { (s.rows - 6).to_u64() } else { 12 }
+                    s.hover = .Some(build_markdown_hover_overlay("Hover (${lang})", md, max_h, s.config.tab_width))
+                    s.message = ""
+                }
+                .None => {
+                    s.hover = .None
+                    s.message = "No hover info at cursor"
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.DefinitionResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No definition found"
+            } else if locations.len() == 1 {
+                jump_to_lsp_location(mut s, locations[0].path, locations[0].line, locations[0].col_u16)
+            } else {
+                open_locations_picker(mut s, "Definitions (M-.)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.ReferencesResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No references found"
+            } else {
+                open_locations_picker(mut s, "References (M-g r)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.DocumentSymbolsResult { lang: _, path, symbols } => {
+            if symbols.is_empty() {
+                s.message = "No symbols in ${path}"
+            } else {
+                open_symbols_picker(mut s, "Document Symbols: ${path} (M-g s)", symbols)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.WorkspaceSymbolsResult { lang: _, symbols } => {
+            if symbols.is_empty() {
+                s.message = "No matching workspace symbols"
+            } else {
+                open_symbols_picker(mut s, "Workspace Symbols (M-g w)", symbols)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.RequestError { lang, message } => {
+            log_message(mut s, "LSP (${lang}): ${message}")
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.Exited { lang, reason } => {
+            if s.lsp_active_lang == lang {
+                s.lsp_active_lang = ""
+            }
+            log_message(mut s, "LSP (${lang}) stopped: ${reason}")
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+    }
+}
+

@@ -1,0 +1,303 @@
+namespace typo.server
+
+priv fn trim_last_grapheme(s: str) -> str {
+    let n = s.len()
+    if n == 0 {
+        return ""
+    }
+    let prev = std.text.prev_grapheme(s, n)
+    let v: view str = s[0..prev]
+    let buf = std.bytes.Bytes.with_capacity(prev)
+    buf.push_str(v)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn first_line_only(text: str) -> str {
+    let lines = text.lines()
+    if lines.is_empty() { "" } else { lines[0].clone() }
+}
+
+priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        s.picker = .None
+        restore_theme_if_cancelled(mut s)
+        s.message = "Quit"
+        return
+    }
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        confirm_picker(mut s)
+        return
+    }
+    let vis = picker_visible_rows(s.rows)
+    if std.mem.take(mut s.picker) is .Some(p) {
+        if key == typo.core.KeyEvent.ctrl(110) || key == typo.core.KeyEvent.plain(.Down) {
+            p.move_selection(1, vis)
+        } else if key == typo.core.KeyEvent.ctrl(112) || key == typo.core.KeyEvent.plain(.Up) {
+            p.move_selection(-1, vis)
+        } else if key == typo.core.KeyEvent.ctrl(118) || key == typo.core.KeyEvent.plain(.PageDown) {
+            p.move_selection(vis.to_i64(), vis)
+        } else if key == typo.core.KeyEvent.meta(118) || key == typo.core.KeyEvent.plain(.PageUp) {
+            p.move_selection(-vis.to_i64(), vis)
+        } else if key == typo.core.KeyEvent.ctrl(117) {
+            p.query = ""
+            if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
+        } else if key == typo.core.KeyEvent.plain(.Backspace) {
+            p.query = trim_last_grapheme(p.query)
+            if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
+        } else if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+            if key.code is typo.core.KeyCode.Char(c) {
+                std.text.push_scalar(mut p.query, c)
+                if p.kind == .ProjectGrep { p.refresh_project_grep(s.workspace_root) } else { p.refilter() }
+            }
+        }
+        s.picker = .Some(move p)
+        apply_live_theme_preview(mut s)
+    }
+}
+
+// --- Prompt handler (M-g g goto line, M-s m select regex matches, SaveAs) ---
+
+priv fn apply_select_regex(mut s: Session, pattern: str) {
+    if pattern.is_empty() {
+        return
+    }
+    let compiled: Option<regex.Matcher> = try {
+        .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+    let m = match move compiled {
+        .Some(v) => v
+        .None => {
+            log_message(mut s, "Invalid regex: ${pattern}")
+            return
+        }
+    }
+
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let cur_sels = s.layout.panes[pidx].selections.clone_sels()
+    let has_active = cur_sels.has_active_region()
+    let spawned: Vec<typo.core.Selection> = []
+
+    if !has_active {
+        let full = s.buffers[bidx].rope.to_str()
+        let hits = regex.find_all(m, full)
+        let i: u64 = 0
+        while i < hits.len() {
+            let sp = hits[i]
+            if sp.lo < sp.hi {
+                spawned.push(typo.core.Selection { anchor: sp.lo, head: sp.hi, active: true, sticky_col: 0 })
+            }
+            i = i + 1
+        }
+    } else {
+        for sel in cur_sels.items {
+            if sel.active && sel.start() < sel.end() {
+                let lo = sel.start()
+                let slice_text = s.buffers[bidx].rope.slice(lo, sel.end()) ?? ""
+                let hits = regex.find_all(m, slice_text)
+                let i: u64 = 0
+                while i < hits.len() {
+                    let sp = hits[i]
+                    if sp.lo < sp.hi {
+                        spawned.push(typo.core.Selection {
+                            anchor: lo + sp.lo
+                            head: lo + sp.hi
+                            active: true
+                            sticky_col: 0
+                        })
+                    }
+                    i = i + 1
+                }
+            }
+        }
+    }
+
+    if spawned.is_empty() {
+        log_message(mut s, "No regex matches for ${pattern}")
+    } else {
+        let count = spawned.len()
+        s.layout.panes[pidx].selections = typo.core.Selections.normalize(move spawned, 0)
+        ensure_cursor_visible(mut s)
+        log_message(mut s, "Selected ${count} match(es)")
+    }
+}
+
+priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        s.prompt = .None
+        s.message = "Quit"
+        return
+    }
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        if std.mem.take(mut s.prompt) is .Some(pr) {
+            match pr.kind {
+                PromptKind.GotoLine => {
+                    let parsed: Option<u64> = try {
+                        .Some(std.num.parse_u64(pr.input.trim())?)
+                    } catch {
+                        std.Malformed { .. } | std.Overflow { .. } => .None
+                    }
+                    if parsed is .Some(line_no) {
+                        let actual = jump_active_pane_to_line(mut s, line_no)
+                        s.message = "Line ${actual}"
+                    } else {
+                        s.message = "Invalid line number: ${pr.input}"
+                    }
+                }
+                PromptKind.SelectRegex => {
+                    apply_select_regex(mut s, pr.input)
+                }
+                PromptKind.SaveAs => {
+                    let raw_target = pr.input.trim()
+                    if raw_target.is_empty() {
+                        s.message = "Save cancelled"
+                    } else {
+                        let norm = normalize_file_path(raw_target)
+                        let bidx = s.active_buffer_index()
+                        s.buffers[bidx].name = norm.clone()
+                        s.buffers[bidx].path = .Some(move norm)
+                        let _ = s.save_buffer_at(bidx)
+                    }
+                }
+                PromptKind.WorkspaceSymbol => {
+                    let lang = if !s.lsp_active_lang.is_empty() {
+                        s.lsp_active_lang.clone()
+                    } else {
+                        detect_language(s.buffers[s.active_buffer_index()].name).mode_name
+                    }
+                    s.lsp_outbox.push(LspDocSync.RequestWorkspaceSymbols {
+                        lang: move lang
+                        query: pr.input.trim()
+                    })
+                    s.message = "Searching workspace symbols..."
+                }
+            }
+        }
+        return
+    }
+    if std.mem.take(mut s.prompt) is .Some(pr) {
+        if key == typo.core.KeyEvent.ctrl(117) {
+            pr.input = ""
+        } else if key == typo.core.KeyEvent.plain(.Backspace) {
+            pr.input = trim_last_grapheme(pr.input)
+        } else if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+            if key.code is typo.core.KeyCode.Char(c) {
+                std.text.push_scalar(mut pr.input, c)
+            }
+        }
+        s.prompt = .Some(move pr)
+    }
+}
+
+// --- Incremental search (C-s / C-r) ---
+
+priv fn update_search_match(mut s: Session, advance: bool) {
+    let st = match std.mem.take(mut s.search) {
+        .Some(v) => v
+        .None => return
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if st.query.is_empty() {
+        st.active_match = .None
+        s.layout.panes[pidx].selections = st.origin_sels.clone_sels()
+        s.layout.panes[pidx].scroll_line = st.origin_scroll
+        s.message = ""
+        s.search = .Some(move st)
+        ensure_cursor_visible(mut s)
+        return
+    }
+    s.last_search_query = st.query.clone()
+    let anchor = if advance {
+        match st.active_match {
+            .Some((ms, _)) => if st.forward { s.buffers[bidx].rope.next_char_boundary(ms) } else { ms }
+            .None => s.layout.panes[pidx].selections.primary_sel().head
+        }
+    } else {
+        st.origin_sels.primary_sel().head
+    }
+    let hit = if st.forward {
+        s.buffers[bidx].find_next(st.query, anchor)
+    } else {
+        s.buffers[bidx].find_prev(st.query, anchor)
+    }
+    st.active_match = hit
+    if hit is .Some((ms, _)) {
+        s.layout.panes[pidx].selections = typo.core.Selections.single(ms)
+        ensure_cursor_visible(mut s)
+        s.message = ""
+    } else {
+        s.message = "Failing I-search: ${st.query}"
+    }
+    s.search = .Some(move st)
+}
+
+priv fn handle_search_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            s.layout.panes[pidx].selections = move st.origin_sels
+            s.layout.panes[pidx].scroll_line = st.origin_scroll
+            ensure_cursor_visible(mut s)
+        }
+        s.message = "Quit"
+        return
+    }
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        s.search = .None
+        s.message = ""
+        return
+    }
+    if key == typo.core.KeyEvent.ctrl(115) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            st.forward = true
+            let recalled = false
+            if st.query.is_empty() && !s.last_search_query.is_empty() {
+                st.query = s.last_search_query.clone()
+                recalled = true
+            }
+            s.search = .Some(move st)
+            update_search_match(mut s, !recalled)
+        }
+        return
+    }
+    if key == typo.core.KeyEvent.ctrl(114) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            st.forward = false
+            let recalled = false
+            if st.query.is_empty() && !s.last_search_query.is_empty() {
+                st.query = s.last_search_query.clone()
+                recalled = true
+            }
+            s.search = .Some(move st)
+            update_search_match(mut s, !recalled)
+        }
+        return
+    }
+    if key == typo.core.KeyEvent.plain(.Backspace) {
+        if std.mem.take(mut s.search) is .Some(st) {
+            st.query = trim_last_grapheme(st.query)
+            s.search = .Some(move st)
+            update_search_match(mut s, false)
+        }
+        return
+    }
+    if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+        if key.code is typo.core.KeyCode.Char(c) {
+            if std.mem.take(mut s.search) is .Some(st) {
+                std.text.push_scalar(mut st.query, c)
+                s.search = .Some(move st)
+                update_search_match(mut s, false)
+            }
+            return
+        }
+    }
+    // Commit search and dispatch the non-search key instead of swallowing it!
+    s.search = .None
+    s.message = ""
+    handle_key(mut s, key)
+}
+
+// --- Command dispatch ---

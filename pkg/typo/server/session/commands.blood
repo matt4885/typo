@@ -1,0 +1,503 @@
+namespace typo.server
+
+priv fn kill_current_buffer(mut s: Session) {
+    if s.buffers.len() <= 2 {
+        log_message(mut s, "Cannot kill last user buffer")
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let doomed_id = s.buffers[bidx].id
+    let doomed_name = s.buffers[bidx].name.clone()
+    if doomed_name == "*messages*" {
+        log_message(mut s, "Cannot kill *messages*")
+        return
+    }
+    if s.buffers[bidx].is_dirty() && !s.confirm_kill_pending {
+        s.confirm_kill_pending = true
+        s.message = "Buffer ${doomed_name} has unsaved changes — press C-x k again to force kill"
+        return
+    }
+    s.confirm_kill_pending = false
+    let _ = s.buffers.remove(bidx) ?? typo.core.Buffer.new_scratch(doomed_id)
+    let _ = s.saved_views.remove(doomed_id.raw)
+    let fallback_id = s.buffers[0].id
+    let i: u64 = 0
+    while i < s.layout.panes.len() {
+        if s.layout.panes[i].buffer_id == doomed_id {
+            s.layout.panes[i].buffer_id = fallback_id
+            s.layout.panes[i].selections = typo.core.Selections.single(0)
+            s.layout.panes[i].scroll_line = 0
+            s.layout.panes[i].scroll_col = 0
+        }
+        i = i + 1
+    }
+    sync_pane_dimensions(mut s)
+    log_message(mut s, "Killed buffer ${doomed_name}")
+}
+
+priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
+    if name != "editor.exit" {
+        s.confirm_exit_pending = false
+    }
+    if name != "buffer.kill" {
+        s.confirm_kill_pending = false
+    }
+    if name != "file.save" {
+        s.confirm_overwrite_pending = false
+    }
+    let is_kill_cmd = name == "edit.kill-line"
+        || name == "edit.kill-region"
+        || name == "edit.kill-word-forward"
+        || name == "edit.kill-word-backward"
+    if !is_kill_cmd {
+        s.kill_ring.break_chain()
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let active_bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    if name != "view.recenter" {
+        s.layout.panes[pidx].recenter_phase = 0u8
+    }
+
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    let mutated_buffer = false
+
+    // Pickers & prompts
+    if name == "editor.command-palette" {
+        open_command_palette(mut s)
+        return
+    } else if name == "editor.theme" {
+        open_theme_picker(mut s)
+        return
+    } else if name == "config.open" {
+        open_user_config_file(mut s)
+        return
+    } else if name == "config.reload" {
+        let msg = reload_config_live(mut s)
+        log_message(mut s, msg)
+        return
+    } else if name == "lsp.hover" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestHover { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Requesting hover..."
+        } else {
+            s.message = "Hover requires a saved/file buffer"
+        }
+        return
+    } else if name == "lsp.definition" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestDefinition { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding definition..."
+        } else {
+            s.message = "Goto definition requires a file buffer"
+        }
+        return
+    } else if name == "lsp.jump-back" {
+        jump_back(mut s)
+        return
+    } else if name == "lsp.references" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestReferences { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding references..."
+        } else {
+            s.message = "References require a file buffer"
+        }
+        return
+    } else if name == "lsp.document-symbols" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            s.lsp_outbox.push(LspDocSync.RequestDocumentSymbols { lang: move lang, path: p.clone() })
+            s.message = "Loading document symbols..."
+        } else {
+            s.message = "Document symbols require a file buffer"
+        }
+        return
+    } else if name == "lsp.workspace-symbols" {
+        s.prompt = .Some(PromptState { kind: .WorkspaceSymbol, label: "Workspace symbol: ", input: "" })
+        return
+    } else if name == "lsp.diagnostics" {
+        open_diagnostics_picker(mut s)
+        return
+    } else if name == "lsp.next-diagnostic" {
+        jump_diagnostic(mut s, true)
+        return
+    } else if name == "lsp.prev-diagnostic" {
+        jump_diagnostic(mut s, false)
+        return
+    } else if name == "lsp.restart" {
+        let lang = detect_language(s.buffers[bidx].name).mode_name
+        s.lsp_outbox.push(LspDocSync.RestartRequested { lang: lang.clone() })
+        s.message = "Requested LSP start/restart (${lang})"
+        return
+    } else if name == "git.status" {
+        open_git_status_picker(mut s)
+        return
+    } else if name == "git.diff" {
+        open_git_buffer_diff(mut s)
+        return
+    } else if name == "git.log" {
+        open_git_log_picker(mut s)
+        return
+    } else if name == "git.next-hunk" {
+        jump_git_hunk(mut s, true)
+        return
+    } else if name == "git.prev-hunk" {
+        jump_git_hunk(mut s, false)
+        return
+    } else if name == "git.refresh" {
+        s.git_ctx.refresh(s.workspace_root)
+        refresh_visible_git_diffs(mut s)
+        s.message = if s.git_ctx.branch.is_empty() {
+            "Not in a Git repository"
+        } else {
+            "Refreshed Git (${s.git_ctx.branch})"
+        }
+        return
+    } else if name == "buffer.switch" {
+        open_buffer_picker(mut s)
+        return
+    } else if name == "buffer.revert" {
+        revert_active_buffer(mut s)
+        return
+    } else if name == "buffer.kill" {
+        kill_current_buffer(mut s)
+        return
+    } else if name == "file.find" {
+        open_file_picker(mut s, .FindFile, "Find File (C-x C-f)")
+        return
+    } else if name == "project.find-file" {
+        open_file_picker(mut s, .ProjectFiles, "Project Files (C-x p f)")
+        return
+    } else if name == "project.grep" {
+        open_project_grep_picker(mut s)
+        return
+    } else if name == "search.occur" {
+        open_occur_picker(mut s)
+        return
+    } else if name == "edit.yank-picker" {
+        open_kill_ring_picker(mut s)
+        return
+    } else if name == "goto.line" {
+        s.prompt = .Some(PromptState { kind: .GotoLine, label: "Goto line: ", input: "" })
+        return
+    } else if name == "cursor.select-regex" {
+        s.prompt = .Some(PromptState { kind: .SelectRegex, label: "Select regex: ", input: "" })
+        return
+    }
+
+    // Window / pane splits
+    if name == "window.split-horizontal" {
+        let _ = s.layout.split_active(.Horizontal)
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
+        s.message = "Split horizontal (${s.layout.pane_count()} panes)"
+        return
+    } else if name == "window.split-vertical" {
+        let _ = s.layout.split_active(.Vertical)
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
+        s.message = "Split vertical (${s.layout.pane_count()} panes)"
+        return
+    } else if name == "window.close" {
+        if s.layout.close_active() {
+            sync_pane_dimensions(mut s)
+            ensure_cursor_visible(mut s)
+            s.message = "Closed pane (${s.layout.pane_count()} remaining)"
+        } else {
+            s.message = "Cannot close the only pane"
+        }
+        return
+    } else if name == "window.only" {
+        s.layout.only_active()
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
+        s.message = "Kept only active pane"
+        return
+    } else if name == "window.other" {
+        s.layout.focus_next()
+        s.message = ""
+        return
+    }
+
+    // Motion & multi-cursor
+    let tw = s.config.tab_width
+    if name == "cursor.char-forward" {
+        s.layout.panes[pidx].selections = typo.core.move_char_forward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.char-backward" {
+        s.layout.panes[pidx].selections = typo.core.move_char_backward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.line-down" {
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, 1, tw)
+        s.message = ""
+    } else if name == "cursor.line-up" {
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -1, tw)
+        s.message = ""
+    } else if name == "cursor.line-start" {
+        s.layout.panes[pidx].selections = typo.core.move_line_start(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.line-end" {
+        s.layout.panes[pidx].selections = typo.core.move_line_end(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.word-forward" {
+        s.layout.panes[pidx].selections = typo.core.move_word_forward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.word-backward" {
+        s.layout.panes[pidx].selections = typo.core.move_word_backward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.sentence-forward" {
+        s.layout.panes[pidx].selections = typo.core.move_sentence_forward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.sentence-backward" {
+        s.layout.panes[pidx].selections = typo.core.move_sentence_backward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.page-down" {
+        let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, step, tw)
+        s.message = ""
+    } else if name == "cursor.page-up" {
+        let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -step, tw)
+        s.message = ""
+    } else if name == "cursor.buffer-start" {
+        s.layout.panes[pidx].selections = typo.core.move_buffer_start(sels)
+        s.message = ""
+    } else if name == "cursor.buffer-end" {
+        s.layout.panes[pidx].selections = typo.core.move_buffer_end(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.add-next-match" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].add_cursor_next_match(sels)
+        s.message = "${s.layout.panes[pidx].selections.len()} selection(s)"
+    } else if name == "cursor.split-lines" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].split_region_into_lines(sels)
+        s.message = "${s.layout.panes[pidx].selections.len()} line cursor(s)"
+    } else if name == "view.recenter" {
+        recenter_viewport(mut s)
+        return
+    } else if name == "edit.newline" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, "\n") ?? sels
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.tab" {
+        let tab_str = s.config.tab_text()
+        s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, tab_str) ?? sels
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.delete-backward" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].delete_backward(sels) ?? sels
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.delete-forward" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].delete_forward(sels) ?? sels
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.kill-line" {
+        let pair = s.buffers[bidx].kill_line(sels) ?? (sels, [])
+        s.layout.panes[pidx].selections = move pair.0
+        s.kill_ring.push_mode(move pair.1, .Append)
+        queue_clipboard_from_kill_ring(mut s)
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.kill-region" {
+        let pair = s.buffers[bidx].kill_region(sels) ?? (sels, [])
+        s.layout.panes[pidx].selections = move pair.0
+        s.kill_ring.push_mode(move pair.1, .Append)
+        queue_clipboard_from_kill_ring(mut s)
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.copy-region" {
+        let copied = s.buffers[bidx].copy_region(sels) ?? []
+        s.kill_ring.push_mode(move copied, .Fresh)
+        queue_clipboard_from_kill_ring(mut s)
+        s.layout.panes[pidx].selections.collapse_to_primary()
+        s.message = "Copied to kill ring & clipboard"
+    } else if name == "edit.kill-word-forward" {
+        let pair = s.buffers[bidx].kill_word_forward(sels) ?? (sels, [])
+        s.layout.panes[pidx].selections = move pair.0
+        s.kill_ring.push_mode(move pair.1, .Append)
+        queue_clipboard_from_kill_ring(mut s)
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.kill-word-backward" {
+        let pair = s.buffers[bidx].kill_word_backward(sels) ?? (sels, [])
+        s.layout.panes[pidx].selections = move pair.0
+        s.kill_ring.push_mode(move pair.1, .Prepend)
+        queue_clipboard_from_kill_ring(mut s)
+        mutated_buffer = true
+        s.message = ""
+    } else if name == "edit.yank" {
+        if s.kill_ring.latest() is .Some(entry) {
+            s.layout.panes[pidx].selections = s.buffers[bidx].yank(sels, entry) ?? sels
+            mutated_buffer = true
+            s.message = ""
+        } else {
+            s.message = "Kill ring is empty"
+        }
+    } else if name == "edit.undo" {
+        let undone = s.buffers[bidx].undo() ?? .None
+        if undone is .Some(restored) {
+            s.layout.panes[pidx].selections = move restored
+            mutated_buffer = true
+            s.message = "Undo"
+        } else {
+            s.message = "No further undo information"
+        }
+    } else if name == "edit.redo" {
+        let redone = s.buffers[bidx].redo() ?? .None
+        if redone is .Some(restored) {
+            s.layout.panes[pidx].selections = move restored
+            mutated_buffer = true
+            s.message = "Redo"
+        } else {
+            s.message = "No further redo information"
+        }
+    } else if name == "selection.toggle-mark" {
+        s.layout.panes[pidx].selections.toggle_mark()
+        s.message = if s.layout.panes[pidx].selections.has_active_region() { "Mark set" } else { "Mark deactivated" }
+    } else if name == "selection.swap-point-mark" {
+        s.layout.panes[pidx].selections.swap_point_mark()
+        s.message = ""
+    } else if name == "selection.select-all" {
+        let items: Vec<typo.core.Selection> = []
+        items.push(typo.core.Selection { anchor: 0, head: s.buffers[bidx].rope.byte_len(), active: true, sticky_col: 0 })
+        s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+        s.message = "Selected whole buffer"
+    } else if name == "search.forward" {
+        s.search = .Some(SearchState {
+            forward: true
+            query: ""
+            origin_sels: sels
+            origin_scroll: s.layout.panes[pidx].scroll_line
+            active_match: .None
+        })
+        s.message = ""
+        return
+    } else if name == "search.backward" {
+        s.search = .Some(SearchState {
+            forward: false
+            query: ""
+            origin_sels: sels
+            origin_scroll: s.layout.panes[pidx].scroll_line
+            active_match: .None
+        })
+        s.message = ""
+        return
+    } else if name == "file.save" {
+        s.save_file()
+    } else if name == "file.save-all" {
+        s.save_all_files()
+    } else if name == "editor.quit-action" {
+        s.pending_keys.clear()
+        s.search = .None
+        s.picker = .None
+        s.hover = .None
+        s.prompt = .None
+        s.confirm_exit_pending = false
+        s.confirm_kill_pending = false
+        s.layout.panes[pidx].selections.collapse_to_primary()
+        s.message = "Quit"
+    } else if name == "editor.exit" {
+        if s.daemon_mode {
+            // In daemon mode, C-x C-c detaches this client cleanly while keeping buffers warm in the daemon
+            s.closed = true
+            return
+        }
+        let dirty_count = count_dirty_buffers(s)
+        if dirty_count > 0 && !s.confirm_exit_pending {
+            s.confirm_exit_pending = true
+            s.message = "Unsaved changes in ${dirty_count} buffer(s) — press C-x C-c again to quit, or C-x s to save all"
+            return
+        }
+        s.closed = true
+        return
+    } else if name == "daemon.shutdown" {
+        s.shutdown_requested = true
+        s.closed = true
+        return
+    } else {
+        s.message = "Unknown command: ${name}"
+    }
+
+    if mutated_buffer {
+        clamp_sibling_panes(mut s, active_bid, active_pid)
+        refresh_visible_git_diffs(mut s)
+        queue_lsp_sync_for_buffer(mut s, bidx, false)
+    }
+    ensure_cursor_visible(mut s)
+}
+
+priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    if s.hover.is_some() {
+        s.hover = .None
+        if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+            s.message = ""
+            return
+        }
+    }
+    if s.picker.is_some() {
+        handle_picker_key(mut s, key)
+        return
+    }
+    if s.prompt.is_some() {
+        handle_prompt_key(mut s, key)
+        return
+    }
+    if s.search.is_some() {
+        handle_search_key(mut s, key)
+        return
+    }
+
+    if !s.pending_keys.is_empty() && (key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape)) {
+        s.pending_keys.clear()
+        s.confirm_exit_pending = false
+        s.confirm_kill_pending = false
+        s.message = "Quit"
+        return
+    }
+
+    s.pending_keys.push(key)
+    let lookup = s.keymap.resolve(s.pending_keys.view_of())
+    match lookup {
+        typo.core.KeyLookup.Prefix { title: _, hints: _ } => {
+            s.message = "${format_trail(s.pending_keys)} -"
+        }
+        typo.core.KeyLookup.Command { name, title: _ } => {
+            s.pending_keys.clear()
+            run_command(mut s, name)
+        }
+        typo.core.KeyLookup.Unbound => {
+            let was_single = s.pending_keys.len() == 1
+            let trail_str = format_trail(s.pending_keys)
+            s.pending_keys.clear()
+            s.confirm_exit_pending = false
+            s.confirm_kill_pending = false
+            if was_single && !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+                if key.code is typo.core.KeyCode.Char(c) {
+                    let ch = std.text.from_scalar(c)
+                    s.kill_ring.break_chain()
+                    let pidx = s.layout.active_index()
+                    let bidx = s.active_buffer_index()
+                    let bid = s.buffers[bidx].id
+                    let active_pid = s.layout.active
+                    let sels = s.layout.panes[pidx].selections.clone_sels()
+                    s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
+                    clamp_sibling_panes(mut s, bid, active_pid)
+                    refresh_visible_git_diffs(mut s)
+                    queue_lsp_sync_for_buffer(mut s, bidx, false)
+                    s.message = ""
+                    ensure_cursor_visible(mut s)
+                    return
+                }
+            }
+            s.message = "${trail_str} is undefined"
+        }
+    }
+}
+

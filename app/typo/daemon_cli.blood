@@ -1,0 +1,424 @@
+namespace typo
+
+/// Start the background-ready TCP loopback daemon (`typo --daemon [--session NAME]`).
+priv fn run_daemon_cli(session_name: str) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Net,
+    std.sys.Random,
+    std.tasks.Tasks,
+} {
+    let sess_path = typo.server.session_file_path(session_name)
+    // Avoid clobbering an already-running live daemon for the same session name
+    let existing: Option<typo.server.SessionEndpoint> = try {
+        .Some(typo.server.read_session_file(sess_path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+    if existing is .Some(ep) {
+        let alive: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(ep.port), .None)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        match move alive {
+            .Some(probe) => {
+                std.sys.Net.close_quiet(move probe)
+                std.sys.Stdio.eprintln("typo: daemon already running for session '${session_name}' on 127.0.0.1:${ep.port}")
+                return 1u8
+            }
+            .None => typo.server.remove_session_file(sess_path)
+        }
+    }
+
+    let token = typo.server.generate_auth_token()
+    let user_cfg = typo.server.user_config_path()
+
+    let port_ch = std.sync.Channel.new<u16>(1)
+    defer std.sync.Channel.release(move port_ch)
+    let port_tx = port_ch.sink()
+
+    let ok = true
+    scope {
+        let notice_task = fork {
+            let p_opt: Option<u16> = try { .Some(port_ch.recv()?) } catch { std.sync.ChannelClosed => .None }
+            if p_opt is .Some(port) {
+                let _ = write_out_quiet("typo daemon listening on 127.0.0.1:${port} (session: ${session_name})\n")
+            }
+        }
+        defer std.tasks.Task.join_ok(move notice_task)
+
+        ok = try {
+            typo.server.run_tcp_daemon(user_cfg, token, sess_path, .Some(move port_tx))?
+            true
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("typo: failed to start daemon")
+                false
+            }
+        }
+    }
+    if ok { 0u8 } else { 1u8 }
+}
+
+/// Stop a running daemon (`typo --stop [--session NAME]`).
+priv fn run_stop_cli(session_name: str) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Net,
+} {
+    let sess_path = typo.server.session_file_path(session_name)
+    let ep_opt: Option<typo.server.SessionEndpoint> = try {
+        .Some(typo.server.read_session_file(sess_path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+    let ep = match move ep_opt {
+        .Some(v) => v
+        .None => {
+            std.sys.Stdio.eprintln("typo: no running daemon found for session '${session_name}'")
+            return 1u8
+        }
+    }
+    let fd_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(ep.port), .None)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let fd = match move fd_opt {
+        .Some(v) => v
+        .None => {
+            typo.server.remove_session_file(sess_path)
+            std.sys.Stdio.eprintln("typo: daemon for session '${session_name}' is not reachable (cleaned stale session file)")
+            return 1u8
+        }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let rx = std.bytes.Bytes.new()
+    let sent = try {
+        typo.server.send_client_event_fd(fd, typo.proto.ClientEvent.Auth { token: ep.token })?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !sent {
+        std.sys.Stdio.eprintln("typo: failed to contact daemon")
+        return 1u8
+    }
+    match typo.server.recv_server_msg_fd(fd, mut rx) {
+        .Some(typo.proto.ServerMsg.AuthOk) => {}
+        _ => {
+            std.sys.Stdio.eprintln("typo: daemon rejected session token")
+            return 1u8
+        }
+    }
+    let _ = try {
+        typo.server.send_client_event_fd(fd, typo.proto.ClientEvent.ShutdownDaemon)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = typo.server.recv_server_msg_fd(fd, mut rx)
+    write_out_quiet("Stopped typo daemon (${session_name})\n")
+}
+
+/// Attach a live TUI client to a running daemon (`typo attach [--session NAME] [FILES...]`).
+priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Net,
+    std.tasks.Tasks,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let sess_path = typo.server.session_file_path(session_name)
+    let ep_opt: Option<typo.server.SessionEndpoint> = try {
+        .Some(typo.server.read_session_file(sess_path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+    let ep = match move ep_opt {
+        .Some(v) => v
+        .None => {
+            std.sys.Stdio.eprintln("typo: no running daemon for session '${session_name}' (start one with `typo --daemon`)")
+            return 1u8
+        }
+    }
+
+    let fd_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(ep.port), .None)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let fd = match move fd_opt {
+        .Some(v) => v
+        .None => {
+            std.sys.Stdio.eprintln("typo: could not connect to daemon on 127.0.0.1:${ep.port}")
+            return 1u8
+        }
+    }
+
+    let shared_fd = std.sync.Shared.new(move fd)
+    defer std.sync.Shared.release_with(move shared_fd) { move sock =>
+        std.sys.Net.close_quiet(move sock)
+    }
+
+    // Authenticate before entering alternate screen
+    let auth_sent = shared_fd.with { sock =>
+        try {
+            typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Auth { token: ep.token.clone() })?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    if !auth_sent {
+        std.sys.Stdio.eprintln("typo: failed sending auth handshake")
+        return 1u8
+    }
+    let init_rx = std.bytes.Bytes.new()
+    let auth_reply = shared_fd.with { sock => typo.server.recv_server_msg_fd(sock, mut init_rx) }
+    match move auth_reply {
+        .Some(typo.proto.ServerMsg.AuthOk) => {}
+        _ => {
+            std.sys.Stdio.eprintln("typo: daemon rejected authentication")
+            return 1u8
+        }
+    }
+
+    let caps = terminal.caps_from_env()
+    let config = tui.RunConfig {
+        alt_screen: true
+        mouse: true
+        kitty: true
+        probes: true
+        title: "typo (${session_name})"
+    }
+    let h = tui.open_host(config)
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        return 1u8
+    }
+
+    let ws = h.size()
+    let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
+    let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
+
+    let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
+    rt.note_host_size(ws)
+    let wch = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wch)
+    let waker = wch.waker()
+
+    let _ = shared_fd.with { sock =>
+        try {
+            typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Hello {
+                kind: .Tui
+                cols: init_cols.to_u32()
+                rows: init_rows.to_u32()
+            })?
+            for path in initial_files {
+                typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.OpenFile(path.clone()))?
+            }
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+
+    let msg_ch = std.sync.Channel.new<typo.proto.ServerMsg>(64)
+    defer std.sync.Channel.release(move msg_ch)
+    let msg_tx = msg_ch.sink()
+    defer std.sync.Sink.release(move msg_tx)
+
+    // Wait for first frame synchronously before entering the event loop
+    let first_msg = shared_fd.with { sock => typo.server.recv_server_msg_fd(sock, mut init_rx) }
+    let frame = match move first_msg {
+        .Some(typo.proto.ServerMsg.Frame(f)) => f
+        _ => {
+            let _ = terminal.Host.close(move h)
+            return 1u8
+        }
+    }
+
+    let seed_ch = std.sync.Channel.new<std.bytes.Bytes>(1)
+    defer std.sync.Channel.release(move seed_ch)
+    let _ = seed_ch.try_send(move init_rx)
+
+    let status: i32 = 0
+    scope {
+        let reader_task = fork {
+            let rfd = shared_fd.share()
+            defer std.sync.Shared.release_with(move rfd) { move sock =>
+                std.sys.Net.close_quiet(move sock)
+            }
+            let rtx = msg_tx.share()
+            defer std.sync.Sink.release(move rtx)
+            let rx_buf = try { seed_ch.recv()? } catch { std.sync.ChannelClosed => std.bytes.Bytes.new() }
+
+            loop {
+                let next_msg = rfd.with { sock => typo.server.recv_server_msg_fd(sock, mut rx_buf) }
+                match move next_msg {
+                    .Some(m) => {
+                        let is_end = match m {
+                            typo.proto.ServerMsg.Shutdown => true
+                            _ => false
+                        }
+                        let sent = rtx.send(move m).is_ok()
+                        let _ = waker.wake()
+                        if !sent || is_end {
+                            break
+                        }
+                    }
+                    .None => {
+                        let _ = rtx.send(typo.proto.ServerMsg.Shutdown)
+                        let _ = waker.wake()
+                        break
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move reader_task)
+
+        let hit_map = typo.tui.PaneHitMap.new()
+        let mouse = typo.tui.MouseTracker.new()
+        let scratch: [u8; 4096] = [0; 4096]
+        let events: Vec<terminal.Event> = []
+        let empty_bytes: [u8; 0] = []
+        let last_title = ""
+        let last_bar_cursor = false
+        let quit = false
+        let last_cols = init_cols.to_u32()
+        let last_rows = init_rows.to_u32()
+
+        while !quit && h.is_tty() {
+            // Drain all pending frames from the daemon (keeping the latest)
+            loop {
+                match msg_ch.try_recv() {
+                    .Ok(typo.proto.ServerMsg.Frame(new_frame)) => {
+                        flush_osc52_clipboard(mut h, new_frame, caps.mux)
+                        frame = move new_frame
+                        rt.mark_dirty()
+                    }
+                    .Ok(typo.proto.ServerMsg.Shutdown) => {
+                        quit = true
+                        break
+                    }
+                    .Ok(typo.proto.ServerMsg.AuthOk) | .Ok(typo.proto.ServerMsg.AuthDenied { .. }) => {}
+                    .Err(std.sync.TryRecvError.Empty) => break
+                    .Err(std.sync.TryRecvError.Closed) => {
+                        quit = true
+                        break
+                    }
+                }
+            }
+            if quit {
+                break
+            }
+
+            if rt.is_dirty() {
+                sync_terminal_chrome(mut rt, frame, session_name, mut last_title, mut last_bar_cursor)
+                let now = h.now()
+                let _ = rt.render(now) { mut v =>
+                    typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
+                }
+                if !rt.flush(mut h) {
+                    status = 1
+                    break
+                }
+            }
+
+            let dl = rt.keys.wait_deadline(0u64)
+            let ready = rt.poll_host(mut h, wch, dl, mut scratch)
+            if ready < 0 {
+                status = 1
+                break
+            }
+            if (ready & terminal.WAIT_RESIZE) != 0 {
+                let cur_ws = h.size()
+                let nc = cur_ws.ws_col.to_u32()
+                let nr = cur_ws.ws_row.to_u32()
+                if nc > 0u32 && nr > 0u32 && (nc != last_cols || nr != last_rows) {
+                    last_cols = nc
+                    last_rows = nr
+                    let _ = shared_fd.with { sock =>
+                        try {
+                            typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Resize { cols: nc, rows: nr })?
+                            true
+                        } catch {
+                            std.sys.IoError { .. } => false
+                        }
+                    }
+                }
+            }
+
+            events.clear()
+            let now = h.now()
+            rt.step_bytes(empty_bytes, now, mut events)
+            for ev in events {
+                let picker_scroll = match frame.picker {
+                    .Some(p) => p.scroll_offset
+                    .None => 0u64
+                }
+                let modal_open = frame.picker.is_some() || frame.prompt.is_some()
+                let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
+                    .Some(ix) => match rt.msg_at(ix) {
+                        .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
+                        .None => .None
+                    }
+                    .None => match ev {
+                        terminal.Event.Mouse { .. } => {
+                            mouse.resolve_pane_mouse(ev, hit_map, rt, modal_open, now)
+                        }
+                        _ => typo.tui.translate_event(ev, rt.rx.view_of())
+                    }
+                }
+
+                if client_ev is .Some(cev) {
+                    let sent_ok = shared_fd.with { sock =>
+                        try {
+                            typo.server.send_client_event_fd(sock, cev)?
+                            true
+                        } catch {
+                            std.sys.IoError { .. } => false
+                        }
+                    }
+                    if !sent_ok {
+                        quit = true
+                        break
+                    }
+                }
+            }
+        }
+
+        // Close inbound msg_ch first so reader_task can never block on rtx.send during teardown
+        std.sync.Channel.close(msg_ch)
+        // Politely disconnect if still open so reader task receives EOF/Shutdown cleanly
+        let _ = shared_fd.with { sock =>
+            let _ = try {
+                typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Disconnect)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            let _ = try {
+                std.sys.Net.shutdown_write(sock)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            true
+        }
+    }
+
+    let close_rc = terminal.Host.close(move h)
+    if status != 0 || close_rc != 0 { 1u8 } else { 0u8 }
+}
+

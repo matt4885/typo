@@ -1,0 +1,395 @@
+namespace typo.server
+
+pub const MAX_LSP_FRAME_BYTES: u64 = 16777216
+
+pub struct Diagnostic {
+    pub uri: str
+    pub path: str
+    pub start_line: u64
+    pub start_col_u16: u64
+    pub end_line: u64
+    pub end_col_u16: u64
+    pub severity: typo.proto.DiagSeverity
+    pub message: str
+    pub source: str
+}
+
+pub struct LspLocation {
+    pub path: str
+    pub line: u64
+    pub col_u16: u64
+}
+
+pub struct LspSymbol {
+    pub name: str
+    pub kind_label: str
+    pub container: str
+    pub path: str
+    pub line: u64
+    pub col_u16: u64
+}
+
+@derive(Copy, Eq)
+pub enum LspRequestKind {
+    PullDiagnostics
+    Hover
+    Definition
+    References
+    DocumentSymbols
+    WorkspaceSymbols
+}
+
+pub enum LspFrameDecode {
+    NeedMore
+    Message { body: str, consumed: u64 }
+    Malformed
+}
+
+pub enum LspIncoming {
+    InitializeResult { server_name: str, supports_pull_diagnostics: bool }
+    PublishDiagnostics { uri: str, diagnostics: Vec<Diagnostic> }
+    ServerRequest { id_json: str, method: str }
+    Response { id: u64, result_json: str }
+    ErrorResponse { id: u64, message: str }
+    Other
+}
+
+/// Sync and query events emitted purely by `Session` whenever buffers change or user invokes LSP actions.
+pub enum LspDocSync {
+    DidOpen { lang: str, path: str, version: u64, text: str }
+    DidChange { lang: str, path: str, version: u64, text: str }
+    DidSave { lang: str, path: str }
+    DidClose { lang: str, path: str }
+    RequestHover { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestDefinition { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestReferences { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestDocumentSymbols { lang: str, path: str }
+    RequestWorkspaceSymbols { lang: str, query: str }
+    RestartRequested { lang: str }
+}
+
+/// Commands pushed to the background `run_lsp_actor` task.
+pub enum LspOutgoing {
+    RawJson(str)
+    PullDiagnostics { uri: str }
+    RequestHover { uri: str, line: u64, col_u16: u64 }
+    RequestDefinition { uri: str, line: u64, col_u16: u64 }
+    RequestReferences { uri: str, line: u64, col_u16: u64 }
+    RequestDocumentSymbols { uri: str, path: str }
+    RequestWorkspaceSymbols { query: str }
+    Shutdown
+}
+
+/// Events pushed from the background `run_lsp_actor` task back to the UI / Session loop.
+pub enum LspEvent {
+    Ready { lang: str, server_name: str }
+    Diagnostics { lang: str, uri: str, path: str, diagnostics: Vec<Diagnostic> }
+    HoverResult { lang: str, markdown: Option<str> }
+    DefinitionResult { lang: str, locations: Vec<LspLocation> }
+    ReferencesResult { lang: str, locations: Vec<LspLocation> }
+    DocumentSymbolsResult { lang: str, path: str, symbols: Vec<LspSymbol> }
+    WorkspaceSymbolsResult { lang: str, symbols: Vec<LspSymbol> }
+    RequestError { lang: str, message: str }
+    Exited { lang: str, reason: str }
+}
+
+// --- Content-Length JSON-RPC framing ---
+
+pub fn lsp_frame_json(body: str, mut out: std.bytes.Bytes) {
+    out.push_str("Content-Length: ")
+    out.push_u64(body.len())
+    out.push_str("\r\n\r\n")
+    out.push_str(body)
+}
+
+priv fn find_header_end(bytes: [u8]) -> Option<u64> {
+    let n = bytes.len()
+    if n < 4 {
+        return .None
+    }
+    let i: u64 = 0
+    while i + 3 < n {
+        if bytes[i] == 13u8 && bytes[i + 1] == 10u8 && bytes[i + 2] == 13u8 && bytes[i + 3] == 10u8 {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn parse_content_length(header_text: str) -> Option<u64> {
+    let lines = header_text.lines()
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.len() >= 15 {
+            // Case-insensitive check for "Content-Length:"
+            let colon = try { trimmed.find(":")? } catch { NotFound => 0u64 }
+            if colon == 14 {
+                let name: view str = trimmed[0..14]
+                if name == "Content-Length" || name == "content-length" {
+                    let val_v: view str = trimmed[15..trimmed.len()]
+                    let val_buf = std.bytes.Bytes.with_capacity(val_v.len())
+                    val_buf.push_str(val_v)
+                    let val_str = std.text.from_utf8_lossy(val_buf.view_of()).trim()
+                    return try { .Some(std.num.parse_u64(val_str)?) } catch {
+                        std.Malformed { .. } | std.Overflow { .. } => .None
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn try_decode_lsp_frame(bytes: [u8]) -> LspFrameDecode {
+    let hdr_end = match find_header_end(bytes) {
+        .Some(pos) => pos
+        .None => return .NeedMore
+    }
+    let hdr_str = std.text.from_utf8_lossy(bytes[0..hdr_end])
+    let content_len = match parse_content_length(hdr_str) {
+        .Some(n) => n
+        .None => return .Malformed
+    }
+    if content_len > MAX_LSP_FRAME_BYTES {
+        return .Malformed
+    }
+    let body_start = hdr_end + 4
+    let total = body_start + content_len
+    if bytes.len() < total {
+        return .NeedMore
+    }
+    let body = std.text.from_utf8_lossy(bytes[body_start..total])
+    .Message { body: move body, consumed: total }
+}
+
+// --- File URI helpers ---
+
+pub fn path_to_file_uri(abs_path: str) -> str {
+    let norm = std.path.normalize(abs_path)
+    let out = std.bytes.Bytes.with_capacity(norm.len() + 16)
+    out.push_str("file://")
+    if !norm.starts_with("/") {
+        out.push_byte(47u8)
+    }
+    let i: u64 = 0
+    let n = norm.len()
+    while i < n {
+        let b = norm.byte(i)
+        if b == 32u8 {
+            out.push_str("%20")
+        } else if b == 35u8 {
+            out.push_str("%23")
+        } else if b == 37u8 {
+            out.push_str("%25")
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+pub fn file_uri_to_path(uri: str) -> str {
+    let stripped = if uri.starts_with("file://") {
+        uri.strip_prefix("file://") ?? uri
+    } else {
+        uri.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(stripped.len())
+    let i: u64 = 0
+    let n = stripped.len()
+    while i < n {
+        let b = stripped.byte(i)
+        if b == 37u8 && i + 2 < n {
+            if hex_val(stripped.byte(i + 1)) is .Some(hi) {
+                if hex_val(stripped.byte(i + 2)) is .Some(lo) {
+                    out.push_byte((hi << 4u8) | lo)
+                    i = i + 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn resolve_abs_path(cwd: str, path: str) -> str {
+    if path.starts_with("/") {
+        std.path.normalize(path)
+    } else if cwd.is_empty() {
+        std.path.normalize(path)
+    } else {
+        std.path.normalize(std.path.join(cwd, path))
+    }
+}
+
+pub fn relativize_to_root(cwd: str, abs_path: str) -> str {
+    let norm_abs = std.path.normalize(abs_path)
+    let norm_cwd = std.path.normalize(cwd)
+    if !norm_cwd.is_empty() && norm_abs.starts_with(norm_cwd) {
+        let rest = norm_abs.strip_prefix(norm_cwd) ?? norm_abs
+        if rest.starts_with("/") {
+            return rest.strip_prefix("/") ?? rest
+        }
+        return rest
+    }
+    norm_abs
+}
+
+// --- JSON-RPC message builders ---
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+pub fn build_initialize_json(id: u64, root_uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(420)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":")
+    push_json_str(mut out, root_uri)
+    out.push_str(",\"capabilities\":{\"textDocument\":{\"synchronization\":{\"didSave\":true},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{\"dynamicRegistration\":false}}}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_document_diagnostic_json(id: u64, uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(160)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/diagnostic\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn build_text_position_req_json(id: u64, method: str, uri: str, line: u64, col_u16: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(200)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":")
+    push_json_str(mut out, method)
+    out.push_str(",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("},\"position\":{\"line\":")
+    out.push_u64(line)
+    out.push_str(",\"character\":")
+    out.push_u64(col_u16)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_hover_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/hover", uri, line, col_u16)
+}
+
+pub fn build_definition_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/definition", uri, line, col_u16)
+}
+
+pub fn build_references_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(240)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("},\"position\":{\"line\":")
+    out.push_u64(line)
+    out.push_str(",\"character\":")
+    out.push_u64(col_u16)
+    out.push_str("},\"context\":{\"includeDeclaration\":true}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_document_symbols_json(id: u64, uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(160)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_workspace_symbols_json(id: u64, query: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(140)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"workspace/symbol\",\"params\":{\"query\":")
+    push_json_str(mut out, query)
+    out.push_str("}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_initialized_json() -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+}
+
+pub fn build_did_open_json(uri: str, lang_id: str, version: u64, text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 192)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str(",\"languageId\":")
+    push_json_str(mut out, lang_id)
+    out.push_str(",\"version\":")
+    out.push_u64(version)
+    out.push_str(",\"text\":")
+    push_json_str(mut out, text)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_did_change_json(uri: str, version: u64, text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 160)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str(",\"version\":")
+    out.push_u64(version)
+    out.push_str("},\"contentChanges\":[{\"text\":")
+    push_json_str(mut out, text)
+    out.push_str("}]}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_did_save_json(uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_did_close_json(uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_shutdown_json(id: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"shutdown\",\"params\":null}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_null_response_json(id_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"result\":null}"
+}
+
+pub fn build_exit_json() -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}"
+}
+
+// --- Incoming LSP JSON parser ---

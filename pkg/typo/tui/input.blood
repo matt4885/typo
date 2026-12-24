@@ -1,0 +1,137 @@
+namespace typo.tui
+
+priv fn shifted_punct(code: u32) -> Option<u32> {
+    if code == 44u32 { return .Some(60u32) } // , -> <
+    if code == 46u32 { return .Some(62u32) } // . -> >
+    if code == 45u32 { return .Some(95u32) } // - -> _
+    if code == 47u32 { return .Some(63u32) } // / -> ?
+    if code == 59u32 { return .Some(58u32) } // ; -> :
+    if code == 61u32 { return .Some(43u32) } // = -> +
+    .None
+}
+
+priv fn is_already_shifted_symbol(code: u32) -> bool {
+    code == 60u32 || code == 62u32 || code == 95u32 || code == 63u32 || code == 58u32 || code == 43u32
+}
+
+priv fn is_kitty_functional_or_control(code: u32) -> bool {
+    // Reject C0/C1 control codes, UTF-16 surrogates, and Kitty's Private Use Area
+    // functional/modifier block (0xE000..=0xF8FF, e.g. Left/Right Shift, Ctrl, Alt, Super, F1..F35)
+    code < 32u32
+        || (code >= 127u32 && code <= 159u32)
+        || (code >= 55296u32 && code <= 63743u32)
+}
+
+/// Translate non-mouse `pkg/terminal` input events (keys, paste, resize) into `typo.proto.ClientEvent`.
+pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.ClientEvent> {
+    match ev {
+        terminal.Event.Key { code, mods, kind, key: _, us_key: _ } => {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            let ctrl = (mods & terminal.MOD_CTRL) != 0u8
+            let meta = (mods & terminal.MOD_ALT) != 0u8
+            let shift = (mods & terminal.MOD_SHIFT) != 0u8
+            let super_key = (mods & terminal.MOD_SUPER) != 0u8
+            let km = typo.core.KeyMods {
+                ctrl: ctrl
+                meta: meta
+                shift: shift
+                super_key: super_key
+            }
+
+            if code == terminal.KEY_ENTER {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Enter, mods: km }))
+            }
+            if code == terminal.KEY_BACKSPACE {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Backspace, mods: km }))
+            }
+            if code == terminal.KEY_DELETE {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Delete, mods: km }))
+            }
+            if code == terminal.KEY_TAB {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Tab, mods: km }))
+            }
+            if code == terminal.KEY_ESCAPE {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Escape, mods: km }))
+            }
+            if code == terminal.KEY_LEFT {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Left, mods: km }))
+            }
+            if code == terminal.KEY_RIGHT {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Right, mods: km }))
+            }
+            if code == terminal.KEY_UP {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Up, mods: km }))
+            }
+            if code == terminal.KEY_DOWN {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Down, mods: km }))
+            }
+            if code == terminal.KEY_HOME {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Home, mods: km }))
+            }
+            if code == terminal.KEY_END {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .End, mods: km }))
+            }
+            if code == terminal.KEY_PAGE_UP {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .PageUp, mods: km }))
+            }
+            if code == terminal.KEY_PAGE_DOWN {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .PageDown, mods: km }))
+            }
+            if code == 0u32 {
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
+            }
+            if is_kitty_functional_or_control(code) {
+                return .None
+            }
+            if code < 1114112u32 {
+                let norm = code
+                let norm_shift = shift
+                if shift {
+                    if (ctrl || meta) {
+                        if shifted_punct(code) is .Some(sym) {
+                            norm = sym
+                            norm_shift = false
+                        } else if is_already_shifted_symbol(code) {
+                            norm_shift = false
+                        }
+                    } else if is_already_shifted_symbol(code) {
+                        norm_shift = false
+                    }
+                }
+                if (ctrl || meta) && norm >= 65u32 && norm <= 90u32 {
+                    norm = norm + 32u32
+                    norm_shift = false
+                }
+                if !ctrl && !meta && !super_key {
+                    norm_shift = false
+                }
+                return .Some(typo.proto.ClientEvent.Key(typo.core.KeyEvent {
+                    code: typo.core.KeyCode.Char(norm)
+                    mods: typo.core.KeyMods {
+                        ctrl: ctrl
+                        meta: meta
+                        shift: norm_shift
+                        super_key: super_key
+                    }
+                }))
+            }
+            .None
+        }
+        terminal.Event.Paste { span } => {
+            let start = span.off.to_u64()
+            let end = start + span.len.to_u64()
+            if end <= rx.len() {
+                let text = std.text.from_utf8_lossy(rx[start..end])
+                .Some(typo.proto.ClientEvent.Paste(move text))
+            } else {
+                .None
+            }
+        }
+        terminal.Event.Resize { cols, rows, width: _, height: _, inband: _ } => {
+            .Some(typo.proto.ClientEvent.Resize { cols: cols, rows: rows })
+        }
+        _ => .None
+    }
+}
