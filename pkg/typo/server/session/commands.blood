@@ -79,6 +79,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "lsp.hover" {
         if s.buffers[bidx].path is .Some(p) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
             s.lsp_outbox.push(LspDocSync.RequestHover { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
@@ -89,6 +90,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "lsp.complete" {
         if s.buffers[bidx].path is .Some(p) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             let head = sels.primary_sel().head
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
@@ -116,6 +118,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "lsp.code-actions" {
         if s.buffers[bidx].path is .Some(p) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             let prim = sels.primary_sel()
             let lo = if prim.active { prim.start() } else { prim.head }
@@ -143,6 +146,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
                 s.message = "Buffer is read-only"
                 return
             }
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             s.lsp_outbox.push(LspDocSync.RequestFormatting {
                 lang: move lang
@@ -157,6 +161,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "lsp.definition" {
         if s.buffers[bidx].path is .Some(p) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
             s.lsp_outbox.push(LspDocSync.RequestDefinition { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
@@ -170,6 +175,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "lsp.references" {
         if s.buffers[bidx].path is .Some(p) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
             s.lsp_outbox.push(LspDocSync.RequestReferences { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
@@ -180,6 +186,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         return
     } else if name == "lsp.document-symbols" {
         if s.buffers[bidx].path is .Some(p) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
             let lang = detect_language(p).mode_name
             s.lsp_outbox.push(LspDocSync.RequestDocumentSymbols { lang: move lang, path: p.clone() })
             s.message = "Loading document symbols..."
@@ -208,15 +215,18 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         open_git_status_picker(mut s)
         return
     } else if name == "git.diff" {
+        let _ = s.flush_debounced_sync()
         open_git_buffer_diff(mut s)
         return
     } else if name == "git.log" {
         open_git_log_picker(mut s)
         return
     } else if name == "git.next-hunk" {
+        let _ = s.flush_debounced_sync()
         jump_git_hunk(mut s, true)
         return
     } else if name == "git.prev-hunk" {
+        let _ = s.flush_debounced_sync()
         jump_git_hunk(mut s, false)
         return
     } else if name == "git.refresh" {
@@ -458,8 +468,10 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.message = ""
         return
     } else if name == "file.save" {
+        let _ = s.flush_debounced_sync()
         s.save_file()
     } else if name == "file.save-all" {
+        let _ = s.flush_debounced_sync()
         s.save_all_files()
     } else if name == "editor.quit-action" {
         s.pending_keys.clear()
@@ -496,8 +508,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
 
     if mutated_buffer {
         clamp_sibling_panes(mut s, active_bid, active_pid)
-        refresh_visible_git_diffs(mut s)
-        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        mark_buffer_mutated(mut s, bidx)
     }
     ensure_cursor_visible(mut s)
 }
@@ -563,8 +574,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     let sels = s.layout.panes[pidx].selections.clone_sels()
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
                     clamp_sibling_panes(mut s, bid, active_pid)
-                    refresh_visible_git_diffs(mut s)
-                    queue_lsp_sync_for_buffer(mut s, bidx, false)
+                    mark_buffer_mutated(mut s, bidx)
                     maybe_auto_trigger_completion(mut s, bidx, pidx, c)
                     s.message = ""
                     ensure_cursor_visible(mut s)

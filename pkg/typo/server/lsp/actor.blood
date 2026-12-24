@@ -186,9 +186,12 @@ pub fn run_lsp_actor(
     let pending_outbound: Vec<LspOutgoing> = []
     let pending_reqs = Map.new<u64, PendingLspReq>()
     let rx = std.bytes.Bytes.with_capacity(8192)
+    let idle_ticks: u64 = 0
     let running = true
 
     while running {
+        let had_activity = false
+        let queued_pull_uris = Set.new<str>()
         // Drain outbound commands from the editor
         loop {
             match to_lsp_ch.try_recv() {
@@ -200,6 +203,13 @@ pub fn run_lsp_actor(
                     break
                 }
                 .Ok(other_msg) => {
+                    had_activity = true
+                    if other_msg is LspOutgoing.PullDiagnostics { uri } {
+                        if queued_pull_uris.contains(uri) {
+                            continue
+                        }
+                        let _ = queued_pull_uris.insert(uri.clone())
+                    }
                     if initialized {
                         if !dispatch_outgoing_after_init(mut child, move other_msg, supports_pull, mut next_req_id, mut pending_reqs) {
                             running = false
@@ -223,11 +233,21 @@ pub fn run_lsp_actor(
             break
         }
 
-        // Wait up to 20ms for LSP stdout bytes
+        // Adaptive stdout wait: 2ms while active/in-flight for snappy completions, backing off to 15ms when idle
+        let wait_ns: u64 = if had_activity || !pending_reqs.is_empty() || idle_ticks < 25 {
+            2000000u64
+        } else {
+            15000000u64
+        }
         let got = try {
-            child.read_stdout_within(mut rx, 20000000u64)?
+            child.read_stdout_within(mut rx, wait_ns)?
         } catch {
             std.sys.IoError { .. } => 0u64
+        }
+        if had_activity || got > 0 {
+            idle_ticks = 0
+        } else if idle_ticks < 100 {
+            idle_ticks = idle_ticks + 1
         }
 
         // Decode all complete Content-Length frames received so far

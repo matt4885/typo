@@ -181,6 +181,7 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                         let pidx = s.layout.active_index()
                         let bidx = s.active_buffer_index()
                         if s.buffers[bidx].path is .Some(p) {
+                            flush_lsp_dirty_for_buffer(mut s, bidx, false)
                             let lang = detect_language(p).mode_name
                             let head = s.layout.panes[pidx].selections.primary_sel().head
                             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }

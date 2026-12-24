@@ -52,12 +52,14 @@ priv fn forward_lsp_outbox(
                     let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
                 }
             }
-            typo.server.LspDocSync.DidChange { lang, path, version, text } => {
+            typo.server.LspDocSync.DidChange { lang, path, version, text, pull_diag } => {
                 if lang == lsp_lang {
                     let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
                     let json = typo.server.build_did_change_json(uri, version, text)
                     let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
-                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
+                    if pull_diag {
+                        let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
+                    }
                 }
             }
             typo.server.LspDocSync.DidSave { lang, path } => {
@@ -174,6 +176,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let cfg_res = typo.server.load_layered_config(user_cfg, ".")
     let session = typo.server.Session.new_with_config(move cfg_res.config)
     session.user_config_path = move user_cfg
+    session.debounce_enabled = true
     if cfg_res.warning is .Some(warn) {
         session.message = move warn
     }
@@ -305,9 +308,22 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         let empty_bytes: [u8; 0] = []
         let last_title = ""
         let last_bar_cursor = false
+        let debounce_deadline_ns: u64 = 0u64
         let quit = false
 
         while !quit && h.is_tty() {
+            // Flush debounced LSP didChange/diagnostics and Git gutter diffs once typing pauses (~150ms)
+            if debounce_deadline_ns > 0u64 && h.now() >= debounce_deadline_ns {
+                debounce_deadline_ns = 0u64
+                if session.flush_debounced_sync() {
+                    if has_lsp {
+                        forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+                    }
+                    frame = session.snapshot()
+                    rt.mark_dirty()
+                }
+            }
+
             // Drain incoming async LSP events (Ready, Diagnostics, Exited)
             let lsp_changed = false
             let drained_lsp: Vec<typo.server.LspEvent> = []
@@ -344,7 +360,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                 }
             }
 
-            let dl = rt.keys.wait_deadline(0u64)
+            let dl = rt.keys.wait_deadline(debounce_deadline_ns)
             let ready = rt.poll_host(mut h, wch, dl, mut scratch)
             if ready < 0 {
                 status = 1
@@ -392,6 +408,11 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
                     let out = session.step(move cev)
                     if has_lsp {
                         forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+                    }
+                    if session.has_pending_debounce() {
+                        debounce_deadline_ns = h.now() + 150000000u64
+                    } else {
+                        debounce_deadline_ns = 0u64
                     }
                     match move out {
                         .None => {}

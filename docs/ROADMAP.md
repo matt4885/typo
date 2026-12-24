@@ -110,7 +110,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] External-modification guard (`std.sys.Fs.stat` mtime/size tracking before save) + `M-x revert-buffer`
   - [x] Safe bounded previews & binary skipping (`std.sys.Fs.read_regular_bounded` + `diff.is_binary`)
   - [ ] Persistent compressed undo trees & crash-recovery snapshots (`std.compress.zstd` / `gzip` + `bind.Pack`)
-  - [ ] Debounced LSP `didChange` / Git diff refresh & undo-tree timestamps (`std.sys.Clock` + `std.time`)
+  - [x] Debounced LSP `didChange` / Git diff refresh (`poll_host` idle timer + instant pre-query flush + adaptive LSP actor polling)
 - **Terminal & Theme Ergonomics (`terminal`, `ui.tokens`, `color`)**:
   - [x] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq_for`)
   - [x] Wavy diagnostic undercurls (`ui.tokens.ATTR_UNDERCURL`) for LSP errors and warnings

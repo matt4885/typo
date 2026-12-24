@@ -4,7 +4,7 @@ pub fn Session.drain_lsp_outbox(mut s: Session) -> Vec<LspDocSync> {
     std.mem.take(mut s.lsp_outbox)
 }
 
-priv fn queue_lsp_sync_for_buffer(mut s: Session, bidx: u64, is_open: bool) {
+priv fn queue_lsp_sync_for_buffer_opts(mut s: Session, bidx: u64, is_open: bool, pull_diag: bool) {
     if bidx >= s.buffers.len() {
         return
     }
@@ -16,13 +16,94 @@ priv fn queue_lsp_sync_for_buffer(mut s: Session, bidx: u64, is_open: bool) {
     if s.config.lsp_for_lang(lang).is_none() {
         return
     }
+    let bid_raw = s.buffers[bidx].id.raw
+    let _ = s.lsp_dirty_buffers.remove(bid_raw)
+    if is_open || pull_diag {
+        let _ = s.lsp_diag_dirty_buffers.remove(bid_raw)
+    }
     let text = s.buffers[bidx].rope.to_str()
     let ver = s.buffers[bidx].rev.value + 1
     if is_open {
         s.lsp_outbox.push(LspDocSync.DidOpen { lang: move lang, path: move path, version: ver, text: move text })
     } else {
-        s.lsp_outbox.push(LspDocSync.DidChange { lang: move lang, path: move path, version: ver, text: move text })
+        s.lsp_outbox.push(LspDocSync.DidChange {
+            lang: move lang
+            path: move path
+            version: ver
+            text: move text
+            pull_diag: pull_diag
+        })
     }
+}
+
+priv fn queue_lsp_sync_for_buffer(mut s: Session, bidx: u64, is_open: bool) {
+    queue_lsp_sync_for_buffer_opts(mut s, bidx, is_open, true)
+}
+
+/// Record that buffer `bidx` was mutated. When `debounce_enabled` is true (live TUI), defers
+/// expensive `rope.to_str()` LSP `didChange` and Git gutter diffs until typing pauses (~150ms)
+/// or an explicit LSP query / save flushes them.
+priv fn mark_buffer_mutated(mut s: Session, bidx: u64) needs { std.sys.Fs } {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    if s.debounce_enabled {
+        let bid_raw = s.buffers[bidx].id.raw
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            if s.config.lsp_for_lang(lang).is_some() {
+                let _ = s.lsp_dirty_buffers.insert(bid_raw)
+                let _ = s.lsp_diag_dirty_buffers.insert(bid_raw)
+            }
+        }
+        s.git_diff_dirty = true
+    } else {
+        refresh_visible_git_diffs(mut s)
+        queue_lsp_sync_for_buffer_opts(mut s, bidx, false, true)
+    }
+}
+
+/// Immediately flush any pending debounced `didChange` for `bidx` before sending an LSP query
+/// so completion, hover, definition, rename, code actions, and formatting see the latest text.
+priv fn flush_lsp_dirty_for_buffer(mut s: Session, bidx: u64, pull_diag: bool) {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let bid_raw = s.buffers[bidx].id.raw
+    if s.lsp_dirty_buffers.contains(bid_raw) {
+        queue_lsp_sync_for_buffer_opts(mut s, bidx, false, pull_diag)
+    }
+}
+
+/// Returns `true` if there are deferred LSP syncs or Git gutter refreshes waiting for the idle timer.
+pub fn Session.has_pending_debounce(s: Session) -> bool {
+    s.git_diff_dirty || !s.lsp_dirty_buffers.is_empty() || !s.lsp_diag_dirty_buffers.is_empty()
+}
+
+/// Flush all deferred LSP `didChange`/diagnostic syncs and Git gutter diffs (called when the ~150ms
+/// idle debounce timer fires, or immediately before save / Git diff commands).
+pub fn Session.flush_debounced_sync(mut s: Session) -> bool needs { std.sys.Fs } {
+    let flushed = false
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        let bid_raw = s.buffers[i].id.raw
+        if s.lsp_dirty_buffers.contains(bid_raw) || s.lsp_diag_dirty_buffers.contains(bid_raw) {
+            queue_lsp_sync_for_buffer_opts(mut s, i, false, true)
+            flushed = true
+        }
+        i = i + 1
+    }
+    s.lsp_dirty_buffers.clear()
+    s.lsp_diag_dirty_buffers.clear()
+    if s.git_diff_dirty {
+        s.git_diff_dirty = false
+        refresh_visible_git_diffs(mut s)
+        flushed = true
+    }
+    if flushed {
+        s.rev = typo.core.Revision.next(s.rev)
+    }
+    flushed
 }
 
 pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {

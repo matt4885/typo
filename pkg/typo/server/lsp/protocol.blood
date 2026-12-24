@@ -102,7 +102,7 @@ pub enum LspIncoming {
 /// Sync and query events emitted purely by `Session` whenever buffers change or user invokes LSP actions.
 pub enum LspDocSync {
     DidOpen { lang: str, path: str, version: u64, text: str }
-    DidChange { lang: str, path: str, version: u64, text: str }
+    DidChange { lang: str, path: str, version: u64, text: str, pull_diag: bool }
     DidSave { lang: str, path: str }
     DidClose { lang: str, path: str }
     RequestHover { lang: str, path: str, line: u64, col_u16: u64 }

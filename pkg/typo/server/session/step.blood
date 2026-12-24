@@ -74,8 +74,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 let sels = s.layout.panes[pidx].selections.clone_sels()
                 s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
                 clamp_sibling_panes(mut s, bid, active_pid)
-                refresh_visible_git_diffs(mut s)
-                queue_lsp_sync_for_buffer(mut s, bidx, false)
+                mark_buffer_mutated(mut s, bidx)
                 ensure_cursor_visible(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)

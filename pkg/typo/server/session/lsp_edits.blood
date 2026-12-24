@@ -109,6 +109,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
     if !should_trigger {
         return
     }
+    flush_lsp_dirty_for_buffer(mut s, bidx, false)
     let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
     let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
     s.pending_comp_req = .Some(PendingCompReq {
@@ -509,8 +510,7 @@ priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
     if applied {
         s.layout.panes[pidx].selections = move after_sels
         clamp_sibling_panes(mut s, active_bid, active_pid)
-        refresh_visible_git_diffs(mut s)
-        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
         s.message = ""
     }
@@ -554,8 +554,7 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
         let sels = s.layout.panes[pidx].selections.clone_sels()
         s.layout.panes[pidx].selections = s.buffers[bidx].delete_backward(sels) ?? sels
         clamp_sibling_panes(mut s, active_bid, active_pid)
-        refresh_visible_git_diffs(mut s)
-        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
 
         if std.mem.take(mut s.completion) is .Some(comp) {

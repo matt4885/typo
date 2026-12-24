@@ -79,6 +79,10 @@ pub struct Session {
     pub diagnostics: Map<str, Vec<Diagnostic>>
     pub lsp_active_lang: str
     pub lsp_outbox: Vec<LspDocSync>
+    pub debounce_enabled: bool = false
+    priv lsp_dirty_buffers: Set<u64>
+    priv lsp_diag_dirty_buffers: Set<u64>
+    priv git_diff_dirty: bool
     priv next_buffer_id: u64
     priv search: Option<SearchState>
     priv last_search_query: str
@@ -129,6 +133,10 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         diagnostics: Map.new<str, Vec<Diagnostic>>()
         lsp_active_lang: ""
         lsp_outbox: []
+        debounce_enabled: false
+        lsp_dirty_buffers: Set.new<u64>()
+        lsp_diag_dirty_buffers: Set.new<u64>()
+        git_diff_dirty: false
         next_buffer_id: 3
         search: .None
         last_search_query: ""

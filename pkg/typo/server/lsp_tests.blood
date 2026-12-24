@@ -563,3 +563,46 @@ test "Auto-complete triggers on dot/ident, respects config.toml, and keeps Enter
         assert !saw_off_comp
     }
 }
+
+test "Debounced LSP didChange & Git diff defers during rapid typing and flushes before queries or on idle" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("fast.ts", "const x = 1;\n")?
+        let cfg = parse_config_toml("[editor]\nauto_complete = false\n")?
+        let session = Session.new_with_config(move cfg)
+        session.debounce_enabled = true
+        session.open_file("fast.ts")?
+        let _ = session.drain_lsp_outbox()
+
+        // Type 5 characters rapidly -> ZERO didChange messages queued during typing!
+        for ch in [47u32, 47u32, 32u32, 104u32, 105u32] {
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+        }
+        assert session.has_pending_debounce()
+        assert session.drain_lsp_outbox().is_empty()
+
+        // Invoking C-c h (hover) immediately flushes ONE didChange (pull_diag=false) + RequestHover!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
+        let out_q = session.drain_lsp_outbox()
+        assert out_q.len() == 2
+        match out_q[0] {
+            LspDocSync.DidChange { pull_diag, .. } => assert !pull_diag
+            _ => assert false
+        }
+        match out_q[1] {
+            LspDocSync.RequestHover { .. } => assert true
+            _ => assert false
+        }
+
+        // Idle debounce flush still triggers ONE pull_diag=true sync + Git gutter refresh and clears pending state!
+        assert session.has_pending_debounce()
+        assert session.flush_debounced_sync()
+        assert !session.has_pending_debounce()
+        let out_idle = session.drain_lsp_outbox()
+        assert out_idle.len() == 1
+        match out_idle[0] {
+            LspDocSync.DidChange { pull_diag, .. } => assert pull_diag
+            _ => assert false
+        }
+    }
+}
