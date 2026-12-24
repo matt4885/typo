@@ -363,6 +363,8 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.ctrl(101), "cursor.line-end", "Line end")               // C-e
     km.bind(KeyEvent.meta(102), "cursor.word-forward", "Forward word")       // M-f
     km.bind(KeyEvent.meta(98), "cursor.word-backward", "Backward word")      // M-b
+    km.bind(KeyEvent.meta(97), "cursor.sentence-backward", "Backward sentence") // M-a
+    km.bind(KeyEvent.meta(101), "cursor.sentence-forward", "Forward sentence")  // M-e
     km.bind(KeyEvent.ctrl(118), "cursor.page-down", "Page down")             // C-v
     km.bind(KeyEvent.meta(118), "cursor.page-up", "Page up")                 // M-v
     km.bind(KeyEvent.meta(60), "cursor.buffer-start", "Buffer start")        // M-<
@@ -452,9 +454,17 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     // M-g goto prefix
     let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
     mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.char_key(110), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
+    mg.insert(KeyEvent.char_key(112), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
     mg.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
     mg.insert(KeyEvent.char_key(62), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
     km.bind_prefix(KeyEvent.meta(103), "Goto (M-g)", move mg)
+
+    // C-c mode-local & LSP prefix
+    let cc = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cc.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.diagnostics", title: "Diagnostics picker" })
+    cc.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
+    km.bind_prefix(KeyEvent.ctrl(99), "LSP & Code (C-c)", move cc)
 
     km
 }

@@ -5,6 +5,13 @@ pub struct KeyOverride {
     pub command: str
 }
 
+pub struct LspServerConfig {
+    pub lang: str
+    pub program: str
+    pub args: Vec<str>
+    pub enabled: bool = true
+}
+
 pub struct EditorConfig {
     pub theme: str = "tokyo-night"
     pub tab_width: u64 = 4
@@ -14,6 +21,7 @@ pub struct EditorConfig {
     pub scroll_lines: u64 = 3
     pub git_gutter: bool = true
     pub key_overrides: Vec<KeyOverride>
+    pub lsp_servers: Vec<LspServerConfig>
 }
 
 pub struct ConfigLoadResult {
@@ -23,6 +31,32 @@ pub struct ConfigLoadResult {
 }
 
 pub fn EditorConfig.default_config() -> EditorConfig {
+    let default_lsps: Vec<LspServerConfig> = []
+
+    let blood_args: Vec<str> = []
+    blood_args.push("lsp")
+    default_lsps.push(LspServerConfig { lang: "blood", program: "blood", args: move blood_args })
+
+    let ts_args: Vec<str> = []
+    ts_args.push("--lsp")
+    ts_args.push("--stdio")
+    default_lsps.push(LspServerConfig { lang: "typescript", program: "tsc", args: move ts_args })
+
+    let js_args: Vec<str> = []
+    js_args.push("--lsp")
+    js_args.push("--stdio")
+    default_lsps.push(LspServerConfig { lang: "javascript", program: "tsc", args: move js_args })
+
+    let rs_args: Vec<str> = []
+    default_lsps.push(LspServerConfig { lang: "rust", program: "rust-analyzer", args: move rs_args })
+
+    let py_args: Vec<str> = []
+    py_args.push("--stdio")
+    default_lsps.push(LspServerConfig { lang: "python", program: "pyright-langserver", args: move py_args })
+
+    let c_args: Vec<str> = []
+    default_lsps.push(LspServerConfig { lang: "c/c++", program: "clangd", args: move c_args })
+
     EditorConfig {
         theme: "tokyo-night"
         tab_width: 4
@@ -32,7 +66,63 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         scroll_lines: 3
         git_gutter: true
         key_overrides: []
+        lsp_servers: move default_lsps
     }
+}
+
+pub fn EditorConfig.lsp_for_lang(config: EditorConfig, lang: str) -> Option<LspServerConfig> {
+    // Search from the end so user overrides in config.toml take priority over built-in defaults
+    let i = config.lsp_servers.len()
+    while i > 0 {
+        i = i - 1
+        if config.lsp_servers[i].lang == lang {
+            if !config.lsp_servers[i].enabled {
+                return .None
+            }
+            let args_copy: Vec<str> = []
+            for a in config.lsp_servers[i].args {
+                args_copy.push(a.clone())
+            }
+            return .Some(LspServerConfig {
+                lang: config.lsp_servers[i].lang.clone()
+                program: config.lsp_servers[i].program.clone()
+                args: move args_copy
+                enabled: true
+            })
+        }
+    }
+    .None
+}
+
+/// Return the effective (deduplicated, override-resolved) list of all configured LSP entries.
+pub fn EditorConfig.effective_lsp_servers(config: EditorConfig) -> Vec<LspServerConfig> {
+    let seen = Set.new<str>()
+    let out: Vec<LspServerConfig> = []
+    for entry in config.lsp_servers {
+        if !seen.contains(entry.lang) {
+            let _ = seen.insert(entry.lang.clone())
+            // Find the last (highest-priority) definition for this language
+            let last_idx = config.lsp_servers.len()
+            while last_idx > 0 {
+                last_idx = last_idx - 1
+                if config.lsp_servers[last_idx].lang == entry.lang {
+                    let src = config.lsp_servers[last_idx]
+                    let args_copy: Vec<str> = []
+                    for a in src.args {
+                        args_copy.push(a.clone())
+                    }
+                    out.push(LspServerConfig {
+                        lang: src.lang.clone()
+                        program: src.program.clone()
+                        args: move args_copy
+                        enabled: src.enabled
+                    })
+                    break
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn EditorConfig.tab_text(config: EditorConfig) -> str {
@@ -67,6 +157,12 @@ git_gutter = true
 # "C-c s" = "file.save"
 # "C-c t" = "editor.theme"
 # "C-c g" = "project.grep"
+
+# Optional custom language servers (Blood uses `blood lsp` automatically):
+# [lsp.rust]
+# command = ["rust-analyzer"]
+# [lsp.typescript]
+# command = ["typescript-language-server", "--stdio"]
 "#
 }
 
@@ -139,6 +235,177 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
             _ => {}
         }
     }
+
+    if doc.get_table("lsp") is .Some(lsp_val) {
+        match lsp_val {
+            toml.Value.Table { entries } => {
+                for entry in entries {
+                    let enabled = entry.value.get_bool("enabled") ?? true
+                    if entry.value.get_array("command") is .Some(cmd_arr) {
+                        let parts: Vec<str> = []
+                        for item in cmd_arr {
+                            match item {
+                                toml.Value.Str { v } => parts.push(v.clone())
+                                _ => {}
+                            }
+                        }
+                        if !parts.is_empty() {
+                            let prog = parts[0].clone()
+                            let args: Vec<str> = []
+                            let idx: u64 = 1
+                            while idx < parts.len() {
+                                args.push(parts[idx].clone())
+                                idx = idx + 1
+                            }
+                            base.lsp_servers.push(LspServerConfig {
+                                lang: entry.key.clone()
+                                program: move prog
+                                args: move args
+                                enabled: enabled
+                            })
+                        }
+                    } else if !enabled {
+                        base.lsp_servers.push(LspServerConfig {
+                            lang: entry.key.clone()
+                            program: ""
+                            args: []
+                            enabled: false
+                        })
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Locate an executable program on `PATH` (or absolute path / `~/.blood/bin/blood` for Blood).
+pub fn find_program_on_path(program: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if program.is_empty() {
+        return .None
+    }
+    if program.contains("/") {
+        if (std.sys.Fs.exists(program) ?? false) {
+            return .Some(program.clone())
+        }
+        return .None
+    }
+    if program == "blood" {
+        if std.sys.Env.var("HOME") is .Some(home) {
+            let candidate = std.path.join(home, ".blood/bin/blood")
+            if (std.sys.Fs.exists(candidate) ?? false) {
+                return .Some(move candidate)
+            }
+        }
+    }
+    if std.sys.Env.var("PATH") is .Some(path_env) {
+        let dirs = path_env.split(":")
+        for dir in dirs {
+            if !dir.is_empty() {
+                let full = std.path.join(dir, program)
+                if (std.sys.Fs.exists(full) ?? false) {
+                    return .Some(move full)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    "${s}${std.text.repeat(" ", width - s.len())}"
+}
+
+/// Format a Helix-style `--health [LANG]` system & LSP readiness report.
+pub fn format_health_report(filter_lang: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let user_cfg = user_config_path()
+    let user_exists = std.sys.Fs.exists(user_cfg) ?? false
+    let local_exists = std.sys.Fs.exists(".typo.toml") ?? false
+    let loaded = load_layered_config(user_cfg, ".")
+
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("typo 0.4.0 health check\n\n")
+    out.push_str("Config:\n")
+    out.push_str("  User config : ")
+    out.push_str(user_cfg)
+    if user_exists {
+        out.push_str(" (found)\n")
+    } else {
+        out.push_str(" (not created yet — open with C-x ,)\n")
+    }
+    out.push_str("  Local config: .typo.toml ")
+    if local_exists {
+        out.push_str("(found)\n")
+    } else {
+        out.push_str("(not present)\n")
+    }
+    if loaded.warning is .Some(warn) {
+        out.push_str("  Warning     : ")
+        out.push_str(warn)
+        out.push_str("\n")
+    }
+    out.push_str("  Theme       : ")
+    out.push_str(loaded.config.theme)
+    out.push_str("\n")
+
+    let term_env = std.sys.Env.var("TERM") ?? "(unset)"
+    let colorterm = std.sys.Env.var("COLORTERM") ?? "(unset)"
+    out.push_str("  Terminal    : TERM=")
+    out.push_str(term_env)
+    out.push_str(", COLORTERM=")
+    out.push_str(colorterm)
+    out.push_str("\n\n")
+
+    out.push_str("Language Servers (override via [lsp.<lang>] in config.toml):\n")
+    out.push_str("  ")
+    out.push_str(pad_right("Language", 14))
+    out.push_str(pad_right("Command", 34))
+    out.push_str("Status\n")
+    out.push_str("  ")
+    out.push_str(std.text.repeat("─", 74))
+    out.push_str("\n")
+
+    let servers = loaded.config.effective_lsp_servers()
+    let shown: u64 = 0
+    for srv in servers {
+        let matches = match filter_lang {
+            .Some(fl) => srv.lang == fl
+            .None => true
+        }
+        if matches {
+            shown = shown + 1
+            let cmd_label = if !srv.enabled {
+                "(disabled)"
+            } else if srv.args.is_empty() {
+                srv.program.clone()
+            } else {
+                "${srv.program} ${std.text.join(srv.args, " ")}"
+            }
+            let status_str = if !srv.enabled {
+                "- disabled in config"
+            } else {
+                match find_program_on_path(srv.program) {
+                    .Some(resolved) => "✓ ${resolved}"
+                    .None => "✗ '${srv.program}' not found on PATH"
+                }
+            }
+            out.push_str("  ")
+            out.push_str(pad_right(srv.lang, 14))
+            out.push_str(pad_right(cmd_label, 34))
+            out.push_str(status_str)
+            out.push_str("\n")
+        }
+    }
+    if shown == 0 {
+        if filter_lang is .Some(fl) {
+            out.push_str("  No language server configured for '${fl}' (add [lsp.${fl}] in config.toml)\n")
+        }
+    }
+
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Parse a standalone `config.toml` document into `EditorConfig`.

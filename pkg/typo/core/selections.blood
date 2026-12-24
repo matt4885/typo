@@ -342,3 +342,265 @@ pub fn move_word_backward(s: Selections, r: Rope) -> Selections {
     }
     Selections.normalize(move out, s.primary)
 }
+
+priv fn scalar_at(r: Rope, pos: u64) -> u32 {
+    let b0 = r.byte_at(pos) ?? 0u8
+    if b0 < 128u8 {
+        return b0.to_u32()
+    }
+    let next = r.next_char_boundary(pos)
+    let s = r.slice(pos, next) ?? ""
+    for ch in s.chars() {
+        return ch
+    }
+    0u32
+}
+
+priv fn is_sentence_terminator(ch: u32) -> bool {
+    ch == 46u32         // .
+        || ch == 63u32  // ?
+        || ch == 33u32  // !
+        || ch == 8230u32 // …
+        || ch == 8253u32 // ‽
+}
+
+priv fn is_sentence_closer(ch: u32) -> bool {
+    ch == 93u32          // ]
+        || ch == 41u32   // )
+        || ch == 34u32   // "
+        || ch == 39u32   // '
+        || ch == 125u32  // }
+        || ch == 8221u32 // ”
+        || ch == 8217u32 // ’
+        || ch == 187u32  // »
+        || ch == 8250u32 // ›
+}
+
+priv fn is_horiz_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_blank_line(r: Rope, line: u64) -> bool {
+    let start = r.line_to_byte(line) ?? 0
+    let end = r.line_end_byte(line) ?? start
+    let pos = start
+    while pos < end {
+        let b = r.byte_at(pos) ?? 0u8
+        if !is_horiz_ws(b) {
+            return false
+        }
+        pos = pos + 1
+    }
+    true
+}
+
+priv fn skip_horiz_ws(r: Rope, start: u64, end: u64) -> u64 {
+    let pos = start
+    while pos < end {
+        let b = r.byte_at(pos) ?? 0u8
+        if !is_horiz_ws(b) {
+            break
+        }
+        pos = pos + 1
+    }
+    pos
+}
+
+priv fn has_non_ws_in_range(r: Rope, start: u64, end: u64) -> bool {
+    let pos = start
+    while pos < end {
+        let b = r.byte_at(pos) ?? 0u8
+        if !is_ws_byte(b) {
+            return true
+        }
+        pos = pos + 1
+    }
+    false
+}
+
+/// If `pos` is a sentence-ending terminator (followed by optional closing delimiters and then
+/// whitespace or EOF), return `(punc_end, sep_end)` where `punc_end` is immediately after the
+/// punctuation + closers and `sep_end` is after all following whitespace.
+priv fn match_sentence_end_at(r: Rope, pos: u64) -> Option<(u64, u64)> {
+    let len = r.byte_len()
+    if pos >= len {
+        return .None
+    }
+    let ch = scalar_at(r, pos)
+    if !is_sentence_terminator(ch) {
+        return .None
+    }
+    let p = r.next_char_boundary(pos)
+    while p < len {
+        let next_ch = scalar_at(r, p)
+        if !is_sentence_closer(next_ch) {
+            break
+        }
+        p = r.next_char_boundary(p)
+    }
+    let punc_end = p
+    if punc_end < len {
+        let after = r.byte_at(punc_end) ?? 0u8
+        if !is_ws_byte(after) {
+            return .None
+        }
+    }
+    let sep = punc_end
+    while sep < len {
+        let b = r.byte_at(sep) ?? 0u8
+        if !is_ws_byte(b) {
+            break
+        }
+        sep = sep + 1
+    }
+    .Some((punc_end, sep))
+}
+
+/// Compute Emacs `start-of-paragraph-text` strictly preceding `cur` (when `cur > 0`).
+priv fn paragraph_text_start_before(r: Rope, cur: u64) -> u64 {
+    let len = r.byte_len()
+    let line = r.byte_to_line(cur) ?? 0
+    let search_line = line
+    if !is_blank_line(r, line) {
+        let top = line
+        while top > 0 && !is_blank_line(r, top - 1) {
+            top = top - 1
+        }
+        let line_start = r.line_to_byte(top) ?? 0
+        let line_end = r.line_end_byte(top) ?? len
+        let first_non_ws = skip_horiz_ws(r, line_start, line_end)
+        if first_non_ws < cur {
+            return first_non_ws
+        }
+        if top == 0 {
+            return 0
+        }
+        search_line = top - 1
+    }
+    while is_blank_line(r, search_line) {
+        if search_line == 0 {
+            return 0
+        }
+        search_line = search_line - 1
+    }
+    let top = search_line
+    while top > 0 && !is_blank_line(r, top - 1) {
+        top = top - 1
+    }
+    let line_start = r.line_to_byte(top) ?? 0
+    let line_end = r.line_end_byte(top) ?? len
+    skip_horiz_ws(r, line_start, line_end)
+}
+
+/// Emacs `forward-sentence` (`M-e`): move forward to the end of the current or next sentence,
+/// stopping at paragraph boundaries (blank lines).
+pub fn sentence_forward_from(r: Rope, offset: u64) -> u64 {
+    let len = r.byte_len()
+    if len == 0 || offset >= len {
+        return len
+    }
+    let cur = offset
+    let lc = r.line_count()
+    let line = r.byte_to_line(cur) ?? 0
+
+    let search_start = cur
+    let par_end = len
+
+    if is_blank_line(r, line) {
+        let p_start = line
+        while p_start < lc && is_blank_line(r, p_start) {
+            p_start = p_start + 1
+        }
+        if p_start >= lc {
+            return len
+        }
+        let p_end = p_start
+        while p_end + 1 < lc && !is_blank_line(r, p_end + 1) {
+            p_end = p_end + 1
+        }
+        search_start = r.line_to_byte(p_start) ?? cur
+        par_end = r.line_end_byte(p_end) ?? len
+    } else {
+        let p_end = line
+        while p_end + 1 < lc && !is_blank_line(r, p_end + 1) {
+            p_end = p_end + 1
+        }
+        par_end = r.line_end_byte(p_end) ?? len
+
+        if cur >= par_end || !has_non_ws_in_range(r, cur, par_end) {
+            let next_line = p_end + 1
+            while next_line < lc && is_blank_line(r, next_line) {
+                next_line = next_line + 1
+            }
+            if next_line < lc {
+                let next_end = next_line
+                while next_end + 1 < lc && !is_blank_line(r, next_end + 1) {
+                    next_end = next_end + 1
+                }
+                search_start = r.line_to_byte(next_line) ?? cur
+                par_end = r.line_end_byte(next_end) ?? len
+            } else {
+                return par_end
+            }
+        }
+    }
+
+    let pos = search_start
+    while pos < par_end {
+        if match_sentence_end_at(r, pos) is .Some(m) {
+            let punc_end = m.0
+            if punc_end > cur {
+                return if punc_end <= par_end { punc_end } else { par_end }
+            }
+        }
+        pos = r.next_char_boundary(pos)
+    }
+    par_end
+}
+
+/// Emacs `backward-sentence` (`M-a`): move backward to the start of the current or previous
+/// sentence, respecting paragraph boundaries (blank lines).
+pub fn sentence_backward_from(r: Rope, offset: u64) -> u64 {
+    if offset == 0 {
+        return 0
+    }
+    let len = r.byte_len()
+    let cur = if offset > len { len } else { offset }
+    if cur == 0 {
+        return 0
+    }
+    let par_beg = paragraph_text_start_before(r, cur)
+    let pos = cur
+    while pos > par_beg {
+        pos = r.prev_char_boundary(pos)
+        if match_sentence_end_at(r, pos) is .Some(m) {
+            let sep_end = m.1
+            if sep_end < cur {
+                return sep_end
+            }
+        }
+    }
+    par_beg
+}
+
+pub fn move_sentence_forward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let next = sentence_forward_from(r, sel.head)
+        out.push(move_sel_head(sel, next, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_sentence_backward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let prev = sentence_backward_from(r, sel.head)
+        out.push(move_sel_head(sel, prev, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}

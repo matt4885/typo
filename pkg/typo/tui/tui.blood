@@ -275,13 +275,14 @@ pub fn MouseTracker.resolve_pane_mouse(
 pub fn status_line_text(status: typo.proto.StatusModel) -> str {
     let dirty_mark = if status.dirty { " *" } else { "" }
     let branch_part = if status.git_branch.is_empty() { "" } else { "  [git:${status.git_branch}]" }
+    let lsp_part = if status.lsp_status.is_empty() { "" } else { "  [${status.lsp_status}]" }
     let sel_part = if status.selection_count > 1 {
         "  ${status.selection_count} sels"
     } else {
         ""
     }
     let msg_part = if status.message.is_empty() { "" } else { "  |  ${status.message}" }
-    " ${status.buffer_name}${dirty_mark}${branch_part}  [${status.mode_name}]${sel_part}  ${status.cursor.line}:${status.cursor.col}${msg_part}"
+    " ${status.buffer_name}${dirty_mark}${branch_part}${lsp_part}  [${status.mode_name}]${sel_part}  ${status.cursor.line}:${status.cursor.col}${msg_part}"
 }
 
 priv fn safe_span_text(s: str) -> str {
@@ -312,6 +313,15 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
             foreground: palette.search_fg
             background: palette.search_bg
             bold: true
+        }
+        typo.proto.SpanKind.DiagError => tui.Style {
+            foreground: palette.deletion
+            underline: true
+            bold: true
+        }
+        typo.proto.SpanKind.DiagWarning => tui.Style {
+            foreground: palette.parameter
+            underline: true
         }
         typo.proto.SpanKind.PrimaryCursor => tui.Style {
             foreground: palette.cursor_fg
@@ -369,11 +379,20 @@ priv fn draw_pane(
             for line in pane.lines {
                 v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8 }) { mut v =>
                     if show_git_gutter {
-                        let (g_glyph, g_color) = match line.gutter {
-                            typo.proto.GutterMark.None => (" ", palette.gutter_fg)
-                            typo.proto.GutterMark.Added => ("▎", palette.addition)
-                            typo.proto.GutterMark.Modified => ("▎", palette.parameter)
-                            typo.proto.GutterMark.Deleted => ("▁", palette.deletion)
+                        let (g_glyph, g_color) = if line.diag != .None {
+                            match line.diag {
+                                typo.proto.DiagSeverity.Error => ("●", palette.deletion)
+                                typo.proto.DiagSeverity.Warning => ("▲", palette.parameter)
+                                typo.proto.DiagSeverity.Info | typo.proto.DiagSeverity.Hint => ("i", palette.info)
+                                typo.proto.DiagSeverity.None => (" ", palette.gutter_fg)
+                            }
+                        } else {
+                            match line.gutter {
+                                typo.proto.GutterMark.None => (" ", palette.gutter_fg)
+                                typo.proto.GutterMark.Added => ("▎", palette.addition)
+                                typo.proto.GutterMark.Modified => ("▎", palette.parameter)
+                                typo.proto.GutterMark.Deleted => ("▁", palette.deletion)
+                            }
                         }
                         v.text(g_glyph, tui.TextOptions { width: .Fixed { cells: 1 }, foreground: g_color })
                     }

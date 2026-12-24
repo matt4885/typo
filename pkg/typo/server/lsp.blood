@@ -1,0 +1,693 @@
+namespace typo.server
+
+pub const MAX_LSP_FRAME_BYTES: u64 = 16777216
+
+pub struct Diagnostic {
+    pub uri: str
+    pub path: str
+    pub start_line: u64
+    pub start_col_u16: u64
+    pub end_line: u64
+    pub end_col_u16: u64
+    pub severity: typo.proto.DiagSeverity
+    pub message: str
+    pub source: str
+}
+
+pub enum LspFrameDecode {
+    NeedMore
+    Message { body: str, consumed: u64 }
+    Malformed
+}
+
+pub enum LspIncoming {
+    InitializeResult { server_name: str, supports_pull_diagnostics: bool }
+    PublishDiagnostics { uri: str, diagnostics: Vec<Diagnostic> }
+    ServerRequest { id_json: str, method: str }
+    Response { id: u64, result_json: str }
+    ErrorResponse { id: u64, message: str }
+    Other
+}
+
+/// Sync events emitted purely by `Session` whenever buffers are opened, edited, saved, or closed.
+pub enum LspDocSync {
+    DidOpen { lang: str, path: str, version: u64, text: str }
+    DidChange { lang: str, path: str, version: u64, text: str }
+    DidSave { lang: str, path: str }
+    DidClose { lang: str, path: str }
+    RestartRequested { lang: str }
+}
+
+/// Commands pushed to the background `run_lsp_actor` task.
+pub enum LspOutgoing {
+    RawJson(str)
+    PullDiagnostics { uri: str }
+    Shutdown
+}
+
+/// Events pushed from the background `run_lsp_actor` task back to the UI / Session loop.
+pub enum LspEvent {
+    Ready { lang: str, server_name: str }
+    Diagnostics { lang: str, uri: str, path: str, diagnostics: Vec<Diagnostic> }
+    Exited { lang: str, reason: str }
+}
+
+// --- Content-Length JSON-RPC framing ---
+
+pub fn lsp_frame_json(body: str, mut out: std.bytes.Bytes) {
+    out.push_str("Content-Length: ")
+    out.push_u64(body.len())
+    out.push_str("\r\n\r\n")
+    out.push_str(body)
+}
+
+priv fn find_header_end(bytes: [u8]) -> Option<u64> {
+    let n = bytes.len()
+    if n < 4 {
+        return .None
+    }
+    let i: u64 = 0
+    while i + 3 < n {
+        if bytes[i] == 13u8 && bytes[i + 1] == 10u8 && bytes[i + 2] == 13u8 && bytes[i + 3] == 10u8 {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn parse_content_length(header_text: str) -> Option<u64> {
+    let lines = header_text.lines()
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.len() >= 15 {
+            // Case-insensitive check for "Content-Length:"
+            let colon = try { trimmed.find(":")? } catch { NotFound => 0u64 }
+            if colon == 14 {
+                let name: view str = trimmed[0..14]
+                if name == "Content-Length" || name == "content-length" {
+                    let val_v: view str = trimmed[15..trimmed.len()]
+                    let val_buf = std.bytes.Bytes.with_capacity(val_v.len())
+                    val_buf.push_str(val_v)
+                    let val_str = std.text.from_utf8_lossy(val_buf.view_of()).trim()
+                    return try { .Some(std.num.parse_u64(val_str)?) } catch {
+                        std.Malformed { .. } | std.Overflow { .. } => .None
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn try_decode_lsp_frame(bytes: [u8]) -> LspFrameDecode {
+    let hdr_end = match find_header_end(bytes) {
+        .Some(pos) => pos
+        .None => return .NeedMore
+    }
+    let hdr_str = std.text.from_utf8_lossy(bytes[0..hdr_end])
+    let content_len = match parse_content_length(hdr_str) {
+        .Some(n) => n
+        .None => return .Malformed
+    }
+    if content_len > MAX_LSP_FRAME_BYTES {
+        return .Malformed
+    }
+    let body_start = hdr_end + 4
+    let total = body_start + content_len
+    if bytes.len() < total {
+        return .NeedMore
+    }
+    let body = std.text.from_utf8_lossy(bytes[body_start..total])
+    .Message { body: move body, consumed: total }
+}
+
+// --- File URI helpers ---
+
+pub fn path_to_file_uri(abs_path: str) -> str {
+    let norm = std.path.normalize(abs_path)
+    let out = std.bytes.Bytes.with_capacity(norm.len() + 16)
+    out.push_str("file://")
+    if !norm.starts_with("/") {
+        out.push_byte(47u8)
+    }
+    let i: u64 = 0
+    let n = norm.len()
+    while i < n {
+        let b = norm.byte(i)
+        if b == 32u8 {
+            out.push_str("%20")
+        } else if b == 35u8 {
+            out.push_str("%23")
+        } else if b == 37u8 {
+            out.push_str("%25")
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+pub fn file_uri_to_path(uri: str) -> str {
+    let stripped = if uri.starts_with("file://") {
+        uri.strip_prefix("file://") ?? uri
+    } else {
+        uri.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(stripped.len())
+    let i: u64 = 0
+    let n = stripped.len()
+    while i < n {
+        let b = stripped.byte(i)
+        if b == 37u8 && i + 2 < n {
+            if hex_val(stripped.byte(i + 1)) is .Some(hi) {
+                if hex_val(stripped.byte(i + 2)) is .Some(lo) {
+                    out.push_byte((hi << 4u8) | lo)
+                    i = i + 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn resolve_abs_path(cwd: str, path: str) -> str {
+    if path.starts_with("/") {
+        std.path.normalize(path)
+    } else if cwd.is_empty() {
+        std.path.normalize(path)
+    } else {
+        std.path.normalize(std.path.join(cwd, path))
+    }
+}
+
+pub fn relativize_to_root(cwd: str, abs_path: str) -> str {
+    let norm_abs = std.path.normalize(abs_path)
+    let norm_cwd = std.path.normalize(cwd)
+    if !norm_cwd.is_empty() && norm_abs.starts_with(norm_cwd) {
+        let rest = norm_abs.strip_prefix(norm_cwd) ?? norm_abs
+        if rest.starts_with("/") {
+            return rest.strip_prefix("/") ?? rest
+        }
+        return rest
+    }
+    norm_abs
+}
+
+// --- JSON-RPC message builders ---
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+pub fn build_initialize_json(id: u64, root_uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(320)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":")
+    push_json_str(mut out, root_uri)
+    out.push_str(",\"capabilities\":{\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{\"dynamicRegistration\":false}}}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_document_diagnostic_json(id: u64, uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(160)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"textDocument/diagnostic\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_initialized_json() -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+}
+
+pub fn build_did_open_json(uri: str, lang_id: str, version: u64, text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 192)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str(",\"languageId\":")
+    push_json_str(mut out, lang_id)
+    out.push_str(",\"version\":")
+    out.push_u64(version)
+    out.push_str(",\"text\":")
+    push_json_str(mut out, text)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_did_change_json(uri: str, version: u64, text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 160)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str(",\"version\":")
+    out.push_u64(version)
+    out.push_str("},\"contentChanges\":[{\"text\":")
+    push_json_str(mut out, text)
+    out.push_str("}]}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_did_save_json(uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_did_close_json(uri: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":")
+    push_json_str(mut out, uri)
+    out.push_str("}}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_shutdown_json(id: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_u64(id)
+    out.push_str(",\"method\":\"shutdown\",\"params\":null}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn build_null_response_json(id_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"result\":null}"
+}
+
+pub fn build_exit_json() -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}"
+}
+
+// --- Incoming LSP JSON parser ---
+
+priv fn severity_from_u64(n: u64) -> typo.proto.DiagSeverity {
+    if n == 1 { return .Error }
+    if n == 2 { return .Warning }
+    if n == 3 { return .Info }
+    if n == 4 { return .Hint }
+    .Error
+}
+
+priv fn parse_diagnostic_item(val: std.json.Value, uri: str, rel_path: str) -> Option<Diagnostic> {
+    let message = match val.get_view("message") {
+        .Some(mv) => mv.as_str() ?? ""
+        .None => return .None
+    }
+    let sev_num: u64 = match val.get_view("severity") {
+        .Some(sv) => sv.as_u64() ?? 1
+        .None => 1
+    }
+    let source = match val.get_view("source") {
+        .Some(src_v) => src_v.as_str() ?? ""
+        .None => ""
+    }
+    let start_line: u64 = 0
+    let start_col: u64 = 0
+    let end_line: u64 = 0
+    let end_col: u64 = 0
+    if val.get_view("range") is .Some(range_v) {
+        if range_v.get_view("start") is .Some(st) {
+            if st.get_view("line") is .Some(lv) { start_line = lv.as_u64() ?? 0 }
+            if st.get_view("character") is .Some(cv) { start_col = cv.as_u64() ?? 0 }
+        }
+        if range_v.get_view("end") is .Some(en) {
+            if en.get_view("line") is .Some(lv) { end_line = lv.as_u64() ?? start_line }
+            if en.get_view("character") is .Some(cv) { end_col = cv.as_u64() ?? start_col }
+        }
+    }
+    .Some(Diagnostic {
+        uri: uri.clone()
+        path: rel_path.clone()
+        start_line: start_line
+        start_col_u16: start_col
+        end_line: end_line
+        end_col_u16: end_col
+        severity: severity_from_u64(sev_num)
+        message: move message
+        source: move source
+    })
+}
+
+pub fn parse_lsp_incoming(body: str, workspace_abs: str) -> LspIncoming {
+    let root_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(body)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let root = match move root_opt {
+        .Some(v) => v
+        .None => return .Other
+    }
+
+    // Notification or server-to-client request with "method"
+    if root.get_view("method") is .Some(mv) {
+        let method = mv.as_str() ?? ""
+        // Server-to-client request (has both `id` and `method`, e.g. `client/registerCapability`)
+        if root.get_view("id") is .Some(idv) {
+            return .ServerRequest { id_json: idv.encode(), method: move method }
+        }
+        if method == "textDocument/publishDiagnostics" {
+            if root.get_view("params") is .Some(params) {
+                let uri = match params.get_view("uri") {
+                    .Some(uv) => uv.as_str() ?? ""
+                    .None => ""
+                }
+                let abs_p = file_uri_to_path(uri)
+                let rel_p = relativize_to_root(workspace_abs, abs_p)
+                let diags: Vec<Diagnostic> = []
+                if params.get_view("diagnostics") is .Some(d_arr) {
+                    let count = d_arr.len()
+                    let i: u64 = 0
+                    while i < count {
+                        if d_arr.at_view(i) is .Some(item) {
+                            if parse_diagnostic_item(item, uri, rel_p) is .Some(d) {
+                                diags.push(move d)
+                            }
+                        }
+                        i = i + 1
+                    }
+                }
+                return .PublishDiagnostics { uri: move uri, diagnostics: move diags }
+            }
+        }
+        return .Other
+    }
+
+    // Response with "id"
+    if root.get_view("id") is .Some(idv) {
+        let id = idv.as_u64() ?? 0
+        if root.get_view("error") is .Some(errv) {
+            let msg = match errv.get_view("message") {
+                .Some(emv) => emv.as_str() ?? "LSP error"
+                .None => "LSP error"
+            }
+            return .ErrorResponse { id: id, message: move msg }
+        }
+        if id == 1 {
+            let server_name = "lsp"
+            let pull_diag = false
+            if root.get_view("result") is .Some(resv) {
+                if resv.get_view("serverInfo") is .Some(siv) {
+                    if siv.get_view("name") is .Some(nv) {
+                        server_name = nv.as_str() ?? "lsp"
+                    }
+                }
+                if resv.get_view("capabilities") is .Some(capv) {
+                    if capv.get_view("diagnosticProvider") is .Some(dpv) {
+                        if !dpv.is_null() {
+                            pull_diag = true
+                        }
+                    }
+                }
+            }
+            return .InitializeResult { server_name: move server_name, supports_pull_diagnostics: pull_diag }
+        }
+        if root.get_view("result") is .Some(resv) {
+            return .Response { id: id, result_json: resv.encode() }
+        }
+    }
+    .Other
+}
+
+// --- Background LSP child process actor ---
+
+pub fn resolve_lsp_program(spec: LspServerConfig) -> str needs { std.sys.Fs, std.sys.Env } {
+    if spec.program == "blood" {
+        if std.sys.Env.var("HOME") is .Some(home) {
+            let candidate = std.path.join(home, ".blood/bin/blood")
+            if (std.sys.Fs.exists(candidate) ?? false) {
+                return candidate
+            }
+        }
+    }
+    spec.program.clone()
+}
+
+priv fn consume_lsp_prefix(mut rx: std.bytes.Bytes, consumed: u64) {
+    if consumed == 0 {
+        return
+    }
+    let total = rx.len()
+    if consumed >= total {
+        rx.clear()
+        return
+    }
+    let rem = total - consumed
+    let next = std.bytes.Bytes.with_capacity(rem)
+    next.push_bytes(rx.view_of()[consumed..total])
+    rx = move next
+}
+
+priv fn write_lsp_framed(mut child: std.sys.IoChild, json_body: str) -> bool {
+    let frame = std.bytes.Bytes.with_capacity(json_body.len() + 32)
+    lsp_frame_json(json_body, mut frame)
+    try {
+        child.write_all(frame.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn parse_pull_diagnostics_result(result_json: str, uri: str, workspace_abs: str) -> Vec<Diagnostic> {
+    let diags: Vec<Diagnostic> = []
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    if val_opt is .Some(val) {
+        let abs_p = file_uri_to_path(uri)
+        let rel_p = relativize_to_root(workspace_abs, abs_p)
+        if val.get_view("items") is .Some(items_v) {
+            let count = items_v.len()
+            let i: u64 = 0
+            while i < count {
+                if items_v.at_view(i) is .Some(item) {
+                    if parse_diagnostic_item(item, uri, rel_p) is .Some(d) {
+                        diags.push(move d)
+                    }
+                }
+                i = i + 1
+            }
+        }
+    }
+    diags
+}
+
+/// Spawn and drive a language server child process over piped stdio until `LspOutgoing.Shutdown`
+/// or channel close, delivering parsed `LspEvent`s onto `events_tx` and invoking `on_wake` to wake UI.
+pub fn run_lsp_actor(
+    lang: str,
+    program: str,
+    move args: Vec<str>,
+    workspace_abs: str,
+    to_lsp_ch: std.sync.Channel<LspOutgoing>,
+    events_tx: std.sync.Sink<LspEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.cwd = workspace_abs.clone()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    let child_opt: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let child = match move child_opt {
+        .Some(c) => c
+        .None => {
+            let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "Failed to spawn ${program}" })
+            on_wake()
+            return
+        }
+    }
+    defer std.sys.IoChild.abort(move child)
+
+    let root_uri = path_to_file_uri(workspace_abs)
+    let init_json = build_initialize_json(1, root_uri)
+    if !write_lsp_framed(mut child, init_json) {
+        let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "Failed writing initialize" })
+        on_wake()
+        return
+    }
+
+    let initialized = false
+    let supports_pull = false
+    let next_req_id: u64 = 2
+    let pending_outbound: Vec<LspOutgoing> = []
+    let pending_diag_reqs = Map.new<u64, str>()
+    let rx = std.bytes.Bytes.with_capacity(8192)
+    let running = true
+
+    while running {
+        // Drain outbound commands from the editor
+        loop {
+            match to_lsp_ch.try_recv() {
+                .Ok(LspOutgoing.RawJson(body)) => {
+                    if initialized {
+                        if !write_lsp_framed(mut child, body) {
+                            running = false
+                            break
+                        }
+                    } else {
+                        pending_outbound.push(LspOutgoing.RawJson(move body))
+                    }
+                }
+                .Ok(LspOutgoing.PullDiagnostics { uri }) => {
+                    if initialized {
+                        if supports_pull {
+                            let req_id = next_req_id
+                            next_req_id = next_req_id + 1
+                            pending_diag_reqs.insert(req_id, uri.clone())
+                            let req_json = build_document_diagnostic_json(req_id, uri)
+                            if !write_lsp_framed(mut child, req_json) {
+                                running = false
+                                break
+                            }
+                        }
+                    } else {
+                        pending_outbound.push(LspOutgoing.PullDiagnostics { uri: move uri })
+                    }
+                }
+                .Ok(LspOutgoing.Shutdown) => {
+                    let _ = write_lsp_framed(mut child, build_shutdown_json(999999))
+                    let _ = write_lsp_framed(mut child, build_exit_json())
+                    child.close_stdin()
+                    running = false
+                    break
+                }
+                .Err(std.sync.TryRecvError.Empty) => break
+                .Err(std.sync.TryRecvError.Closed) => {
+                    let _ = write_lsp_framed(mut child, build_shutdown_json(999999))
+                    let _ = write_lsp_framed(mut child, build_exit_json())
+                    child.close_stdin()
+                    running = false
+                    break
+                }
+            }
+        }
+        if !running {
+            break
+        }
+
+        // Wait up to 20ms for LSP stdout bytes
+        let got = try {
+            child.read_stdout_within(mut rx, 20000000u64)?
+        } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+
+        // Decode all complete Content-Length frames received so far
+        loop {
+            match try_decode_lsp_frame(rx.view_of()) {
+                LspFrameDecode.NeedMore => break
+                LspFrameDecode.Malformed => {
+                    rx.clear()
+                    break
+                }
+                LspFrameDecode.Message { body, consumed } => {
+                    consume_lsp_prefix(mut rx, consumed)
+                    match parse_lsp_incoming(body, workspace_abs) {
+                        LspIncoming.InitializeResult { server_name, supports_pull_diagnostics } => {
+                            initialized = true
+                            supports_pull = supports_pull_diagnostics
+                            let _ = write_lsp_framed(mut child, build_initialized_json())
+                            for queued in move pending_outbound {
+                                match move queued {
+                                    LspOutgoing.RawJson(qbody) => {
+                                        let _ = write_lsp_framed(mut child, qbody)
+                                    }
+                                    LspOutgoing.PullDiagnostics { uri } => {
+                                        if supports_pull {
+                                            let req_id = next_req_id
+                                            next_req_id = next_req_id + 1
+                                            pending_diag_reqs.insert(req_id, uri.clone())
+                                            let _ = write_lsp_framed(mut child, build_document_diagnostic_json(req_id, uri))
+                                        }
+                                    }
+                                    LspOutgoing.Shutdown => {}
+                                }
+                            }
+                            pending_outbound = []
+                            let _ = events_tx.try_send(LspEvent.Ready {
+                                lang: lang.clone()
+                                server_name: move server_name
+                            })
+                            on_wake()
+                        }
+                        LspIncoming.PublishDiagnostics { uri, diagnostics } => {
+                            let abs_p = file_uri_to_path(uri)
+                            let rel_p = relativize_to_root(workspace_abs, abs_p)
+                            let _ = events_tx.try_send(LspEvent.Diagnostics {
+                                lang: lang.clone()
+                                uri: move uri
+                                path: move rel_p
+                                diagnostics: move diagnostics
+                            })
+                            on_wake()
+                        }
+                        LspIncoming.ServerRequest { id_json, method: _ } => {
+                            let _ = write_lsp_framed(mut child, build_null_response_json(id_json))
+                        }
+                        LspIncoming.Response { id, result_json } => {
+                            if pending_diag_reqs.remove(id) is .Some(uri) {
+                                let diags = parse_pull_diagnostics_result(result_json, uri, workspace_abs)
+                                let abs_p = file_uri_to_path(uri)
+                                let rel_p = relativize_to_root(workspace_abs, abs_p)
+                                let _ = events_tx.try_send(LspEvent.Diagnostics {
+                                    lang: lang.clone()
+                                    uri: move uri
+                                    path: move rel_p
+                                    diagnostics: move diags
+                                })
+                                on_wake()
+                            }
+                        }
+                        LspIncoming.ErrorResponse { id, message } => {
+                            let _ = pending_diag_reqs.remove(id)
+                            if id == 1 {
+                                let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: move message })
+                                on_wake()
+                                running = false
+                                break
+                            }
+                        }
+                        LspIncoming.Other => {}
+                    }
+                }
+            }
+        }
+
+        if got == 0 {
+            let exited = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+            if exited.is_some() {
+                let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "LSP process exited" })
+                on_wake()
+                break
+            }
+        }
+    }
+}

@@ -27,6 +27,7 @@ pub enum PickerKind {
     KillRing
     Themes
     GitStatus
+    Diagnostics
 }
 
 pub struct PickerCandidate {

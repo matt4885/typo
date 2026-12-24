@@ -592,3 +592,59 @@ test "C-x , opens/creates config.toml template and C-x C-s auto-reloads settings
         assert session.message.contains("Invalid TOML")
     }
 }
+
+test "config [lsp.<lang>] overrides and --health report" {
+    let raw = "[lsp.typescript]\ncommand = [\"vtsls\", \"--stdio\"]\n\n[lsp.python]\nenabled = false\n"
+    let cfg = parse_config_toml(raw)?
+    if cfg.lsp_for_lang("typescript") is .Some(ts) {
+        assert ts.program == "vtsls"
+        assert ts.args.len() == 1
+        assert ts.args[0] == "--stdio"
+    } else {
+        assert false
+    }
+    assert cfg.lsp_for_lang("python").is_none()
+    assert cfg.lsp_for_lang("blood").is_some()
+}
+
+test "Emacs M-e and M-a sentence navigation, region kill, and M-x discovery" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("prose.txt", "First sentence. Second sentence!\n\nThird sentence?\n")?
+        let session = Session.new()
+        session.open_file("prose.txt")?
+
+        // M-e moves to end of first sentence (15), then second (32), then third (49)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(101)))
+        assert session.layout.panes[0].selections.primary_sel().head == 15
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(101)))
+        assert session.layout.panes[0].selections.primary_sel().head == 32
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(101)))
+        assert session.layout.panes[0].selections.primary_sel().head == 49
+
+        // M-a moves back to start of third (34), then second (16), then first (0)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(97)))
+        assert session.layout.panes[0].selections.primary_sel().head == 34
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(97)))
+        assert session.layout.panes[0].selections.primary_sel().head == 16
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(97)))
+        assert session.layout.panes[0].selections.primary_sel().head == 0
+
+        // C-Space + M-e + C-w kills the first sentence cleanly!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(101)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(119)))
+        assert active_text(session) == " Second sentence!\n\nThird sentence?\n"
+
+        // M-x surfaces Forward sentence with M-e badge
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+        type_chars(mut session, "forward sentence")
+        let snap = session.snapshot()
+        if snap.picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert p.rows[0].label == "Forward sentence"
+            assert p.rows[0].badge == "M-e"
+        } else {
+            assert false
+        }
+    }
+}

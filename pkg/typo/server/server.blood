@@ -60,6 +60,9 @@ pub struct Session {
     pub workspace_root: str
     pub user_config_path: str
     pub git_ctx: GitContext
+    pub diagnostics: Map<str, Vec<Diagnostic>>
+    pub lsp_active_lang: str
+    pub lsp_outbox: Vec<LspDocSync>
     priv next_buffer_id: u64
     priv search: Option<SearchState>
     priv last_search_query: str
@@ -98,6 +101,9 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         workspace_root: "."
         user_config_path: ""
         git_ctx: GitContext.new()
+        diagnostics: Map.new<str, Vec<Diagnostic>>()
+        lsp_active_lang: ""
+        lsp_outbox: []
         next_buffer_id: 3
         search: .None
         last_search_query: ""
@@ -114,6 +120,74 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
 
 pub fn Session.new() -> Session {
     Session.new_with_config(EditorConfig.default_config())
+}
+
+pub fn Session.drain_lsp_outbox(mut s: Session) -> Vec<LspDocSync> {
+    std.mem.take(mut s.lsp_outbox)
+}
+
+priv fn queue_lsp_sync_for_buffer(mut s: Session, bidx: u64, is_open: bool) {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let lang = detect_language(path).mode_name
+    if s.config.lsp_for_lang(lang).is_none() {
+        return
+    }
+    let text = s.buffers[bidx].rope.to_str()
+    let ver = s.buffers[bidx].rev.value + 1
+    if is_open {
+        s.lsp_outbox.push(LspDocSync.DidOpen { lang: move lang, path: move path, version: ver, text: move text })
+    } else {
+        s.lsp_outbox.push(LspDocSync.DidChange { lang: move lang, path: move path, version: ver, text: move text })
+    }
+}
+
+pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].path is .Some(p) {
+            if detect_language(p).mode_name == lang {
+                queue_lsp_sync_for_buffer(mut s, i, true)
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// Apply an asynchronous `LspEvent` delivered by the background LSP actor.
+pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool {
+    match move ev {
+        LspEvent.Ready { lang, server_name } => {
+            s.lsp_active_lang = lang.clone()
+            s.sync_open_buffers_to_lsp(lang)
+            log_message(mut s, "LSP ready: ${server_name} (${s.lsp_active_lang})")
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.Diagnostics { lang: _, uri: _, path, diagnostics } => {
+            let norm = normalize_file_path(path)
+            if diagnostics.is_empty() {
+                let _ = s.diagnostics.remove(norm)
+            } else {
+                s.diagnostics.insert(norm, move diagnostics)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.Exited { lang, reason } => {
+            if s.lsp_active_lang == lang {
+                s.lsp_active_lang = ""
+            }
+            log_message(mut s, "LSP (${lang}) stopped: ${reason}")
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+    }
 }
 
 /// Create a fresh independent client view pointing at the most recently opened user buffer.
@@ -377,6 +451,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     sync_pane_dimensions(mut s)
     ensure_cursor_visible(mut s)
     refresh_visible_git_diffs(mut s)
+    queue_lsp_sync_for_buffer(mut s, s.active_buffer_index(), true)
     s.rev = typo.core.Revision.next(s.rev)
 }
 
@@ -423,6 +498,10 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
     if ok {
         s.buffers[bidx].mark_saved()
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+        let lang = detect_language(target).mode_name
+        if s.config.lsp_for_lang(lang).is_some() {
+            s.lsp_outbox.push(LspDocSync.DidSave { lang: move lang, path: target.clone() })
+        }
         if is_active_config_file(s, target) {
             let reload_msg = reload_config_live(mut s)
             log_message(mut s, "Wrote ${target} — ${reload_msg}")
@@ -718,10 +797,60 @@ priv fn format_trail(keys: Vec<typo.core.KeyEvent>) -> str {
     std.text.join(parts, " ")
 }
 
+priv fn diag_rank(sev: typo.proto.DiagSeverity) -> u8 {
+    match sev {
+        typo.proto.DiagSeverity.None => 0u8
+        typo.proto.DiagSeverity.Hint => 1u8
+        typo.proto.DiagSeverity.Info => 2u8
+        typo.proto.DiagSeverity.Warning => 3u8
+        typo.proto.DiagSeverity.Error => 4u8
+    }
+}
+
+priv fn line_diag_info(
+    s: Session,
+    buf: typo.core.Buffer,
+    line_idx: u64,
+) -> (typo.proto.DiagSeverity, Vec<(u64, u64, typo.proto.DiagSeverity)>) {
+    let max_sev = typo.proto.DiagSeverity.None
+    let ranges: Vec<(u64, u64, typo.proto.DiagSeverity)> = []
+    let path = match buf.path {
+        .Some(p) => normalize_file_path(p)
+        .None => return (max_sev, move ranges)
+    }
+    if s.diagnostics.get_view(path) is .Some(diags) {
+        let line_start = buf.rope.line_to_byte(line_idx) ?? 0
+        let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
+        for d in diags.view_of() {
+            if line_idx >= d.start_line && line_idx <= d.end_line {
+                if diag_rank(d.severity) > diag_rank(max_sev) {
+                    max_sev = d.severity
+                }
+                let lo = if line_idx == d.start_line {
+                    buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: line_idx, col: d.start_col_u16 }) ?? line_start
+                } else {
+                    line_start
+                }
+                let hi = if line_idx == d.end_line {
+                    let raw_hi = buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: line_idx, col: d.end_col_u16 }) ?? line_end
+                    if raw_hi <= lo && lo < line_end { buf.rope.next_grapheme_boundary(lo) } else { raw_hi }
+                } else {
+                    line_end
+                }
+                if lo < hi {
+                    ranges.push((lo, hi, d.severity))
+                }
+            }
+        }
+    }
+    (max_sev, move ranges)
+}
+
 priv fn style_at_cluster(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
+    diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
     cluster_start: u64,
     cluster_end: u64,
 ) -> typo.proto.SpanKind {
@@ -752,7 +881,19 @@ priv fn style_at_cluster(
             return .Selection
         }
     }
-    .Normal
+    let best_diag = typo.proto.DiagSeverity.None
+    for dr in diag_ranges {
+        if cluster_start < dr.1 && cluster_end > dr.0 {
+            if diag_rank(dr.2) > diag_rank(best_diag) {
+                best_diag = dr.2
+            }
+        }
+    }
+    match best_diag {
+        typo.proto.DiagSeverity.Error => .DiagError
+        typo.proto.DiagSeverity.Warning => .DiagWarning
+        _ => .Normal
+    }
 }
 
 priv fn push_styled_piece(
@@ -787,6 +928,8 @@ priv fn build_visible_line_for(
     search: Option<SearchState>,
     line_idx: u64,
     gutter: typo.proto.GutterMark,
+    diag_sev: typo.proto.DiagSeverity,
+    diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
     tones: Vec<ToneSpan>,
     tab_width: u64,
     max_cols: u64,
@@ -811,7 +954,7 @@ priv fn build_visible_line_for(
         let g: view str = text[pos..next]
         let is_tab = g.len() == 1 && g.byte(0) == 9u8
         let w = if is_tab { tw - (col % tw) } else { std.text.grapheme_width(g) }
-        let kind = style_at_cluster(pane, is_active_pane, search, line_start + pos, line_start + next)
+        let kind = style_at_cluster(pane, is_active_pane, search, diag_ranges, line_start + pos, line_start + next)
         let tone = tone_at_byte(tones, pos)
 
         if col + w > win_start {
@@ -840,14 +983,14 @@ priv fn build_visible_line_for(
         pos = next
     }
 
-    let eol_kind = style_at_cluster(pane, is_active_pane, search, line_end, line_end)
+    let eol_kind = style_at_cluster(pane, is_active_pane, search, diag_ranges, line_end, line_end)
     if (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
         && col >= win_start && col < win_end
     {
         push_styled_piece(mut spans, " ", eol_kind, .Plain)
     }
 
-    typo.proto.VisibleLine { line_number: line_idx + 1, gutter: gutter, spans: move spans }
+    typo.proto.VisibleLine { line_number: line_idx + 1, gutter: gutter, diag: diag_sev, spans: move spans }
 }
 
 priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.PaneView {
@@ -880,6 +1023,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         let ltxt = buf.rope.line_str(line_idx) ?? ""
         hl.step_line(ltxt, true, mut tones)
         let gutter = s.git_ctx.cached_mark_at(buf.id.raw, line_idx)
+        let (diag_sev, diag_ranges) = line_diag_info(s, buf, line_idx)
         lines.push(build_visible_line_for(
             buf,
             pane,
@@ -887,6 +1031,8 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             s.search,
             line_idx,
             gutter,
+            diag_sev,
+            diag_ranges,
             tones,
             s.config.tab_width,
             max_cols,
@@ -941,6 +1087,29 @@ priv fn short_tab_label(name: str, all_buffers: Vec<typo.core.Buffer>) -> str {
     } else {
         let parent = parts[parts.len() - 2]
         "${parent}/${base}"
+    }
+}
+
+priv fn build_lsp_status(s: Session) -> str {
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    s.diagnostics.for_each { _, list =>
+        for d in list {
+            if d.severity == .Error {
+                errors = errors + 1
+            } else if d.severity == .Warning {
+                warnings = warnings + 1
+            }
+        }
+    }
+    if s.lsp_active_lang.is_empty() && errors == 0 && warnings == 0 {
+        return ""
+    }
+    let tag = if s.lsp_active_lang.is_empty() { "lsp" } else { "lsp:${s.lsp_active_lang}" }
+    if errors > 0 || warnings > 0 {
+        "${tag} E:${errors} W:${warnings}"
+    } else {
+        tag
     }
 }
 
@@ -1027,6 +1196,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
             dirty: active_buf.is_dirty()
             mode_name: mode_label
             git_branch: s.git_ctx.branch.clone()
+            lsp_status: build_lsp_status(s)
             cursor: typo.core.TextPos { line: line_0 + 1, col: disp_col + 1 }
             selection_count: active_pane.selections.len()
             message: s.message.clone()
@@ -1226,6 +1396,119 @@ priv fn open_kill_ring_picker(mut s: Session) {
     }
     p.refilter()
     s.picker = .Some(move p)
+}
+
+priv fn severity_badge(sev: typo.proto.DiagSeverity) -> str {
+    match sev {
+        typo.proto.DiagSeverity.Error => "[ERR]"
+        typo.proto.DiagSeverity.Warning => "[WARN]"
+        typo.proto.DiagSeverity.Info => "[INFO]"
+        typo.proto.DiagSeverity.Hint => "[HINT]"
+        typo.proto.DiagSeverity.None => ""
+    }
+}
+
+priv fn open_diagnostics_picker(mut s: Session) {
+    let cands: Vec<PickerCandidate> = []
+    s.diagnostics.for_each { path, list =>
+        for d in list {
+            let line1 = d.start_line + 1
+            let badge = severity_badge(d.severity)
+            let label = "${path}:${line1}"
+            cands.push(PickerCandidate {
+                label: move label
+                detail: d.message.clone()
+                badge: move badge
+                search_text: "${path}:${line1} ${d.message}"
+                target_path: .Some(path.clone())
+                target_buffer: .None
+                target_line: line1
+                target_command: .None
+                target_theme: .None
+                kill_index: .None
+                preview_text: .None
+            })
+        }
+    }
+    if cands.is_empty() {
+        s.message = if s.lsp_active_lang.is_empty() {
+            "No LSP diagnostics (no active language server)"
+        } else {
+            "No diagnostics (${s.lsp_active_lang} clean)"
+        }
+        return
+    }
+    let p = PickerState {
+        kind: .Diagnostics
+        title: "Diagnostics (C-c d)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+priv fn jump_diagnostic(mut s: Session, forward: bool) {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => normalize_file_path(p)
+        .None => {
+            s.message = "No diagnostics for unnamed buffer"
+            return
+        }
+    }
+    let items: Vec<(u64, u64, str)> = []
+    if s.diagnostics.get_view(path) is .Some(diags) {
+        for d in diags.view_of() {
+            items.push((d.start_line, d.start_col_u16, d.message.clone()))
+        }
+    }
+    if items.is_empty() {
+        s.message = "No diagnostics in ${path}"
+        return
+    }
+    items.sort_by { a, b =>
+        if a.0 < b.0 { Ordering.Less }
+        else if a.0 > b.0 { Ordering.Greater }
+        else if a.1 < b.1 { Ordering.Less }
+        else if a.1 > b.1 { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    let cur_head = s.layout.panes[pidx].selections.primary_sel().head
+    let cur_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(cur_head) ?? typo.core.TextPos { line: 0, col: 0 }
+
+    let chosen_idx: u64 = if forward {
+        let i: u64 = 0
+        for item in items {
+            if item.0 > cur_u16.line || (item.0 == cur_u16.line && item.1 > cur_u16.col) {
+                break i
+            }
+            i = i + 1
+        } else {
+            0
+        }
+    } else {
+        let best: Option<u64> = .None
+        let i: u64 = 0
+        for item in items {
+            if item.0 < cur_u16.line || (item.0 == cur_u16.line && item.1 < cur_u16.col) {
+                best = .Some(i)
+            }
+            i = i + 1
+        }
+        best ?? (items.len() - 1)
+    }
+    let target_line = items[chosen_idx].0
+    let target_col = items[chosen_idx].1
+    let target_msg = items[chosen_idx].2.clone()
+    let off = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: target_line, col: target_col }) ?? 0
+    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
+    ensure_cursor_visible(mut s)
+    s.message = "[${chosen_idx + 1}/${items.len()}] ${target_msg}"
 }
 
 priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
@@ -1463,6 +1746,7 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
                 s.layout.panes[pidx].selections = s.buffers[bidx].yank(sels, entries[kidx]) ?? sels
                 clamp_sibling_panes(mut s, bid, active_pid)
                 refresh_visible_git_diffs(mut s)
+                queue_lsp_sync_for_buffer(mut s, bidx, false)
                 ensure_cursor_visible(mut s)
             }
             return
@@ -1868,6 +2152,20 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         let msg = reload_config_live(mut s)
         log_message(mut s, msg)
         return
+    } else if name == "lsp.diagnostics" {
+        open_diagnostics_picker(mut s)
+        return
+    } else if name == "lsp.next-diagnostic" {
+        jump_diagnostic(mut s, true)
+        return
+    } else if name == "lsp.prev-diagnostic" {
+        jump_diagnostic(mut s, false)
+        return
+    } else if name == "lsp.restart" {
+        let lang = detect_language(s.buffers[bidx].name).mode_name
+        s.lsp_outbox.push(LspDocSync.RestartRequested { lang: lang.clone() })
+        s.message = "Requested LSP start/restart (${lang})"
+        return
     } else if name == "git.status" {
         open_git_status_picker(mut s)
         return
@@ -1977,6 +2275,12 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.message = ""
     } else if name == "cursor.word-backward" {
         s.layout.panes[pidx].selections = typo.core.move_word_backward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.sentence-forward" {
+        s.layout.panes[pidx].selections = typo.core.move_sentence_forward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.sentence-backward" {
+        s.layout.panes[pidx].selections = typo.core.move_sentence_backward(sels, s.buffers[bidx].rope)
         s.message = ""
     } else if name == "cursor.page-down" {
         let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
@@ -2142,6 +2446,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     if mutated_buffer {
         clamp_sibling_panes(mut s, active_bid, active_pid)
         refresh_visible_git_diffs(mut s)
+        queue_lsp_sync_for_buffer(mut s, bidx, false)
     }
     ensure_cursor_visible(mut s)
 }
@@ -2196,6 +2501,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
                     clamp_sibling_panes(mut s, bid, active_pid)
                     refresh_visible_git_diffs(mut s)
+                    queue_lsp_sync_for_buffer(mut s, bidx, false)
                     s.message = ""
                     ensure_cursor_visible(mut s)
                     return
@@ -2279,6 +2585,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
                 clamp_sibling_panes(mut s, bid, active_pid)
                 refresh_visible_git_diffs(mut s)
+                queue_lsp_sync_for_buffer(mut s, bidx, false)
                 ensure_cursor_visible(mut s)
             }
             s.rev = typo.core.Revision.next(s.rev)

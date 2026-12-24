@@ -1,0 +1,184 @@
+namespace typo.server
+
+test "LSP Content-Length framing round-trip and partial reads" {
+    let body = build_did_save_json("file:///tmp/demo.blood")
+    let buf = std.bytes.Bytes.new()
+    lsp_frame_json(body, mut buf)
+    let raw = buf.view_of()
+
+    match try_decode_lsp_frame(raw[0..10]) {
+        LspFrameDecode.NeedMore => assert true
+        _ => assert false
+    }
+    match try_decode_lsp_frame(raw) {
+        LspFrameDecode.Message { body: decoded, consumed } => {
+            assert consumed == raw.len()
+            assert decoded == body
+        }
+        _ => assert false
+    }
+}
+
+test "LSP URI conversion and publishDiagnostics parser" {
+    let uri = path_to_file_uri("/home/dev/my project/main.blood")
+    assert uri == "file:///home/dev/my%20project/main.blood"
+    assert file_uri_to_path(uri) == "/home/dev/my project/main.blood"
+
+    let json = r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///ws/app/main.blood","diagnostics":[{"range":{"start":{"line":2,"character":4},"end":{"line":2,"character":9}},"severity":1,"source":"blood","message":"unbound_name: foo"}]}}"#
+    match parse_lsp_incoming(json, "/ws") {
+        LspIncoming.PublishDiagnostics { uri: u, diagnostics } => {
+            assert u == "file:///ws/app/main.blood"
+            assert diagnostics.len() == 1
+            assert diagnostics[0].path == "app/main.blood"
+            assert diagnostics[0].start_line == 2
+            assert diagnostics[0].start_col_u16 == 4
+            assert diagnostics[0].end_col_u16 == 9
+            assert diagnostics[0].severity == .Error
+            assert diagnostics[0].message == "unbound_name: foo"
+        }
+        _ => assert false
+    }
+
+    // Server-to-client request (like typescript-language-server's client/registerCapability)
+    let srv_req = r#"{"jsonrpc":"2.0","id":"reg-1","method":"client/registerCapability","params":{}}"#
+    match parse_lsp_incoming(srv_req, "/ws") {
+        LspIncoming.ServerRequest { id_json, method } => {
+            assert id_json == "\"reg-1\""
+            assert method == "client/registerCapability"
+            assert build_null_response_json(id_json) == "{\"jsonrpc\":\"2.0\",\"id\":\"reg-1\",\"result\":null}"
+        }
+        _ => assert false
+    }
+}
+
+test "live blood lsp integration: initialize, live publishDiagnostics, and clean shutdown" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("typo-lsp-test")?
+        defer { std.r#test.TempDir.close(move tmp) ?? () }
+        let root_dir = tmp.path()
+        std.sys.write_text(tmp.join("package.blood")?, "Package {\n    name: \"lspdemo\"\n    version: \"0.1.0\"\n}\n")?
+        let main_path = tmp.join("main.blood")?
+        let bad_src = "namespace lspdemo\npub fn broken() -> u64 {\n    unknown_symbol\n}\n"
+        std.sys.write_text(main_path, bad_src)?
+
+        let cfg = EditorConfig.default_config()
+        let spec = cfg.lsp_for_lang("blood") ?? LspServerConfig { lang: "blood", program: "blood", args: [] }
+        let prog = resolve_lsp_program(spec)
+        let args = spec.args
+
+        let to_lsp = std.sync.Channel.new<LspOutgoing>(16)
+        defer std.sync.Channel.release(move to_lsp)
+        let from_lsp = std.sync.Channel.new<LspEvent>(32)
+        defer std.sync.Channel.release(move from_lsp)
+        let from_tx = from_lsp.sink()
+        defer std.sync.Sink.release(move from_tx)
+
+        let prog_ch = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move prog_ch)
+        let _ = prog_ch.try_send(move prog)
+        let args_ch = std.sync.Channel.new<Vec<str>>(1)
+        defer std.sync.Channel.release(move args_ch)
+        let _ = args_ch.try_send(move args)
+        let root_ch = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move root_ch)
+        let _ = root_ch.try_send(root_dir.clone())
+
+        scope {
+            let actor = fork {
+                let p = prog_ch.recv() ?? "blood"
+                let a = args_ch.recv() ?? []
+                let r = root_ch.recv() ?? "."
+                let tx = from_tx.share()
+                defer std.sync.Sink.release(move tx)
+                run_lsp_actor("blood", p, move a, r, to_lsp, tx) {}
+            }
+            defer std.tasks.Task.join_ok(move actor)
+
+            let ev = from_lsp.recv()?
+            match ev {
+                LspEvent.Ready { lang, server_name: _ } => assert lang == "blood"
+                _ => assert false
+            }
+
+            // Send didOpen for main.blood containing an unbound symbol -> receive real Diagnostics!
+            let uri = path_to_file_uri(main_path)
+            let did_open = build_did_open_json(uri, "blood", 1, bad_src)
+            let _ = to_lsp.send(LspOutgoing.RawJson(move did_open))
+
+            let diag_ev = from_lsp.recv()?
+            match diag_ev {
+                LspEvent.Diagnostics { lang, uri: _, path: _, diagnostics } => {
+                    assert lang == "blood"
+                    assert diagnostics.len() >= 1
+                    assert diagnostics[0].severity == .Error
+                    assert diagnostics[0].message.contains("unknown_symbol")
+                }
+                _ => assert false
+            }
+
+            let _ = to_lsp.send(LspOutgoing.Shutdown)
+        }
+    }
+}
+
+test "Session LSP diagnostics: gutter severity, underline spans, status badge, C-c d picker, and M-g n/p jumps" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("bad.blood", "namespace bad\npub fn f() -> u64 {\n    missing_var\n}\n")?
+        let session = Session.new()
+        session.open_file("bad.blood")?
+        assert session.drain_lsp_outbox().len() == 1
+
+        let _ = session.apply_lsp_event(LspEvent.Ready { lang: "blood", server_name: "blood-lsp" })
+        let diags: Vec<Diagnostic> = []
+        diags.push(Diagnostic {
+            uri: "file:///ws/bad.blood"
+            path: "bad.blood"
+            start_line: 2
+            start_col_u16: 4
+            end_line: 2
+            end_col_u16: 15
+            severity: .Error
+            message: "unbound_name: missing_var"
+            source: "blood"
+        })
+        let _ = session.apply_lsp_event(LspEvent.Diagnostics {
+            lang: "blood"
+            uri: "file:///ws/bad.blood"
+            path: "bad.blood"
+            diagnostics: move diags
+        })
+
+        let snap = session.snapshot()
+        assert snap.status.lsp_status == "lsp:blood E:1 W:0"
+        match snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines[2].diag == .Error
+                let has_err_span = for sp in pv.lines[2].spans {
+                    if sp.kind == .DiagError { break true }
+                } else {
+                    false
+                }
+                assert has_err_span
+            }
+            _ => assert false
+        }
+
+        // M-g n jumps straight to line 3 col 5 and displays diagnostic message
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(110)))
+        assert session.snapshot().status.cursor.line == 3
+        assert session.message.contains("unbound_name: missing_var")
+
+        // C-c d opens floating Diagnostics Picker with live preview
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(100)))
+        if session.snapshot().picker is .Some(p) {
+            assert p.title == "Diagnostics (C-c d)"
+            assert p.matched_count == 1
+            assert p.rows[0].badge == "[ERR]"
+            assert p.preview.is_some()
+        } else {
+            assert false
+        }
+    }
+}

@@ -120,6 +120,22 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     // Reverse lookup for M-x annotations
     assert km.binding_for_command("project.find-file") == .Some("C-x p f")
     assert km.binding_for_command("file.save") == .Some("C-x C-s")
+    assert km.binding_for_command("cursor.sentence-backward") == .Some("M-a")
+    assert km.binding_for_command("cursor.sentence-forward") == .Some("M-e")
+
+    let ma: Vec<KeyEvent> = []
+    ma.push(KeyEvent.meta(97))
+    match km.resolve(ma.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "cursor.sentence-backward"
+        _ => assert false
+    }
+
+    let me: Vec<KeyEvent> = []
+    me.push(KeyEvent.meta(101))
+    match km.resolve(me.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "cursor.sentence-forward"
+        _ => assert false
+    }
 
     // Chord sequence parser for config.toml overrides
     if parse_chord_sequence("C-c s") is .Some(seq) {
@@ -329,5 +345,121 @@ test "property: undo/redo round-trip preserves buffer content and dirty state" {
             }
         }
         ok
+    }
+}
+
+test "Emacs M-e / M-a sentence motion across punctuation, closers, code dots, and paragraphs" {
+    // 1. Multiple sentences with ., ?, !, closers, ellipsis, and non-sentence dots (3.14, std.sys.Fs)
+    let text = "Hello world. She asked \"Really?!\" Check std.sys.Fs and 3.14 now... Done!"
+    let r = Rope.from_str(text)
+    // "Hello world." -> 0..12
+    // "She asked \"Really?!\"" -> 13..33
+    // "Check std.sys.Fs and 3.14 now..." -> 34..66
+    // "Done!" -> 67..72
+    assert sentence_forward_from(r, 0) == 12
+    assert sentence_forward_from(r, 5) == 12
+    assert sentence_forward_from(r, 12) == 33
+    assert sentence_forward_from(r, 33) == 66
+    assert sentence_forward_from(r, 66) == 72
+    assert sentence_forward_from(r, 72) == 72
+
+    // Backward sentence (M-a) walks cleanly to each sentence start
+    assert sentence_backward_from(r, 72) == 67
+    assert sentence_backward_from(r, 69) == 67
+    assert sentence_backward_from(r, 67) == 34
+    assert sentence_backward_from(r, 66) == 34
+    assert sentence_backward_from(r, 45) == 34
+    assert sentence_backward_from(r, 34) == 13
+    assert sentence_backward_from(r, 33) == 13
+    assert sentence_backward_from(r, 13) == 0
+    assert sentence_backward_from(r, 12) == 0
+    assert sentence_backward_from(r, 0) == 0
+
+    // 2. Paragraph boundaries (blank lines), headings without periods, and trailing newline
+    let paras = "Heading without period\n\nFirst para one. First para two.\n   \n    Indented one.\n    Indented two.\n"
+    let rp = Rope.from_str(paras)
+    // Heading: 0..22
+    // Blank line: 23
+    // "First para one.": 24..39
+    // "First para two.": 40..55
+    // Blank line with spaces: 56..59
+    // "    Indented one.": 60..77 (text starts at 64)
+    // "    Indented two.": 78..95 (text starts at 82)
+    assert sentence_forward_from(rp, 0) == 22
+    assert sentence_forward_from(rp, 22) == 39
+    assert sentence_forward_from(rp, 39) == 55
+    assert sentence_forward_from(rp, 55) == 77
+    assert sentence_forward_from(rp, 77) == 95
+    // Already at end of last paragraph before final '\n': stays at 95
+    assert sentence_forward_from(rp, 95) == 95
+
+    assert sentence_backward_from(rp, rp.byte_len()) == 82
+    assert sentence_backward_from(rp, 95) == 82
+    assert sentence_backward_from(rp, 82) == 64
+    assert sentence_backward_from(rp, 64) == 40
+    assert sentence_backward_from(rp, 40) == 24
+    assert sentence_backward_from(rp, 24) == 0
+    assert sentence_backward_from(rp, 0) == 0
+
+    // 3. Unicode ellipsis + curly closing quote
+    let uni = "Wait… Next “hi!” End."
+    let ru = Rope.from_str(uni)
+    let after_ell = sentence_forward_from(ru, 0)
+    assert ru.slice(0, after_ell)? == "Wait…"
+    let after_hi = sentence_forward_from(ru, after_ell)
+    assert ru.slice(after_ell + 1, after_hi)? == "Next “hi!”"
+    assert sentence_backward_from(ru, ru.byte_len()) == after_hi + 1
+    assert sentence_backward_from(ru, after_hi + 1) == after_ell + 1
+    assert sentence_backward_from(ru, after_ell + 1) == 0
+
+    // 4. Empty & whitespace-only buffers
+    let empty = Rope.from_str("")
+    assert sentence_forward_from(empty, 0) == 0
+    assert sentence_backward_from(empty, 0) == 0
+    let blanks = Rope.from_str("   \n\n  ")
+    assert sentence_forward_from(blanks, 0) == blanks.byte_len()
+    assert sentence_backward_from(blanks, blanks.byte_len()) == 0
+
+    // 5. Active mark & multi-cursor sentence selection
+    let ms = Selections.single(0)
+    ms.toggle_mark()
+    ms = move_sentence_forward(ms, r)
+    assert ms.primary_sel().active
+    assert ms.primary_sel().start() == 0
+    assert ms.primary_sel().end() == 12
+
+    let two = Selections.single(0).add_selection(Selection.caret(34))
+    let moved = move_sentence_forward(two, r)
+    assert moved.len() == 2
+    assert moved.items[0].head == 12
+    assert moved.items[1].head == 66
+    let back = move_sentence_backward(moved, r)
+    assert back.len() == 2
+    assert back.items[0].head == 0
+    assert back.items[1].head == 34
+}
+
+test "property: sentence motion always preserves char boundaries and monotonicity" {
+    let chunks = ["Hello. ", "World! ", "What? ", "foo.bar ", "(a.)b ", "“ok.” ", "\n", "\n\n", "  ", "Wait… "]
+    verify.property(seed: 4242, trials: 100) { mut t =>
+        let buf = std.bytes.Bytes.new()
+        let count = t.uint_span(0, 12)
+        let i: u64 = 0
+        while i < count {
+            buf.push_str(chunks[t.pick(chunks.len())])
+            i = i + 1
+        }
+        let r = Rope.from_str(std.text.from_utf8_lossy(buf.view_of()))
+        let len = r.byte_len()
+        let off = t.uint_span(0, len)
+        while off > 0 && !r.is_char_boundary(off) {
+            off = off - 1
+        }
+        let fwd = sentence_forward_from(r, off)
+        let bwd = sentence_backward_from(r, off)
+        let fwd_ok = fwd >= off && fwd <= len && r.is_char_boundary(fwd)
+        let bwd_ok = bwd <= off && bwd <= len && r.is_char_boundary(bwd)
+        let bwd_progress = off == 0 || bwd < off
+        fwd_ok && bwd_ok && bwd_progress
     }
 }

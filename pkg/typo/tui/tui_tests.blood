@@ -27,8 +27,8 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
     l2_spans.push(span("n main() {}", .Normal))
 
     let lines: Vec<typo.proto.VisibleLine> = []
-    lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, spans: move l1_spans })
-    lines.push(typo.proto.VisibleLine { line_number: 2, gutter: .Added, spans: move l2_spans })
+    lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move l1_spans })
+    lines.push(typo.proto.VisibleLine { line_number: 2, gutter: .Added, diag: .Error, spans: move l2_spans })
 
     let tabs: Vec<typo.proto.BufferTab> = []
     tabs.push(typo.proto.BufferTab { id: typo.core.BufferId { raw: 1 }, name: "*scratch*", dirty: false, active: false })
@@ -48,6 +48,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
             dirty: true
             mode_name: "blood"
             git_branch: "main"
+            lsp_status: "lsp:blood E:1 W:0"
             cursor: typo.core.TextPos { line: 2, col: 5 }
             selection_count: 2
             message: "Saved"
@@ -58,7 +59,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
         search_prompt: .None
     }
 
-    let app = tui.TestApp.new_mono<UiMsg>(60, 6)
+    let app = tui.TestApp.new_mono<UiMsg>(90, 6)
     let _ = app.draw { mut v =>
         draw_frame(frame, mut v)
     }
@@ -67,6 +68,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
     assert app.contains("namespace demo")
     assert app.contains("pub fn main() {}")
     assert app.row(5).contains("demo.blood *")
+    assert app.row(5).contains("[lsp:blood E:1 W:0]")
     assert app.row(5).contains("2 sels")
     assert app.row(5).contains("2:5")
 }
@@ -95,6 +97,7 @@ test "TestApp renders centered two-pane Helix floating picker with live preview"
             dirty: false
             mode_name: "fundamental"
             git_branch: ""
+            lsp_status: ""
             cursor: typo.core.TextPos { line: 1, col: 1 }
             selection_count: 1
             message: ""
@@ -133,12 +136,12 @@ test "TestApp renders split panes and Helix prefix hint popup" {
     let left_lines: Vec<typo.proto.VisibleLine> = []
     let ls: Vec<typo.proto.StyledSpan> = []
     ls.push(span("left pane code", .Normal))
-    left_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, spans: move ls })
+    left_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move ls })
 
     let right_lines: Vec<typo.proto.VisibleLine> = []
     let rs: Vec<typo.proto.StyledSpan> = []
     rs.push(span("right pane code", .Normal))
-    right_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, spans: move rs })
+    right_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move rs })
 
     let kids: Vec<typo.proto.LayoutView> = []
     kids.push(make_leaf_layout("left.blood", false, move left_lines))
@@ -172,6 +175,7 @@ test "TestApp renders split panes and Helix prefix hint popup" {
             dirty: false
             mode_name: "fundamental"
             git_branch: ""
+            lsp_status: ""
             cursor: typo.core.TextPos { line: 1, col: 1 }
             selection_count: 1
             message: "C-x -"
@@ -201,7 +205,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
     let l1_spans: Vec<typo.proto.StyledSpan> = []
     l1_spans.push(span("safe\x1b[31mtext", .Normal))
     let lines: Vec<typo.proto.VisibleLine> = []
-    lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, spans: move l1_spans })
+    lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move l1_spans })
 
     let frame = typo.proto.ViewFrame {
         rev: typo.core.Revision { value: 1 }
@@ -217,6 +221,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
             dirty: false
             mode_name: "fundamental"
             git_branch: ""
+            lsp_status: ""
             cursor: typo.core.TextPos { line: 1, col: 1 }
             selection_count: 1
             message: ""
@@ -338,12 +343,12 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
     let l1_spans: Vec<typo.proto.StyledSpan> = []
     l1_spans.push(span("left alpha beta", .Normal))
     let left_lines: Vec<typo.proto.VisibleLine> = []
-    left_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, spans: move l1_spans })
+    left_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move l1_spans })
 
     let r1_spans: Vec<typo.proto.StyledSpan> = []
     r1_spans.push(span("right gamma delta", .Normal))
     let right_lines: Vec<typo.proto.VisibleLine> = []
-    right_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, spans: move r1_spans })
+    right_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move r1_spans })
 
     let kids: Vec<typo.proto.LayoutView> = []
     kids.push(make_leaf_layout("left.blood", false, move left_lines))
@@ -377,6 +382,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
             dirty: false
             mode_name: "fundamental"
             git_branch: ""
+            lsp_status: ""
             cursor: typo.core.TextPos { line: 1, col: 1 }
             selection_count: 1
             message: ""
@@ -520,6 +526,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
             dirty: false
             mode_name: "fundamental"
             git_branch: ""
+            lsp_status: ""
             cursor: typo.core.TextPos { line: 1, col: 1 }
             selection_count: 1
             message: ""

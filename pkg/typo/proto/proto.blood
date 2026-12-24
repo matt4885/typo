@@ -45,6 +45,8 @@ pub enum SpanKind {
     Normal
     Selection
     SearchMatch
+    DiagError
+    DiagWarning
     PrimaryCursor
     SecondaryCursor
     InactiveCursor
@@ -86,10 +88,20 @@ pub enum GutterMark {
     Deleted
 }
 
+@derive(Copy, Eq, bind.Pack)
+pub enum DiagSeverity {
+    None
+    Hint
+    Info
+    Warning
+    Error
+}
+
 @derive(bind.Pack)
 pub struct VisibleLine {
     pub line_number: u64
     pub gutter: GutterMark
+    pub diag: DiagSeverity
     pub spans: Vec<StyledSpan>
 }
 
@@ -178,6 +190,7 @@ pub struct StatusModel {
     pub dirty: bool
     pub mode_name: str
     pub git_branch: str
+    pub lsp_status: str
     pub cursor: typo.core.TextPos
     pub selection_count: u64
     pub message: str

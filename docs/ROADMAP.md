@@ -70,9 +70,14 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [x] Full grapheme-cluster motion/deletion & wide-character display-column support (ZWJ/skin-tone emojis, CJK, literal `\t` expansion, exact mouse click & `sticky_col` alignment, CRLF `\r\n`)
   - [x] Rope B-tree uniform balancing, undo typing coalescing, multi-cursor safety (adjacent cursors, same-line kills, `M-s n` wraparound), backward kill prepend
   - [x] Dirty-buffer safety (`C-x C-c` / `C-x k` confirmation, `SaveAs` for `*scratch*`), paste routing into pickers/prompts/search, per-pane horizontal & vertical scrolling, dynamic line-number gutter, per-buffer cursor memory, vertical split dividers
-- [ ] **Remaining Polish (can fold into M3)**:
+- [ ] **Remaining Polish (can fold into M3/M4)**:
   - [x] Configurable color themes in `config.toml` + live Theme Picker (`C-x t` / `M-x theme`)
-  - [ ] Async background streaming for huge-repo file/grep pickers (`std.tasks`)
+  - [ ] Non-blocking, cancellable parallel grep & workspace indexing (`std.tasks.par_map_dynamic` + `scope` + `CancelToken`)
+  - [ ] Replace hardcoded directory skip list in `picker.blood` with real `.gitignore`-aware project walking (`walk`)
+  - [ ] Highlight matched characters in picker rows (`fuzzy.Matcher.match_indices`) and support `fzf` extended query syntax (`fuzzy.parse_terms` / `rank_lines`)
+  - [ ] Smart-case incremental search (`std.text.find_fold_from`) for `C-s` / `C-r`
+  - [ ] Typo-tolerant *"Did you mean?"* suggestions (`std.text.damerau_levenshtein`) for `config.toml` warnings and unknown `M-x` commands
+  - [ ] Optional soft line wrapping & middle-ellipsis truncation (`ui.tokens.wrap_break` / `next_wrapped_line` / `fit`)
 
 ---
 
@@ -90,7 +95,28 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [ ] Optional `tree_sitter` AST structural motions / text objects (expand selection to AST node, jump to function/struct)
 - [x] **Git Integration & `C-x v` Menu**:
   - [x] Native `git` + `diff` integration (zero shelling out!) for live colored gutter signs (`▎` Added/Modified, `▁` Deleted), statusline Git branch (`[git:main]`), and `C-x v` menu (`C-x v s` changed files picker with syntax-highlighted unified diff preview, `C-x v d` buffer diff, `C-x v ]` / `C-x v [` next/prev hunk, `C-x v r` refresh)
-  - [ ] Optional `watch` integration for detecting external file changes cleanly
+  - [ ] Incremental live Git gutter diffs (`diff.Differ`), 3-way merge / external-edit conflict resolution (`diff.merge_lines_3way`), and commit log picker `C-x v l` (`git.rev.Walk`)
+  - [ ] Live filesystem watcher (`watch`) for auto-reloading clean buffers on external edits and refreshing Git status / workspace index
+
+---
+
+## Blood Stdlib & Terminal Polish Backlog
+
+**Goal**: Leverage Blood's built-in `std` and first-party packages for data safety, terminal ergonomics, persistence, and power-user workflows.
+
+- **Data Safety & Persistence (`std`)**:
+  - [ ] Crash-safe atomic/durable saves (`std.sys.Fs.write_atomic` / `write_durable` / `AtomicFile`) for buffer writes and daemon session files
+  - [ ] External-modification guard (`std.sys.Fs.lstat` mtime/size tracking before save) and safe bounded previews / binary skipping (`std.sys.Fs.read_regular_bounded` + `diff.is_binary`)
+  - [ ] Persistent compressed undo trees & crash-recovery snapshots (`std.compress.zstd` / `gzip` + `bind.Pack`)
+  - [ ] Debounced LSP `didChange` / Git diff refresh & undo-tree timestamps (`std.sys.Clock` + `std.time`)
+- **Terminal & Theme Ergonomics (`terminal`, `ui.tokens`, `color`)**:
+  - [ ] System clipboard sync via OSC 52 with tmux/screen passthrough (`terminal.clip_seq` / `clip_seq_for`)
+  - [ ] Wavy diagnostic undercurls (`ui.tokens.ATTR_UNDERCURL`) for LSP errors and warnings
+  - [ ] Dynamic window title (`terminal.write_title`), per-mode/prompt cursor shapes (`terminal.Host.set_cursor_shape`), OSC 9;4 terminal progress bar (`terminal.Host.set_progress`), and desktop notifications (`terminal.write_notification`)
+  - [ ] Perceptually uniform surface tinting & contrast-checked theme derivation (`color`)
+- **Extended Workspace Capabilities (`pty`/`vt`, `kv`/`bsqlite`)**:
+  - [ ] Integrated terminal pane (`pty` + `vt`) (`M-x term` / split terminal buffer inside `typo` panes and daemon sessions)
+  - [ ] Persistent MRU/frecency ranking in pickers, cross-session cursor/scroll memory, and workspace caches (`kv` or `bsqlite`)
 
 ---
 
@@ -98,11 +124,15 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 
 **Goal**: Make `typo` a full IDE-grade editor for Blood (and other languages) and stabilize the Blood extension API.
 
-- [ ] **LSP Client (`jsonrpc`)**:
-  - [ ] Language server lifecycle management per project root (starting with `blood lsp`)
-  - [ ] Diagnostics gutter + `C-c d` diagnostics picker + `M-g n`/`p` navigation
-  - [ ] Floating completion popup, `C-c h` hover docs, `M-g d`/`r`/`i`/`t` goto definition/references/implementation, `M-g s`/`S` document & workspace symbol pickers, `C-c a` code actions, `C-c r` rename, `C-c f` formatting
-- [ ] **`typo.std` Extension SDK**:
+- **LSP Client (`jsonrpc` + `std.sys.spawn_io`)**:
+  - [x] **4.1 — Transport, Lifecycle & Live Diagnostics**:
+    - [x] Background async LSP actor (`pkg/typo/server/lsp.blood`) over piped stdio with `Content-Length` JSON-RPC framing, waking the TUI via `terminal.WakeChannel`
+    - [x] Default `blood lsp` integration + `[lsp.<lang>]` overrides in `config.toml`
+    - [x] Document sync (`initialize`/`initialized`, `didOpen`, `didChange`, `didSave`, `didClose`, clean `shutdown`/`exit`)
+    - [x] Live diagnostics gutter (`●`/`▲`/`i`), UTF-16 token underlines (`DiagError`/`DiagWarning`), statusline badge (`[lsp:blood E:N W:M]`), `C-c d` Diagnostics Picker with live preview, and `M-g n`/`p` navigation
+  - [ ] **4.2 — Navigation & Hover**: `C-c h` hover docs popup (with rich Markdown rendering via `md`), `M-.` / `M-g d` goto definition + `M-,` / `M-g b` jump-back stack, `M-g s`/`S` document & workspace symbol pickers, `M-g r` references picker
+  - [ ] **4.3 — Interactive Editing Intelligence**: floating completion popup (with `md` doc previews), `C-c r` rename, `C-c a` code actions picker, `C-c f` formatting
+- [ ] **4.4 — `typo.std` Extension SDK**:
   - [ ] Stabilize public Blood APIs for custom commands, modes, hooks, keymaps, pickers, and overlays
   - [ ] Document and test a sample custom user package (`examples/custom_typo/`) showing capability-sandboxed Blood extensions
 
@@ -112,9 +142,9 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 
 **Goal**: Prove out the Server/Client semantic protocol with a native GPU desktop frontend.
 
-- [ ] Build `pkg/typo/ui` (`typo.ui`) on Blood's `pkg/ui` + `pkg/ui.app` + `pkg/ui.tokens`
+- [ ] Build `pkg/typo/ui` (`typo.ui`) on Blood's `pkg/ui` + `pkg/ui.app` + `pkg/ui.tokens` + `motion`
 - [ ] Consume the exact same `typo.proto` `ViewFrame` stream (in-process or attached to `typo --daemon`)
-- [ ] Native typography, HiDPI rendering, smooth scrolling, rounded floating pickers & prefix-hint cards, and OS clipboard/file dialogs (`ui.desktop`)
+- [ ] Native typography, HiDPI rendering, smooth spring scrolling, rounded floating pickers & prefix-hint cards, and OS clipboard/file dialogs (`ui.desktop`)
 - [ ] Seamless coexistence: attach both `typo.tui` and `typo.ui` to the same live `typo --daemon` session
 
 ---

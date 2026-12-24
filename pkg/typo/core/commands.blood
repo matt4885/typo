@@ -44,6 +44,12 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
 
     // Goto & Motion
     out.push(CommandInfo { name: "goto.line", title: "Goto line", doc: "Jump cursor to a 1-based line number", category: "Goto" })
+    out.push(CommandInfo { name: "lsp.diagnostics", title: "Diagnostics picker", doc: "Browse all workspace LSP diagnostics with live preview", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.next-diagnostic", title: "Next diagnostic", doc: "Jump to the next LSP diagnostic in the current buffer", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.prev-diagnostic", title: "Previous diagnostic", doc: "Jump to the previous LSP diagnostic in the current buffer", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.restart", title: "Restart LSP server", doc: "Restart the language server for the active workspace", category: "LSP" })
+    out.push(CommandInfo { name: "cursor.sentence-backward", title: "Backward sentence", doc: "Move backward to the start of the current or previous sentence", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.sentence-forward", title: "Forward sentence", doc: "Move forward to the end of the current or next sentence", category: "Motion" })
     out.push(CommandInfo { name: "cursor.buffer-start", title: "Start of buffer", doc: "Jump to the beginning of the buffer", category: "Motion" })
     out.push(CommandInfo { name: "cursor.buffer-end", title: "End of buffer", doc: "Jump to the end of the buffer", category: "Motion" })
     out.push(CommandInfo { name: "view.recenter", title: "Recenter viewport", doc: "Cycle cursor line between center, top, and bottom", category: "View" })

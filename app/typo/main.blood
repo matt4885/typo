@@ -1,7 +1,7 @@
 namespace typo
 
 pub fn banner() -> str {
-    "typo 0.3.0 (Emacs ergonomics, Helix glass — built in Blood)\n"
+    "typo 0.4.0 (Emacs ergonomics, Helix glass — built in Blood)\n"
 }
 
 priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {
@@ -14,12 +14,60 @@ priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {
     if ok { 0u8 } else { 1u8 }
 }
 
-/// Run the standalone in-process TUI editor (`typo [FILES...]`).
+priv fn forward_lsp_outbox(
+    mut session: typo.server.Session,
+    workspace_abs: str,
+    lsp_lang: str,
+    to_lsp_tx: std.sync.Sink<typo.server.LspOutgoing>,
+) {
+    let items = session.drain_lsp_outbox()
+    for item in move items {
+        match move item {
+            typo.server.LspDocSync.DidOpen { lang, path, version, text } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let json = typo.server.build_did_open_json(uri, lang, version, text)
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
+                }
+            }
+            typo.server.LspDocSync.DidChange { lang, path, version, text } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let json = typo.server.build_did_change_json(uri, version, text)
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
+                }
+            }
+            typo.server.LspDocSync.DidSave { lang, path } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let json = typo.server.build_did_save_json(uri)
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.PullDiagnostics { uri: move uri })
+                }
+            }
+            typo.server.LspDocSync.DidClose { lang, path } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let json = typo.server.build_did_close_json(uri)
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
+                }
+            }
+            typo.server.LspDocSync.RestartRequested { .. } => {}
+        }
+    }
+}
+
+/// Run the standalone in-process TUI editor (`typo [FILES...]`) with live background LSP support.
 priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
+    std.sys.Process,
+    std.tasks.Tasks,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
     std.os.Libc,
     std.os.ExitCleanup,
 } {
@@ -67,6 +115,59 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     rt.note_host_size(ws)
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
+    let waker = wch.waker()
+
+    let workspace_abs = std.sys.Env.var("PWD") ?? "."
+    // Launch Blood LSP automatically when inside a Blood workspace or editing a `.blood` file
+    let start_lsp_lang = for b in session.buffers {
+        if b.path is .Some(p) {
+            let m = typo.server.detect_language(p).mode_name
+            if session.config.lsp_for_lang(m).is_some() {
+                break m
+            }
+        }
+    } else {
+        if (std.sys.Fs.exists("workspace.blood") ?? false) || (std.sys.Fs.exists("package.blood") ?? false) {
+            "blood"
+        } else {
+            ""
+        }
+    }
+
+    let to_lsp_ch = std.sync.Channel.new<typo.server.LspOutgoing>(64)
+    defer std.sync.Channel.release(move to_lsp_ch)
+    let to_lsp_tx = to_lsp_ch.sink()
+    defer std.sync.Sink.release(move to_lsp_tx)
+
+    let from_lsp_ch = std.sync.Channel.new<typo.server.LspEvent>(64)
+    defer std.sync.Channel.release(move from_lsp_ch)
+    let from_lsp_tx = from_lsp_ch.sink()
+    defer std.sync.Sink.release(move from_lsp_tx)
+
+    let lsp_spec_opt: Option<typo.server.LspServerConfig> = if !start_lsp_lang.is_empty() {
+        session.config.lsp_for_lang(start_lsp_lang)
+    } else {
+        .None
+    }
+
+    let init_prog_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move init_prog_ch)
+    let init_args_ch = std.sync.Channel.new<Vec<str>>(1)
+    defer std.sync.Channel.release(move init_args_ch)
+    let init_lang_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move init_lang_ch)
+    let init_cwd_ch = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move init_cwd_ch)
+
+    let has_lsp = false
+    if lsp_spec_opt is .Some(spec) {
+        let prog = typo.server.resolve_lsp_program(spec)
+        let _ = init_prog_ch.try_send(move prog)
+        let _ = init_args_ch.try_send(move spec.args)
+        let _ = init_lang_ch.try_send(spec.lang.clone())
+        let _ = init_cwd_ch.try_send(workspace_abs.clone())
+        has_lsp = true
+    }
 
     let frame = match session.step(typo.proto.ClientEvent.Hello {
         kind: .Tui
@@ -76,89 +177,135 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         .Some(typo.proto.ServerMsg.Frame(f)) => f
         _ => session.snapshot()
     }
-    let hit_map = typo.tui.PaneHitMap.new()
-    let mouse = typo.tui.MouseTracker.new()
-    let scratch: [u8; 4096] = [0; 4096]
-    let events: Vec<terminal.Event> = []
-    let empty_bytes: [u8; 0] = []
-    let quit = false
     let status: i32 = 0
 
-    while !quit && h.is_tty() {
-        if rt.is_dirty() {
-            let now = h.now()
-            let _ = rt.render(now) { mut v =>
-                let vw = v.width().to_u32()
-                let vh = v.height().to_u32()
-                if vw > 0u32 && vh > 0u32 && (session.cols != vw || session.rows != vh) {
-                    if session.step(typo.proto.ClientEvent.Resize { cols: vw, rows: vh }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
-                        frame = move rf
-                    }
+    scope {
+        let lsp_task = fork {
+            if has_lsp {
+                let p = init_prog_ch.recv() ?? "blood"
+                let a = init_args_ch.recv() ?? []
+                let l = init_lang_ch.recv() ?? "blood"
+                let cwd = init_cwd_ch.recv() ?? "."
+                let ev_tx = from_lsp_tx.share()
+                defer std.sync.Sink.release(move ev_tx)
+                typo.server.run_lsp_actor(l, p, move a, cwd, to_lsp_ch, ev_tx) {
+                    let _ = waker.wake()
                 }
-                typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
             }
-            if !rt.flush(mut h) {
+        }
+        defer std.tasks.Task.join_ok(move lsp_task)
+
+        if has_lsp {
+            forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+        }
+
+        let hit_map = typo.tui.PaneHitMap.new()
+        let mouse = typo.tui.MouseTracker.new()
+        let scratch: [u8; 4096] = [0; 4096]
+        let events: Vec<terminal.Event> = []
+        let empty_bytes: [u8; 0] = []
+        let quit = false
+
+        while !quit && h.is_tty() {
+            // Drain incoming async LSP events (Ready, Diagnostics, Exited)
+            let lsp_changed = false
+            let drained_lsp: Vec<typo.server.LspEvent> = []
+            let _ = from_lsp_ch.drain(mut drained_lsp)
+            for lsp_ev in move drained_lsp {
+                if session.apply_lsp_event(move lsp_ev) {
+                    lsp_changed = true
+                }
+            }
+            if has_lsp {
+                forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+            }
+            if lsp_changed {
+                frame = session.snapshot()
+                rt.mark_dirty()
+            }
+
+            if rt.is_dirty() {
+                let now = h.now()
+                let _ = rt.render(now) { mut v =>
+                    let vw = v.width().to_u32()
+                    let vh = v.height().to_u32()
+                    if vw > 0u32 && vh > 0u32 && (session.cols != vw || session.rows != vh) {
+                        if session.step(typo.proto.ClientEvent.Resize { cols: vw, rows: vh }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
+                            frame = move rf
+                        }
+                    }
+                    typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
+                }
+                if !rt.flush(mut h) {
+                    status = 1
+                    break
+                }
+            }
+
+            let dl = rt.keys.wait_deadline(0u64)
+            let ready = rt.poll_host(mut h, wch, dl, mut scratch)
+            if ready < 0 {
                 status = 1
                 break
             }
-        }
-
-        let dl = rt.keys.wait_deadline(0u64)
-        let ready = rt.poll_host(mut h, wch, dl, mut scratch)
-        if ready < 0 {
-            status = 1
-            break
-        }
-        if (ready & terminal.WAIT_RESIZE) != 0 {
-            let cur_ws = h.size()
-            if cur_ws.ws_col > 0u16 && cur_ws.ws_row > 0u16 {
-                if session.step(typo.proto.ClientEvent.Resize {
-                    cols: cur_ws.ws_col.to_u32()
-                    rows: cur_ws.ws_row.to_u32()
-                }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
-                    frame = move rf
-                    rt.mark_dirty()
-                }
-            }
-        }
-
-        events.clear()
-        let now = h.now()
-        rt.step_bytes(empty_bytes, now, mut events)
-        for ev in events {
-            let picker_scroll = match frame.picker {
-                .Some(p) => p.scroll_offset
-                .None => 0u64
-            }
-            let modal_open = frame.picker.is_some() || frame.prompt.is_some()
-            let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
-                .Some(ix) => match rt.msg_at(ix) {
-                    .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
-                    .None => .None
-                }
-                .None => match ev {
-                    terminal.Event.Mouse { .. } => {
-                        mouse.resolve_pane_mouse(ev, hit_map, rt, modal_open, now)
-                    }
-                    _ => typo.tui.translate_event(ev, rt.rx.view_of())
-                }
-            }
-
-            if client_ev is .Some(cev) {
-                let out = session.step(move cev)
-                match move out {
-                    .None => {}
-                    .Some(typo.proto.ServerMsg.Shutdown) => {
-                        quit = true
-                        break
-                    }
-                    .Some(typo.proto.ServerMsg.Frame(new_frame)) => {
-                        frame = move new_frame
+            if (ready & terminal.WAIT_RESIZE) != 0 {
+                let cur_ws = h.size()
+                if cur_ws.ws_col > 0u16 && cur_ws.ws_row > 0u16 {
+                    if session.step(typo.proto.ClientEvent.Resize {
+                        cols: cur_ws.ws_col.to_u32()
+                        rows: cur_ws.ws_row.to_u32()
+                    }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
+                        frame = move rf
                         rt.mark_dirty()
                     }
-                    .Some(typo.proto.ServerMsg.AuthOk) | .Some(typo.proto.ServerMsg.AuthDenied { .. }) => {}
                 }
             }
+
+            events.clear()
+            let now = h.now()
+            rt.step_bytes(empty_bytes, now, mut events)
+            for ev in events {
+                let picker_scroll = match frame.picker {
+                    .Some(p) => p.scroll_offset
+                    .None => 0u64
+                }
+                let modal_open = frame.picker.is_some() || frame.prompt.is_some()
+                let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
+                    .Some(ix) => match rt.msg_at(ix) {
+                        .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
+                        .None => .None
+                    }
+                    .None => match ev {
+                        terminal.Event.Mouse { .. } => {
+                            mouse.resolve_pane_mouse(ev, hit_map, rt, modal_open, now)
+                        }
+                        _ => typo.tui.translate_event(ev, rt.rx.view_of())
+                    }
+                }
+
+                if client_ev is .Some(cev) {
+                    let out = session.step(move cev)
+                    if has_lsp {
+                        forward_lsp_outbox(mut session, workspace_abs, start_lsp_lang, to_lsp_tx)
+                    }
+                    match move out {
+                        .None => {}
+                        .Some(typo.proto.ServerMsg.Shutdown) => {
+                            quit = true
+                            break
+                        }
+                        .Some(typo.proto.ServerMsg.Frame(new_frame)) => {
+                            frame = move new_frame
+                            rt.mark_dirty()
+                        }
+                        .Some(typo.proto.ServerMsg.AuthOk) | .Some(typo.proto.ServerMsg.AuthDenied { .. }) => {}
+                    }
+                }
+            }
+        }
+
+        if has_lsp {
+            let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.Shutdown)
         }
     }
 
@@ -607,6 +754,8 @@ priv fn parse_cli(args: Vec<str>) -> ParsedCli {
             mode = "daemon"
         } else if a == "--stop" {
             mode = "stop"
+        } else if a == "--health" {
+            mode = "health"
         } else if a == "attach" && i == 0 {
             mode = "attach"
         } else if (a == "--session" || a == "-s") && i + 1 < args.len() {
@@ -635,9 +784,12 @@ pub fn main() -> u8 {
             return write_out_quiet(banner())
         }
         if parsed.mode == "help" {
-            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b     Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x , config, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)
-  C-x v                       Git menu (s changed files + diff preview, d buffer diff, ]/[ next/prev hunk, r refresh)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n"
+            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --health [LANG]                      Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x , config, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP & Code menu (d diagnostics picker, l restart LSP)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, n/p next/prev diagnostic, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n"
             return write_out_quiet(help)
+        }
+        if parsed.mode == "health" {
+            let filter: Option<str> = if !parsed.files.is_empty() { .Some(parsed.files[0].clone()) } else { .None }
+            return write_out_quiet(typo.server.format_health_report(filter))
         }
         if parsed.mode == "daemon" {
             return run_daemon_cli(parsed.session_name)
