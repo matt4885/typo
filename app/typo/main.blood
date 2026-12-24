@@ -19,6 +19,7 @@ priv fn sync_terminal_chrome(
     frame: typo.proto.ViewFrame,
     session_tag: str,
     mut last_title: str,
+    mut last_bar_cursor: bool,
 ) {
     let dirty_mark = if frame.status.dirty { " *" } else { "" }
     let tag_part = if session_tag.is_empty() { "" } else { " (${session_tag})" }
@@ -28,7 +29,10 @@ priv fn sync_terminal_chrome(
         last_title = move want_title
     }
     let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
-    rt.set_cursor_shape(if in_input { .Bar } else { .Block })
+    if in_input != last_bar_cursor {
+        rt.set_cursor_shape(if in_input { .Bar } else { .Block })
+        last_bar_cursor = in_input
+    }
 }
 
 priv fn flush_osc52_clipboard(mut h: terminal.Host, frame: typo.proto.ViewFrame, mux: terminal.Mux) needs {
@@ -83,6 +87,35 @@ priv fn forward_lsp_outbox(
                     let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
                     let json = typo.server.build_did_close_json(uri)
                     let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RawJson(move json))
+                }
+            }
+            typo.server.LspDocSync.RequestHover { lang, path, line, col_u16 } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestHover { uri: move uri, line: line, col_u16: col_u16 })
+                }
+            }
+            typo.server.LspDocSync.RequestDefinition { lang, path, line, col_u16 } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestDefinition { uri: move uri, line: line, col_u16: col_u16 })
+                }
+            }
+            typo.server.LspDocSync.RequestReferences { lang, path, line, col_u16 } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestReferences { uri: move uri, line: line, col_u16: col_u16 })
+                }
+            }
+            typo.server.LspDocSync.RequestDocumentSymbols { lang, path } => {
+                if lang == lsp_lang {
+                    let uri = typo.server.path_to_file_uri(typo.server.resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestDocumentSymbols { uri: move uri, path: move path })
+                }
+            }
+            typo.server.LspDocSync.RequestWorkspaceSymbols { lang, query } => {
+                if lang == lsp_lang {
+                    let _ = to_lsp_tx.try_send(typo.server.LspOutgoing.RequestWorkspaceSymbols { query: move query })
                 }
             }
             typo.server.LspDocSync.RestartRequested { .. } => {}
@@ -236,6 +269,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
         let events: Vec<terminal.Event> = []
         let empty_bytes: [u8; 0] = []
         let last_title = ""
+        let last_bar_cursor = false
         let quit = false
 
         while !quit && h.is_tty() {
@@ -257,7 +291,7 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
             }
 
             if rt.is_dirty() {
-                sync_terminal_chrome(mut rt, frame, "", mut last_title)
+                sync_terminal_chrome(mut rt, frame, "", mut last_title, mut last_bar_cursor)
                 let now = h.now()
                 let _ = rt.render(now) { mut v =>
                     let vw = v.width().to_u32()
@@ -640,6 +674,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
         let events: Vec<terminal.Event> = []
         let empty_bytes: [u8; 0] = []
         let last_title = ""
+        let last_bar_cursor = false
         let quit = false
         let last_cols = init_cols.to_u32()
         let last_rows = init_rows.to_u32()
@@ -670,7 +705,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
             }
 
             if rt.is_dirty() {
-                sync_terminal_chrome(mut rt, frame, session_name, mut last_title)
+                sync_terminal_chrome(mut rt, frame, session_name, mut last_title, mut last_bar_cursor)
                 let now = h.now()
                 let _ = rt.render(now) { mut v =>
                     typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
@@ -821,7 +856,7 @@ pub fn main() -> u8 {
             return write_out_quiet(banner())
         }
         if parsed.mode == "help" {
-            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --health [LANG]                      Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x , config, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP & Code menu (d diagnostics picker, l restart LSP)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, n/p next/prev diagnostic, < start, > end)\n  C-g                         Cancel popup / collapse multi-cursors\n"
+            let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --health [LANG]                      Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  C-/  C-M-/                  Undo / redo\n  C-s  C-r                    Incremental search\n  M-x                         Floating command palette\n  C-x                         Global prefix (C-x C-f file, C-x b buffer, C-x t theme, C-x , config, C-x 2/3/0/1/o splits)\n  C-x p                       Project menu (f files, g grep, b buffers)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP & Code menu (h hover docs, d diagnostics picker, l restart LSP)\n  M-.  M-,                    Goto definition / jump back (xref stack)\n  M-s                         Search & multi-cursor (g grep, o occur, n next-match, m regex, l lines)\n  M-g                         Goto menu (g line, d def, b back, r refs, s doc symbols, w workspace symbols, n/p diagnostics)\n  C-g                         Cancel popup / collapse multi-cursors\n"
             return write_out_quiet(help)
         }
         if parsed.mode == "health" {

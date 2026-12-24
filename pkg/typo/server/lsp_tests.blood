@@ -182,3 +182,91 @@ test "Session LSP diagnostics: gutter severity, underline spans, status badge, C
         }
     }
 }
+
+test "Milestone 4.2 LSP parsers and Session hover, M-. goto def, M-, jump-back, and symbol/ref pickers" {
+    // 1. Parsers for hover, locations (Location + LocationLink), and hierarchical/flat symbols
+    let hover_json = r#"{"contents":{"kind":"markdown","value":"```ts\nfunction greet(name: string): string\n```\nGreets a user."}}"#
+    let md = parse_hover_result(hover_json) ?? ""
+    assert md.contains("function greet")
+    assert md.contains("Greets a user.")
+
+    let loc_json = r#"[{"targetUri":"file:///ws/lib.ts","targetSelectionRange":{"start":{"line":4,"character":16},"end":{"line":4,"character":21}}}]"#
+    let locs = parse_locations_result(loc_json, "/ws")
+    assert locs.len() == 1
+    assert locs[0].path == "lib.ts"
+    assert locs[0].line == 4
+    assert locs[0].col_u16 == 16
+
+    let sym_json = r#"[{"name":"ApiClient","kind":5,"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":1}},"selectionRange":{"start":{"line":0,"character":13},"end":{"line":0,"character":22}},"children":[{"name":"getJson","kind":6,"range":{"start":{"line":2,"character":2},"end":{"line":8,"character":3}},"selectionRange":{"start":{"line":2,"character":8},"end":{"line":2,"character":15}}}]}]"#
+    let syms = parse_symbols_result(sym_json, "api.ts", "/ws")
+    assert syms.len() == 2
+    assert syms[0].name == "ApiClient"
+    assert syms[0].kind_label == "class"
+    assert syms[1].name == "getJson"
+    assert syms[1].kind_label == "method"
+    assert syms[1].container == "ApiClient"
+
+    // 2. Session end-to-end: C-c h hover, M-. goto definition -> M-, jump-back, M-g s document symbols
+    provide { std.sys.MemFs } {
+        std.sys.write_text("caller.ts", "import { helper } from './lib';\nhelper();\n")?
+        std.sys.write_text("lib.ts", "export function helper(): number {\n  return 42;\n}\n")?
+        let session = Session.new()
+        session.open_file("caller.ts")?
+        let _ = session.drain_lsp_outbox()
+
+        // Move to line 2 ("helper();") and press C-c h -> queues RequestHover
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(104)))
+        let out_h = session.drain_lsp_outbox()
+        assert out_h.len() == 1
+        match out_h[0] {
+            LspDocSync.RequestHover { lang, path, line, col_u16: _ } => {
+                assert lang == "typescript"
+                assert path == "caller.ts"
+                assert line == 1
+            }
+            _ => assert false
+        }
+
+        // Apply HoverResult -> HoverOverlay appears with syntax-highlighted code!
+        let _ = session.apply_lsp_event(LspEvent.HoverResult {
+            lang: "typescript"
+            markdown: .Some("```ts\nfunction helper(): number\n```")
+        })
+        assert session.snapshot().hover.is_some()
+        // Esc dismisses hover cleanly
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+        assert session.snapshot().hover.is_none()
+
+        // Press M-. -> queues RequestDefinition; apply single DefinitionResult -> jumps to lib.ts:1:17!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(46)))
+        assert session.drain_lsp_outbox().len() == 1
+        let def_locs: Vec<LspLocation> = []
+        def_locs.push(LspLocation { path: "lib.ts", line: 0, col_u16: 16 })
+        let _ = session.apply_lsp_event(LspEvent.DefinitionResult { lang: "typescript", locations: move def_locs })
+        assert session.buffers[session.active_buffer_index()].name == "lib.ts"
+        assert session.snapshot().status.cursor.line == 1
+        assert session.snapshot().status.cursor.col == 17
+
+        // Press M-, -> jumps back to caller.ts line 2!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(44)))
+        assert session.buffers[session.active_buffer_index()].name == "caller.ts"
+        assert session.snapshot().status.cursor.line == 2
+
+        // Apply DocumentSymbolsResult -> opens floating Document Symbols picker with kind badges!
+        let _ = session.apply_lsp_event(LspEvent.DocumentSymbolsResult {
+            lang: "typescript"
+            path: "lib.ts"
+            symbols: move syms
+        })
+        if session.snapshot().picker is .Some(p) {
+            assert p.title.contains("Document Symbols")
+            assert p.matched_count == 2
+            assert p.rows[0].badge == "class"
+            assert p.rows[1].badge == "method"
+        } else {
+            assert false
+        }
+    }
+}

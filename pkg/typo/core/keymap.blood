@@ -400,8 +400,10 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.ctrl_meta(47), "edit.redo", "Redo")                     // C-M-/
     km.bind(KeyEvent.ctrl_meta(95), "edit.redo", "Redo")                     // C-M-_
 
-    // Command palette, search & cancel
+    // Command palette, search, xref & cancel
     km.bind(KeyEvent.meta(120), "editor.command-palette", "Command palette") // M-x
+    km.bind(KeyEvent.meta(46), "lsp.definition", "Goto definition")          // M-.
+    km.bind(KeyEvent.meta(44), "lsp.jump-back", "Jump back")                 // M-,
     km.bind(KeyEvent.ctrl(115), "search.forward", "Search forward")          // C-s
     km.bind(KeyEvent.ctrl(114), "search.backward", "Search backward")        // C-r
     km.bind(KeyEvent.ctrl(103), "editor.quit-action", "Cancel / quit mode")  // C-g
@@ -455,6 +457,11 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     // M-g goto prefix
     let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
     mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.definition", title: "Goto definition" })
+    mg.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "lsp.jump-back", title: "Jump back" })
+    mg.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "lsp.references", title: "References" })
+    mg.insert(KeyEvent.char_key(115), KeyBinding.Command { name: "lsp.document-symbols", title: "Document symbols" })
+    mg.insert(KeyEvent.char_key(119), KeyBinding.Command { name: "lsp.workspace-symbols", title: "Workspace symbols" })
     mg.insert(KeyEvent.char_key(110), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
     mg.insert(KeyEvent.char_key(112), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
     mg.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
@@ -463,6 +470,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
 
     // C-c mode-local & LSP prefix
     let cc = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cc.insert(KeyEvent.char_key(104), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
     cc.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.diagnostics", title: "Diagnostics picker" })
     cc.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
     km.bind_prefix(KeyEvent.ctrl(99), "LSP & Code (C-c)", move cc)

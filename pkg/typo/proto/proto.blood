@@ -173,6 +173,12 @@ pub struct PickerOverlay {
 }
 
 @derive(bind.Pack)
+pub struct HoverOverlay {
+    pub title: str
+    pub lines: Vec<PreviewLine>
+}
+
+@derive(bind.Pack)
 pub struct PromptOverlay {
     pub label: str
     pub input: str
@@ -210,6 +216,7 @@ pub struct ViewFrame {
     pub status: StatusModel
     pub prefix_hint: Option<PrefixHintOverlay>
     pub picker: Option<PickerOverlay>
+    pub hover: Option<HoverOverlay>
     pub prompt: Option<PromptOverlay>
     pub search_prompt: Option<SearchPrompt>
     pub clipboard_copy: Option<str>

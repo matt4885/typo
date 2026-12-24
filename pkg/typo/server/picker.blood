@@ -62,6 +62,8 @@ pub enum PickerKind {
     GitStatus
     GitLog
     Diagnostics
+    Locations
+    Symbols
 }
 
 pub struct PickerCandidate {
@@ -72,6 +74,7 @@ pub struct PickerCandidate {
     pub target_path: Option<str>
     pub target_buffer: Option<typo.core.BufferId>
     pub target_line: u64
+    pub target_col_u16: u64
     pub target_command: Option<str>
     pub target_theme: Option<str>
     pub kill_index: Option<u64>
@@ -213,7 +216,7 @@ pub fn PickerState.refilter(mut p: PickerState) {
             if p.candidates[last].badge == "[new]" {
                 let _ = p.candidates.pop() ?? PickerCandidate {
                     label: "", detail: "", badge: "", search_text: "",
-                    target_path: .None, target_buffer: .None, target_line: 0,
+                    target_path: .None, target_buffer: .None, target_line: 0, target_col_u16: 0,
                     target_command: .None, target_theme: .None, kill_index: .None, preview_text: .None,
                 }
             } else {
@@ -243,6 +246,7 @@ pub fn PickerState.refilter(mut p: PickerState) {
                 target_path: .Some(p.query.clone())
                 target_buffer: .None
                 target_line: 0
+                target_col_u16: 0
                 target_command: .None
                 target_theme: .None
                 kill_index: .None
@@ -302,6 +306,7 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
                         target_path: .Some(disk_path.clone())
                         target_buffer: .None
                         target_line: line_no
+                        target_col_u16: 0
                         target_command: .None
                         target_theme: .None
                         kill_index: .None
@@ -432,6 +437,12 @@ priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u
         out.push(typo.proto.PreviewLine { line_number: 1, spans: move empty_spans, highlight: false })
     }
     typo.proto.PickerPreview { title: title.clone(), lines: move out }
+}
+
+/// Render LSP Markdown hover documentation into a syntax-highlighted `HoverOverlay`.
+pub fn build_markdown_hover_overlay(title: str, markdown: str, max_lines: u64, tab_width: u64) -> typo.proto.HoverOverlay {
+    let preview = build_text_preview("${title}.md", markdown, 0, max_lines, tab_width)
+    typo.proto.HoverOverlay { title: title.clone(), lines: move preview.lines }
 }
 
 pub fn build_picker_overlay(

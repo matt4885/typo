@@ -702,6 +702,57 @@ priv fn draw_picker(
     }
 }
 
+priv fn draw_hover(
+    hover: typo.proto.HoverOverlay,
+    frame_cols: u32,
+    frame_rows: u32,
+    palette: ThemePalette,
+    mut v: tui.View<UiMsg>,
+) {
+    let fc = frame_cols.to_u16()
+    let fr = frame_rows.to_u16()
+    let max_w = if fc > 8u16 { fc - 6u16 } else { fc }
+    let modal_w: u16 = if 78u16 < max_w { 78u16 } else { max_w }
+    let line_rows = hover.lines.len().to_u16()
+    let max_h = if fr > 6u16 { fr - 4u16 } else { fr }
+    let want_h = line_rows + 4u16
+    let modal_h: u16 = if want_h < max_h { want_h } else { max_h }
+
+    v.overlay(
+        "hover-docs",
+        tui.Overlay {
+            width: .Fixed { cells: modal_w }
+            height: .Fixed { cells: modal_h }
+            anchor: .Center
+            background: palette.surface
+            border_color: palette.function
+            border: .Rounded
+            padding: tui.Insets { top: 0u8, right: 1u8, bottom: 0u8, left: 1u8 }
+            backdrop: false
+            trap_focus: false
+        },
+    ) { mut v =>
+        v.on_backdrop_click(UiMsg.DismissOverlay)
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+            v.text(hover.title, tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
+            v.text("C-g / Esc to close", tui.TextOptions { align: .End, foreground: palette.gutter_fg })
+        }
+        v.divider(tui.DividerOptions { foreground: palette.border })
+        v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
+            for pl in hover.lines {
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { mut v =>
+                    v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
+                        for sp in pl.spans {
+                            let clean = safe_span_text(sp.text)
+                            v.span(clean, span_style(sp.kind, sp.tone, palette))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn draw_frame_with_hits(
     frame: typo.proto.ViewFrame,
     mut v: tui.View<UiMsg>,
@@ -768,6 +819,8 @@ pub fn draw_frame_with_hits(
 
     if frame.picker is .Some(picker) {
         draw_picker(picker, frame.cols, frame.rows, palette, mut v)
+    } else if frame.hover is .Some(hover) {
+        draw_hover(hover, frame.cols, frame.rows, palette, mut v)
     } else if frame.prefix_hint is .Some(hint) {
         draw_prefix_hint(hint, frame.cols, frame.rows, palette, mut v)
     }

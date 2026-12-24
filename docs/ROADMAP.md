@@ -132,7 +132,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
     - [x] Default `blood lsp` integration + `[lsp.<lang>]` overrides in `config.toml`
     - [x] Document sync (`initialize`/`initialized`, `didOpen`, `didChange`, `didSave`, `didClose`, clean `shutdown`/`exit`)
     - [x] Live diagnostics gutter (`●`/`▲`/`i`), UTF-16 token underlines (`DiagError`/`DiagWarning`), statusline badge (`[lsp:blood E:N W:M]`), `C-c d` Diagnostics Picker with live preview, and `M-g n`/`p` navigation
-  - [ ] **4.2 — Navigation & Hover**: `C-c h` hover docs popup (with rich Markdown rendering via `md`), `M-.` / `M-g d` goto definition + `M-,` / `M-g b` jump-back stack, `M-g s`/`S` document & workspace symbol pickers, `M-g r` references picker
+  - [x] **4.2 — Navigation & Hover**: `C-c h` Markdown/code-highlighted hover docs popup, `M-.` / `M-g d` goto definition + `M-,` / `M-g b` jump-back stack, `M-g s` document symbols picker, `M-g w` workspace symbols picker, `M-g r` references picker
   - [ ] **4.3 — Interactive Editing Intelligence**: floating completion popup (with `md` doc previews), `C-c r` rename, `C-c a` code actions picker, `C-c f` formatting
 - [ ] **4.4 — `typo.std` Extension SDK**:
   - [ ] Stabilize public Blood APIs for custom commands, modes, hooks, keymaps, pickers, and overlays

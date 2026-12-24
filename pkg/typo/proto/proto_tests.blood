@@ -106,6 +106,7 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
         }
         prefix_hint: .None
         picker: .None
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None

@@ -55,6 +55,7 @@ test "TestApp renders ViewFrame lines, cursor spans, tabs, and statusline" {
         }
         prefix_hint: .None
         picker: .None
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -117,6 +118,7 @@ test "TestApp renders centered two-pane Helix floating picker with live preview"
                 lines: move prev_lines
             })
         })
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -188,6 +190,7 @@ test "TestApp renders split panes and Helix prefix hint popup" {
             entries: move entries
         })
         picker: .None
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -231,6 +234,7 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
         }
         prefix_hint: .None
         picker: .None
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -393,6 +397,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         }
         prefix_hint: .None
         picker: .None
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None
@@ -547,6 +552,7 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
             rows: move rows
             preview: .None
         })
+        hover: .None
         prompt: .None
         search_prompt: .None
         clipboard_copy: .None

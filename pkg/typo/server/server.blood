@@ -13,6 +13,14 @@ priv enum PromptKind {
     GotoLine
     SelectRegex
     SaveAs
+    WorkspaceSymbol
+}
+
+@derive(Copy, Eq)
+priv struct JumpMark {
+    buffer_id: typo.core.BufferId
+    offset: u64
+    scroll_line: u64
 }
 
 priv struct PromptState {
@@ -37,7 +45,9 @@ pub struct ClientViewState {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
+    priv jump_stack: Vec<JumpMark>
     priv confirm_exit_pending: bool
     priv confirm_kill_pending: bool
     priv theme_before_picker: Option<str>
@@ -68,7 +78,9 @@ pub struct Session {
     priv search: Option<SearchState>
     priv last_search_query: str
     priv picker: Option<PickerState>
+    priv hover: Option<typo.proto.HoverOverlay>
     priv prompt: Option<PromptState>
+    priv jump_stack: Vec<JumpMark>
     priv saved_views: Map<u64, SavedView>
     priv disk_meta: Map<u64, (u64, i64)>
     priv confirm_exit_pending: bool
@@ -112,7 +124,9 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         search: .None
         last_search_query: ""
         picker: .None
+        hover: .None
         prompt: .None
+        jump_stack: []
         saved_views: Map.new<u64, SavedView>()
         disk_meta: Map.new<u64, (u64, i64)>()
         confirm_exit_pending: false
@@ -166,8 +180,133 @@ pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
     }
 }
 
+priv fn push_jump_mark(mut s: Session) {
+    let pidx = s.layout.active_index()
+    let bid = s.layout.panes[pidx].buffer_id
+    let off = s.layout.panes[pidx].selections.primary_sel().head
+    let sc = s.layout.panes[pidx].scroll_line
+    if s.jump_stack.len() >= 64 {
+        let _ = s.jump_stack.remove(0) ?? JumpMark { buffer_id: bid, offset: 0, scroll_line: 0 }
+    }
+    s.jump_stack.push(JumpMark { buffer_id: bid, offset: off, scroll_line: sc })
+}
+
+priv fn jump_back(mut s: Session) {
+    let mark_opt: Option<JumpMark> = try { .Some(s.jump_stack.pop()?) } catch { NotFound => .None }
+    match mark_opt {
+        .None => s.message = "Jump stack is empty"
+        .Some(mark) => {
+            if s.find_buffer_index(mark.buffer_id).is_some() {
+                switch_active_pane_to_buffer(mut s, mark.buffer_id)
+                let pidx = s.layout.active_index()
+                s.layout.panes[pidx].selections = typo.core.Selections.single(mark.offset)
+                s.layout.panes[pidx].scroll_line = mark.scroll_line
+                clamp_pane_selections(mut s, pidx)
+                ensure_cursor_visible(mut s)
+                s.message = "Jumped back (${s.jump_stack.len()} left)"
+            } else {
+                s.message = "Previous buffer was closed"
+            }
+        }
+    }
+}
+
+priv fn jump_to_lsp_location(mut s: Session, path: str, line_0: u64, col_u16: u64) needs { std.sys.Fs } {
+    push_jump_mark(mut s)
+    let target = if path.starts_with("/") || s.workspace_root == "." || s.workspace_root.is_empty() {
+        path.clone()
+    } else {
+        std.path.join(s.workspace_root, path)
+    }
+    let opened = try {
+        s.open_file(target)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+    if !opened {
+        log_message(mut s, "Could not open ${path}")
+        return
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let off = s.buffers[bidx].rope.utf16_pos_to_byte(typo.core.TextPos { line: line_0, col: col_u16 }) ?? 0
+    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
+    ensure_cursor_visible(mut s)
+    s.message = "Jumped to ${path}:${line_0 + 1} (M-, to go back)"
+}
+
+priv fn open_locations_picker(mut s: Session, title: str, locations: Vec<LspLocation>) {
+    let cands: Vec<PickerCandidate> = []
+    for loc in locations {
+        let line1 = loc.line + 1
+        cands.push(PickerCandidate {
+            label: "${loc.path}:${line1}:${loc.col_u16 + 1}"
+            detail: ""
+            badge: ""
+            search_text: "${loc.path}:${line1}"
+            target_path: .Some(loc.path.clone())
+            target_buffer: .None
+            target_line: line1
+            target_col_u16: loc.col_u16
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .Locations
+        title: title.clone()
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
+priv fn open_symbols_picker(mut s: Session, title: str, symbols: Vec<LspSymbol>) {
+    let cands: Vec<PickerCandidate> = []
+    for sym in symbols {
+        let line1 = sym.line + 1
+        let detail = if !sym.container.is_empty() {
+            "${sym.container} — ${sym.path}:${line1}"
+        } else {
+            "${sym.path}:${line1}"
+        }
+        cands.push(PickerCandidate {
+            label: sym.name.clone()
+            detail: move detail
+            badge: sym.kind_label.clone()
+            search_text: "${sym.name} ${sym.kind_label} ${sym.container} ${sym.path}"
+            target_path: .Some(sym.path.clone())
+            target_buffer: .None
+            target_line: line1
+            target_col_u16: sym.col_u16
+            target_command: .None
+            target_theme: .None
+            kill_index: .None
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .Symbols
+        title: title.clone()
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.picker = .Some(move p)
+}
+
 /// Apply an asynchronous `LspEvent` delivered by the background LSP actor.
-pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool {
+pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs { std.sys.Fs } {
     match move ev {
         LspEvent.Ready { lang, server_name } => {
             s.lsp_active_lang = lang.clone()
@@ -183,6 +322,64 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool {
             } else {
                 s.diagnostics.insert(norm, move diagnostics)
             }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.HoverResult { lang, markdown } => {
+            match move markdown {
+                .Some(md) => {
+                    let max_h = if s.rows > 8 { (s.rows - 6).to_u64() } else { 12 }
+                    s.hover = .Some(build_markdown_hover_overlay("Hover (${lang})", md, max_h, s.config.tab_width))
+                    s.message = ""
+                }
+                .None => {
+                    s.hover = .None
+                    s.message = "No hover info at cursor"
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.DefinitionResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No definition found"
+            } else if locations.len() == 1 {
+                jump_to_lsp_location(mut s, locations[0].path, locations[0].line, locations[0].col_u16)
+            } else {
+                open_locations_picker(mut s, "Definitions (M-.)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.ReferencesResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No references found"
+            } else {
+                open_locations_picker(mut s, "References (M-g r)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.DocumentSymbolsResult { lang: _, path, symbols } => {
+            if symbols.is_empty() {
+                s.message = "No symbols in ${path}"
+            } else {
+                open_symbols_picker(mut s, "Document Symbols: ${path} (M-g s)", symbols)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.WorkspaceSymbolsResult { lang: _, symbols } => {
+            if symbols.is_empty() {
+                s.message = "No matching workspace symbols"
+            } else {
+                open_symbols_picker(mut s, "Workspace Symbols (M-g w)", symbols)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.RequestError { lang, message } => {
+            log_message(mut s, "LSP (${lang}): ${message}")
             s.rev = typo.core.Revision.next(s.rev)
             true
         }
@@ -217,7 +414,9 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         search: .None
         last_search_query: ""
         picker: .None
+        hover: .None
         prompt: .None
+        jump_stack: []
         confirm_exit_pending: false
         confirm_kill_pending: false
         theme_before_picker: .None
@@ -258,8 +457,14 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     let tmp_picker = std.mem.take(mut s.picker)
     s.picker = std.mem.replace(mut view.picker, move tmp_picker)
 
+    let tmp_hover = std.mem.take(mut s.hover)
+    s.hover = std.mem.replace(mut view.hover, move tmp_hover)
+
     let tmp_prompt = std.mem.take(mut s.prompt)
     s.prompt = std.mem.replace(mut view.prompt, move tmp_prompt)
+
+    let tmp_jumps = std.mem.take(mut s.jump_stack)
+    s.jump_stack = std.mem.replace(mut view.jump_stack, move tmp_jumps)
 
     let tmp_ce = s.confirm_exit_pending
     s.confirm_exit_pending = view.confirm_exit_pending
@@ -1201,6 +1406,21 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         .None => .None
     }
 
+    let hover_overlay: Option<typo.proto.HoverOverlay> = match s.hover {
+        .Some(h) => {
+            let lines_copy: Vec<typo.proto.PreviewLine> = []
+            for pl in h.lines {
+                let spans_copy: Vec<typo.proto.StyledSpan> = []
+                for sp in pl.spans {
+                    spans_copy.push(typo.proto.StyledSpan { text: sp.text.clone(), kind: sp.kind, tone: sp.tone })
+                }
+                lines_copy.push(typo.proto.PreviewLine { line_number: pl.line_number, spans: move spans_copy, highlight: pl.highlight })
+            }
+            .Some(typo.proto.HoverOverlay { title: h.title.clone(), lines: move lines_copy })
+        }
+        .None => .None
+    }
+
     let prompt_overlay: Option<typo.proto.PromptOverlay> = match s.prompt {
         .Some(pr) => .Some(typo.proto.PromptOverlay { label: pr.label.clone(), input: pr.input.clone() })
         .None => .None
@@ -1242,6 +1462,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame needs { std.sys.Fs }
         }
         prefix_hint: move prefix_hint
         picker: move picker_overlay
+        hover: move hover_overlay
         prompt: move prompt_overlay
         search_prompt: move search_prompt
         clipboard_copy: match s.pending_clipboard {
@@ -1276,6 +1497,7 @@ priv fn open_command_palette(mut s: Session) {
             target_path: .None
             target_buffer: .None
             target_line: 0
+            target_col_u16: 0
             target_command: .Some(c.name.clone())
             target_theme: .None
             kill_index: .None
@@ -1308,6 +1530,7 @@ priv fn open_buffer_picker(mut s: Session) {
             target_path: .None
             target_buffer: .Some(b.id)
             target_line: 0
+            target_col_u16: 0
             target_command: .None
             target_theme: .None
             kill_index: .None
@@ -1344,6 +1567,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
             target_path: .Some(move target)
             target_buffer: .None
             target_line: 0
+            target_col_u16: 0
             target_command: .None
             target_theme: .None
             kill_index: .None
@@ -1393,6 +1617,7 @@ priv fn open_occur_picker(mut s: Session) {
             target_path: .None
             target_buffer: .Some(bid)
             target_line: line_no
+            target_col_u16: 0
             target_command: .None
             target_theme: .None
             kill_index: .None
@@ -1430,6 +1655,7 @@ priv fn open_kill_ring_picker(mut s: Session) {
             target_path: .None
             target_buffer: .None
             target_line: 0
+            target_col_u16: 0
             target_command: .None
             target_theme: .None
             kill_index: .Some(idx)
@@ -1475,6 +1701,7 @@ priv fn open_diagnostics_picker(mut s: Session) {
                 target_path: .Some(path.clone())
                 target_buffer: .None
                 target_line: line1
+                target_col_u16: 0
                 target_command: .None
                 target_theme: .None
                 kill_index: .None
@@ -1583,6 +1810,7 @@ priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
             target_path: .None
             target_buffer: .None
             target_line: 0
+            target_col_u16: 0
             target_command: .None
             target_theme: .None
             kill_index: .None
@@ -1658,6 +1886,7 @@ priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
             target_path: .Some(move target)
             target_buffer: .None
             target_line: 0
+            target_col_u16: 0
             target_command: .None
             target_theme: .None
             kill_index: .None
@@ -1801,6 +2030,7 @@ pub fn greet(name: str) -> str {
             target_path: .None
             target_buffer: .None
             target_line: 0
+            target_col_u16: 0
             target_command: .None
             target_theme: .Some(th.clone())
             kill_index: .None
@@ -1883,6 +2113,11 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             return
         }
         if cand.target_path is .Some(path) {
+            if p.kind == .Locations || p.kind == .Symbols {
+                let line_0 = if cand.target_line > 0 { cand.target_line - 1 } else { 0 }
+                jump_to_lsp_location(mut s, path, line_0, cand.target_col_u16)
+                return
+            }
             let opened = try {
                 s.open_file(path)?
                 true
@@ -2081,6 +2316,18 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                         s.buffers[bidx].path = .Some(move norm)
                         let _ = s.save_buffer_at(bidx)
                     }
+                }
+                PromptKind.WorkspaceSymbol => {
+                    let lang = if !s.lsp_active_lang.is_empty() {
+                        s.lsp_active_lang.clone()
+                    } else {
+                        detect_language(s.buffers[s.active_buffer_index()].name).mode_name
+                    }
+                    s.lsp_outbox.push(LspDocSync.RequestWorkspaceSymbols {
+                        lang: move lang
+                        query: pr.input.trim()
+                    })
+                    s.message = "Searching workspace symbols..."
                 }
             }
         }
@@ -2287,6 +2534,51 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "config.reload" {
         let msg = reload_config_live(mut s)
         log_message(mut s, msg)
+        return
+    } else if name == "lsp.hover" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestHover { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Requesting hover..."
+        } else {
+            s.message = "Hover requires a saved/file buffer"
+        }
+        return
+    } else if name == "lsp.definition" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestDefinition { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding definition..."
+        } else {
+            s.message = "Goto definition requires a file buffer"
+        }
+        return
+    } else if name == "lsp.jump-back" {
+        jump_back(mut s)
+        return
+    } else if name == "lsp.references" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestReferences { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding references..."
+        } else {
+            s.message = "References require a file buffer"
+        }
+        return
+    } else if name == "lsp.document-symbols" {
+        if s.buffers[bidx].path is .Some(p) {
+            let lang = detect_language(p).mode_name
+            s.lsp_outbox.push(LspDocSync.RequestDocumentSymbols { lang: move lang, path: p.clone() })
+            s.message = "Loading document symbols..."
+        } else {
+            s.message = "Document symbols require a file buffer"
+        }
+        return
+    } else if name == "lsp.workspace-symbols" {
+        s.prompt = .Some(PromptState { kind: .WorkspaceSymbol, label: "Workspace symbol: ", input: "" })
         return
     } else if name == "lsp.diagnostics" {
         open_diagnostics_picker(mut s)
@@ -2563,6 +2855,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.pending_keys.clear()
         s.search = .None
         s.picker = .None
+        s.hover = .None
         s.prompt = .None
         s.confirm_exit_pending = false
         s.confirm_kill_pending = false
@@ -2599,6 +2892,13 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
 }
 
 priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    if s.hover.is_some() {
+        s.hover = .None
+        if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+            s.message = ""
+            return
+        }
+    }
     if s.picker.is_some() {
         handle_picker_key(mut s, key)
         return
@@ -2926,6 +3226,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         }
         typo.proto.ClientEvent.DismissOverlay => {
             s.picker = .None
+            s.hover = .None
             s.prompt = .None
             s.pending_keys.clear()
             restore_theme_if_cancelled(mut s)
