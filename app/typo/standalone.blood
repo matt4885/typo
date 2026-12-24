@@ -187,6 +187,8 @@ priv fn run_live_tui(initial_files: Vec<str>) -> i32 needs {
     let cfg_res = typo.server.load_layered_config(user_cfg, ".")
     let session = typo.server.Session.new_with_config(move cfg_res.config)
     session.user_config_path = move user_cfg
+    session.memory_dir = typo.server.default_memory_dir()
+    let _ = session.load_workspace_memory()
     session.debounce_enabled = true
     session.async_picker_enabled = true
     if cfg_res.warning is .Some(warn) {

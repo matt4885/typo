@@ -1,0 +1,68 @@
+namespace typo.server
+
+test "WorkspaceMemory persists MRU/frecency and cursor/scroll positions via kv across restarts" {
+    provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("typo-kv-mem")?
+    defer { std.r#test.TempDir.close(move tmp) ?? () }
+    let ws = tmp.path()
+    let kv_dir = std.path.join(ws, "memory.kv")
+
+    let a_path = std.path.join(ws, "alpha.txt")
+    let z_path = std.path.join(ws, "zeta.txt")
+    let body = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n"
+    std.sys.write_text(a_path, body)?
+    std.sys.write_text(z_path, body)?
+
+    // Session 1: open zeta.txt, move cursor to line 6 col 3, run command palette item, and flush to kv!
+    let s1 = Session.new()
+    s1.workspace_root = ws.clone()
+    s1.memory_dir = kv_dir.clone()
+    s1.open_file(z_path)?
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110))) // down x5
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102))) // right x2
+    let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102)))
+    assert s1.snapshot().status.cursor.line == 6
+    assert s1.snapshot().status.cursor.col == 3
+
+    s1.memory.record_command("git.log")
+    s1.memory.record_command("git.log")
+    assert s1.flush_workspace_memory()
+
+    // Session 2: fresh Session loads persisted kv memory!
+    let s2 = Session.new()
+    s2.workspace_root = ws.clone()
+    s2.memory_dir = kv_dir.clone()
+    assert s2.load_workspace_memory()
+
+    // 1. Project file picker (C-x p f) ranks frequently/recently opened `zeta.txt` ABOVE alphabetical `alpha.txt`!
+    let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+    let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(112)))
+    let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102)))
+    if s2.snapshot().picker is .Some(fp) {
+        assert fp.rows.len() >= 2
+        assert fp.rows[0].label == "zeta.txt"
+    } else {
+        assert false
+    }
+    let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+    // 2. Command palette (M-x) floats `git.log` ("Git commit log") to the very top!
+    let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
+    if s2.snapshot().picker is .Some(cp) {
+        assert cp.rows.len() >= 1
+        assert cp.rows[0].detail == "git.log"
+    } else {
+        assert false
+    }
+    let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+    // 3. Reopening `zeta.txt` restores exact cross-session cursor position (line 6, col 3)!
+    s2.open_file(z_path)?
+    assert s2.snapshot().status.cursor.line == 6
+    assert s2.snapshot().status.cursor.col == 3
+    }
+}

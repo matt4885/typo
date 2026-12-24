@@ -108,6 +108,7 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                     p.title = move base_title
                     if !same_as_cached || p.candidates.is_empty() {
                         p.candidates = build_file_picker_candidates(s.workspace_root, files)
+                        apply_file_frecency_to_candidates(mut p.candidates, s.memory, s.workspace_root)
                         p.refilter()
                     }
                     s.picker = .Some(move p)
@@ -166,6 +167,7 @@ priv fn open_command_palette(mut s: Session) {
             target_theme: .None
             kill_index: .None
             preview_text: .Some(move preview)
+            frecency_bonus: s.memory.command_bonus(c.name)
         })
     }
     let p = PickerState {
@@ -224,7 +226,11 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
             root: s.workspace_root.clone()
         })
         let (cands, display_title): (Vec<PickerCandidate>, str) = match s.cached_workspace_files {
-            .Some(cached) => (build_file_picker_candidates(s.workspace_root, cached), title.clone())
+            .Some(cached) => {
+                let built = build_file_picker_candidates(s.workspace_root, cached)
+                apply_file_frecency_to_candidates(mut built, s.memory, s.workspace_root)
+                (move built, title.clone())
+            }
             .None => {
                 let loading_title = if kind == .ProjectFiles {
                     "Project files (indexing…)"
@@ -250,6 +256,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
     }
     let files = walk_workspace_files(s.workspace_root)
     let cands = build_file_picker_candidates(s.workspace_root, files)
+    apply_file_frecency_to_candidates(mut cands, s.memory, s.workspace_root)
     let p = PickerState {
         kind: kind
         title: title.clone()
@@ -1038,6 +1045,7 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             return
         }
         if cand.target_command is .Some(cmd_name) {
+            s.memory.record_command(cmd_name)
             run_command(mut s, cmd_name)
             return
         }

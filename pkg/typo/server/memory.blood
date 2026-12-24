@@ -1,0 +1,464 @@
+namespace typo.server
+
+priv const MEMORY_KEY_TICK: str = "meta:tick"
+priv const MEMORY_PREFIX_FILE: str = "frec:file:"
+priv const MEMORY_PREFIX_CMD: str = "frec:cmd:"
+priv const MEMORY_PREFIX_CURSOR: str = "cur:"
+priv const MAX_MEMORY_VAL_BYTES: u64 = 4096
+
+@derive(Copy, Eq, bind.Pack)
+pub struct FrecencyEntry {
+    pub uses: u64
+    pub last_tick: u64
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub struct CursorMemoryEntry {
+    pub offset: u64
+    pub scroll_line: u64
+    pub scroll_col: u64
+}
+
+@derive(Copy, Eq, bind.Pack)
+priv struct TickRecord {
+    pub tick: u64
+}
+
+/// In-memory cache of MRU/frecency scores and per-file cursor/scroll positions, backed by
+/// Blood's pure-Blood LSM store (`kv.KvDb`) via short-lived open/write/close transactions
+/// so multiple concurrent `typo` processes never contend on the exclusive `kv` directory lock.
+pub struct WorkspaceMemory {
+    pub tick: u64
+    pub file_frecency: Map<str, FrecencyEntry>
+    pub cmd_frecency: Map<str, FrecencyEntry>
+    pub cursors: Map<str, CursorMemoryEntry>
+    priv dirty_tick: bool
+    priv dirty_files: Set<str>
+    priv dirty_cmds: Set<str>
+    priv dirty_cursors: Set<str>
+}
+
+pub fn WorkspaceMemory.new() -> WorkspaceMemory {
+    WorkspaceMemory {
+        tick: 0u64
+        file_frecency: Map.new<str, FrecencyEntry>()
+        cmd_frecency: Map.new<str, FrecencyEntry>()
+        cursors: Map.new<str, CursorMemoryEntry>()
+        dirty_tick: false
+        dirty_files: Set.new<str>()
+        dirty_cmds: Set.new<str>()
+        dirty_cursors: Set.new<str>()
+    }
+}
+
+pub fn default_memory_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return std.path.join(xdg, "typo/memory.kv")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return std.path.join(home, ".local/state/typo/memory.kv")
+        }
+    }
+    ".typo-memory.kv"
+}
+
+priv fn memory_file_key(workspace_root: str, path: str) -> str {
+    let norm = normalize_file_path(path)
+    if norm.starts_with("/") || workspace_root.is_empty() || workspace_root == "." {
+        norm
+    } else {
+        std.path.normalize(std.path.join(workspace_root, norm))
+    }
+}
+
+/// Compute a deterministic frecency boost (`10..=500`) combining usage frequency and recency decay.
+pub fn compute_frecency_bonus(entry: FrecencyEntry, now_tick: u64) -> i64 {
+    let age = if now_tick >= entry.last_tick { now_tick - entry.last_tick } else { 0u64 }
+    let recency: i64 = if age <= 5 {
+        120
+    } else if age <= 20 {
+        80
+    } else if age <= 60 {
+        50
+    } else if age <= 200 {
+        25
+    } else {
+        10
+    }
+    let capped_uses = if entry.uses > 40 { 40u64 } else { entry.uses }
+    recency + (capped_uses * 8).to_i64()
+}
+
+pub fn WorkspaceMemory.has_dirty(m: WorkspaceMemory) -> bool {
+    m.dirty_tick || !m.dirty_files.is_empty() || !m.dirty_cmds.is_empty() || !m.dirty_cursors.is_empty()
+}
+
+pub fn WorkspaceMemory.record_file(mut m: WorkspaceMemory, workspace_root: str, path: str) {
+    let key = memory_file_key(workspace_root, path)
+    if key.is_empty() {
+        return
+    }
+    m.tick = m.tick + 1
+    m.dirty_tick = true
+    let prev_uses = match m.file_frecency.get_view(key) {
+        .Some(e) => e.uses
+        .None => 0u64
+    }
+    m.file_frecency.insert(key.clone(), FrecencyEntry { uses: prev_uses + 1, last_tick: m.tick })
+    let _ = m.dirty_files.insert(move key)
+}
+
+pub fn WorkspaceMemory.record_command(mut m: WorkspaceMemory, cmd_name: str) {
+    if cmd_name.is_empty() {
+        return
+    }
+    m.tick = m.tick + 1
+    m.dirty_tick = true
+    let prev_uses = match m.cmd_frecency.get_view(cmd_name) {
+        .Some(e) => e.uses
+        .None => 0u64
+    }
+    m.cmd_frecency.insert(cmd_name.clone(), FrecencyEntry { uses: prev_uses + 1, last_tick: m.tick })
+    let _ = m.dirty_cmds.insert(cmd_name.clone())
+}
+
+pub fn WorkspaceMemory.record_cursor(
+    mut m: WorkspaceMemory,
+    workspace_root: str,
+    path: str,
+    offset: u64,
+    scroll_line: u64,
+    scroll_col: u64,
+) {
+    let key = memory_file_key(workspace_root, path)
+    if key.is_empty() {
+        return
+    }
+    let entry = CursorMemoryEntry { offset: offset, scroll_line: scroll_line, scroll_col: scroll_col }
+    if m.cursors.get_view(key) is .Some(prev) {
+        if prev == entry {
+            return
+        }
+    }
+    m.cursors.insert(key.clone(), entry)
+    let _ = m.dirty_cursors.insert(move key)
+}
+
+pub fn WorkspaceMemory.file_bonus(m: WorkspaceMemory, workspace_root: str, path: str) -> i64 {
+    let key = memory_file_key(workspace_root, path)
+    match m.file_frecency.get_view(key) {
+        .Some(e) => compute_frecency_bonus(e, m.tick)
+        .None => 0
+    }
+}
+
+pub fn WorkspaceMemory.command_bonus(m: WorkspaceMemory, cmd_name: str) -> i64 {
+    match m.cmd_frecency.get_view(cmd_name) {
+        .Some(e) => compute_frecency_bonus(e, m.tick)
+        .None => 0
+    }
+}
+
+pub fn WorkspaceMemory.cursor_for(m: WorkspaceMemory, workspace_root: str, path: str) -> Option<CursorMemoryEntry> {
+    let key = memory_file_key(workspace_root, path)
+    match m.cursors.get_view(key) {
+        .Some(e) => .Some(CursorMemoryEntry { offset: e.offset, scroll_line: e.scroll_line, scroll_col: e.scroll_col })
+        .None => .None
+    }
+}
+
+priv fn unpack_frecency(raw: [u8]) -> Option<FrecencyEntry> {
+    try {
+        let r = bind.reader_with_limit(raw, MAX_MEMORY_VAL_BYTES)?
+        let v = bind.Pack.unpack<FrecencyEntry>(raw, mut r)?
+        bind.finished(raw, r)?
+        .Some(v)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+}
+
+priv fn unpack_cursor_mem(raw: [u8]) -> Option<CursorMemoryEntry> {
+    try {
+        let r = bind.reader_with_limit(raw, MAX_MEMORY_VAL_BYTES)?
+        let v = bind.Pack.unpack<CursorMemoryEntry>(raw, mut r)?
+        bind.finished(raw, r)?
+        .Some(v)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+}
+
+priv fn unpack_tick(raw: [u8]) -> Option<u64> {
+    try {
+        let r = bind.reader_with_limit(raw, MAX_MEMORY_VAL_BYTES)?
+        let v = bind.Pack.unpack<TickRecord>(raw, mut r)?
+        bind.finished(raw, r)?
+        .Some(v.tick)
+    } catch {
+        bind.TooLarge { .. } | std.Malformed { .. } => .None
+    }
+}
+
+priv fn kv_open_best_effort(dir: str) -> Option<kv.KvDb> needs { std.sys.Fs } {
+    if dir.is_empty() {
+        return .None
+    }
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    try {
+        .Some(kv.KvDb.open(dir)?)
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => .None
+    }
+}
+
+/// Load persisted MRU/frecency scores and cursor/scroll positions from `kv` into `m`.
+pub fn WorkspaceMemory.load_from_kv(mut m: WorkspaceMemory, dir: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() || !(std.sys.Fs.exists(dir) ?? false) {
+        return false
+    }
+    let db = match kv_open_best_effort(dir) {
+        .Some(d) => d
+        .None => return false
+    }
+    defer kv.KvDb.close_quiet(move db)
+
+    let tick_key = std.bytes.of_str(MEMORY_KEY_TICK)
+    let tick_val: Option<Vec<u8>> = try {
+        db.get(tick_key.view_of())?
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => .None
+    }
+    if tick_val is .Some(tb) {
+        if unpack_tick(tb.view_of()) is .Some(t) {
+            if t > m.tick {
+                m.tick = t
+            }
+        }
+    }
+
+    let fp = std.bytes.of_str(MEMORY_PREFIX_FILE)
+    let _ = try {
+        let _ = db.scan_prefix_each(fp.view_of()) { k, v =>
+            let ks = std.text.from_utf8_lossy(k)
+            let stripped: Option<str> = try { .Some(ks.strip_prefix(MEMORY_PREFIX_FILE)?) } catch { std.NotFound => .None }
+            if stripped is .Some(path_k) {
+                if unpack_frecency(v) is .Some(entry) {
+                    m.file_frecency.insert(move path_k, entry)
+                }
+            }
+        }?
+        true
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => false
+    }
+
+    let cp = std.bytes.of_str(MEMORY_PREFIX_CMD)
+    let _ = try {
+        let _ = db.scan_prefix_each(cp.view_of()) { k, v =>
+            let ks = std.text.from_utf8_lossy(k)
+            let stripped: Option<str> = try { .Some(ks.strip_prefix(MEMORY_PREFIX_CMD)?) } catch { std.NotFound => .None }
+            if stripped is .Some(cmd_k) {
+                if unpack_frecency(v) is .Some(entry) {
+                    m.cmd_frecency.insert(move cmd_k, entry)
+                }
+            }
+        }?
+        true
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => false
+    }
+
+    let curp = std.bytes.of_str(MEMORY_PREFIX_CURSOR)
+    let _ = try {
+        let _ = db.scan_prefix_each(curp.view_of()) { k, v =>
+            let ks = std.text.from_utf8_lossy(k)
+            let stripped: Option<str> = try { .Some(ks.strip_prefix(MEMORY_PREFIX_CURSOR)?) } catch { std.NotFound => .None }
+            if stripped is .Some(path_k) {
+                if unpack_cursor_mem(v) is .Some(entry) {
+                    m.cursors.insert(move path_k, entry)
+                }
+            }
+        }?
+        true
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => false
+    }
+
+    true
+}
+
+priv fn kv_put_best_effort(mut db: kv.KvDb, key_str: str, val: [u8]) -> bool needs { std.sys.Fs } {
+    let kb = std.bytes.of_str(key_str)
+    try {
+        db.put(kb.view_of(), val)?
+        true
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => false
+    }
+}
+
+/// Persist all dirty MRU/frecency entries and cursor/scroll positions to `kv` in a short-lived transaction.
+pub fn WorkspaceMemory.flush_to_kv(mut m: WorkspaceMemory, dir: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() || !m.has_dirty() {
+        return false
+    }
+    let db = match kv_open_best_effort(dir) {
+        .Some(d) => d
+        .None => return false
+    }
+    defer kv.KvDb.close_quiet(move db)
+
+    let wrote = false
+    if m.dirty_tick {
+        let buf = std.buf.new<u8>()
+        TickRecord { tick: m.tick }.pack(mut buf)
+        if kv_put_best_effort(mut db, MEMORY_KEY_TICK, buf.view_of()) {
+            wrote = true
+        }
+    }
+
+    m.dirty_files.for_each { path_k =>
+        if m.file_frecency.get_view(path_k) is .Some(entry) {
+            let buf = std.buf.new<u8>()
+            entry.pack(mut buf)
+            if kv_put_best_effort(mut db, "${MEMORY_PREFIX_FILE}${path_k}", buf.view_of()) {
+                wrote = true
+            }
+        }
+    }
+    m.dirty_cmds.for_each { cmd_k =>
+        if m.cmd_frecency.get_view(cmd_k) is .Some(entry) {
+            let buf = std.buf.new<u8>()
+            entry.pack(mut buf)
+            if kv_put_best_effort(mut db, "${MEMORY_PREFIX_CMD}${cmd_k}", buf.view_of()) {
+                wrote = true
+            }
+        }
+    }
+    m.dirty_cursors.for_each { path_k =>
+        if m.cursors.get_view(path_k) is .Some(entry) {
+            let buf = std.buf.new<u8>()
+            entry.pack(mut buf)
+            if kv_put_best_effort(mut db, "${MEMORY_PREFIX_CURSOR}${path_k}", buf.view_of()) {
+                wrote = true
+            }
+        }
+    }
+
+    m.dirty_tick = false
+    m.dirty_files.clear()
+    m.dirty_cmds.clear()
+    m.dirty_cursors.clear()
+    wrote
+}
+
+priv fn apply_file_frecency_to_candidates(mut cands: Vec<PickerCandidate>, mem: WorkspaceMemory, workspace_root: str) {
+    let i: u64 = 0
+    while i < cands.len() {
+        if cands[i].target_path is .Some(p) {
+            cands[i].frecency_bonus = mem.file_bonus(workspace_root, p)
+        }
+        i = i + 1
+    }
+}
+
+priv fn record_pane_cursor_memory(mut s: Session, pidx: u64) {
+    if pidx >= s.layout.panes.len() {
+        return
+    }
+    let bid = s.layout.panes[pidx].buffer_id
+    if s.find_buffer_index(bid) is .Some(bidx) {
+        if s.buffers[bidx].path is .Some(path) {
+            let head = s.layout.panes[pidx].selections.primary_sel().head
+            let sl = s.layout.panes[pidx].scroll_line
+            let sc = s.layout.panes[pidx].scroll_col
+            s.memory.record_cursor(s.workspace_root, path, head, sl, sc)
+        }
+    }
+}
+
+priv fn record_all_pane_cursors_to_memory(mut s: Session) {
+    let i: u64 = 0
+    while i < s.layout.panes.len() {
+        record_pane_cursor_memory(mut s, i)
+        i = i + 1
+    }
+}
+
+pub fn Session.load_workspace_memory(mut s: Session) -> bool needs { std.sys.Fs } {
+    s.memory.load_from_kv(s.memory_dir)
+}
+
+pub fn Session.flush_workspace_memory(mut s: Session) -> bool needs { std.sys.Fs } {
+    record_all_pane_cursors_to_memory(mut s)
+    s.memory.flush_to_kv(s.memory_dir)
+}

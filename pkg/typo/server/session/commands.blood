@@ -643,6 +643,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "editor.exit" {
         if s.daemon_mode {
             // In daemon mode, C-x C-c detaches this client cleanly while keeping buffers warm in the daemon
+            let _ = s.flush_workspace_memory()
             s.closed = true
             return
         }
@@ -652,6 +653,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
             s.message = "Unsaved changes in ${dirty_count} buffer(s) — press C-x C-c again to quit, or C-x s to save all"
             return
         }
+        let _ = s.flush_workspace_memory()
         s.closed = true
         return
     } else if name == "daemon.shutdown" {

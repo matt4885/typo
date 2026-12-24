@@ -84,6 +84,7 @@ pub struct PickerCandidate {
     pub preview_text: Option<str>
     pub action_index: Option<u64> = .None
     pub target_language: Option<str> = .None
+    pub frecency_bonus: i64 = 0
 }
 
 @derive(Copy, Eq)
@@ -322,10 +323,30 @@ priv fn resolve_workspace_path(root: str, rel: str) -> str {
 priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) -> Vec<RankedCandidate> {
     let out: Vec<RankedCandidate> = []
     if query.is_empty() {
+        let has_boost = false
         let i: u64 = 0
         while i < candidates.len() {
-            out.push(RankedCandidate { index: i, score: 0 })
+            let bonus = candidates[i].frecency_bonus
+            if bonus != 0 {
+                has_boost = true
+            }
+            out.push(RankedCandidate { index: i, score: bonus })
             i = i + 1
+        }
+        if has_boost {
+            out.sort_by { a, b =>
+                if a.score > b.score {
+                    Ordering.Less
+                } else if a.score < b.score {
+                    Ordering.Greater
+                } else if a.index < b.index {
+                    Ordering.Less
+                } else if a.index > b.index {
+                    Ordering.Greater
+                } else {
+                    Ordering.Equal
+                }
+            }
         }
         return out
     }
@@ -335,7 +356,7 @@ priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) ->
     for cand in candidates {
         let hay = std.bytes.of_str(cand.search_text)
         if matcher.score_only(needle.view_of(), hay.view_of()) is .Some(sc) {
-            out.push(RankedCandidate { index: i, score: sc })
+            out.push(RankedCandidate { index: i, score: sc + cand.frecency_bonus })
         }
         i = i + 1
     }

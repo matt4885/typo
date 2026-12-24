@@ -86,6 +86,8 @@ pub struct Session {
     pub workspace_root: str
     pub watch_root: str
     pub user_config_path: str
+    pub memory_dir: str = ""
+    pub memory: WorkspaceMemory
     pub git_ctx: GitContext
     pub ast_ctx: AstContext
     pub diagnostics: Map<str, Vec<Diagnostic>>
@@ -153,6 +155,8 @@ pub fn Session.new_with_config(move config: EditorConfig) -> Session {
         workspace_root: "."
         watch_root: ""
         user_config_path: ""
+        memory_dir: ""
+        memory: WorkspaceMemory.new()
         git_ctx: GitContext.new()
         ast_ctx: AstContext.new()
         diagnostics: Map.new<str, Vec<Diagnostic>>()
@@ -409,6 +413,7 @@ priv fn save_pane_view_state(mut s: Session, pidx: u64) {
         scroll_col: s.layout.panes[pidx].scroll_col
     }
     s.saved_views.insert(bid.raw, move view)
+    record_pane_cursor_memory(mut s, pidx)
 }
 
 priv fn clear_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId) {
@@ -550,10 +555,18 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
                 typo.core.Buffer.from_file(new_id, norm_path, "")
             }
             s.buffers.push(move buf)
+            if s.memory.cursor_for(s.workspace_root, norm_path) is .Some(cm) {
+                s.saved_views.insert(new_id.raw, SavedView {
+                    selections: typo.core.Selections.single(cm.offset)
+                    scroll_line: cm.scroll_line
+                    scroll_col: cm.scroll_col
+                })
+            }
             new_id
         }
     }
 
+    s.memory.record_file(s.workspace_root, norm_path)
     switch_active_pane_to_buffer(mut s, target_id)
     s.pending_keys.clear()
     s.search = .None
@@ -637,6 +650,7 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
             let _ = s.disk_base.remove(bid.raw)
         }
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+        let _ = s.flush_workspace_memory()
         let lang = buffer_language(s.buffers[bidx]).mode_name
         if s.config.lsp_for_lang(lang).is_some() {
             s.lsp_outbox.push(LspDocSync.DidSave { lang: move lang, path: target.clone() })

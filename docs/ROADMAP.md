@@ -118,7 +118,7 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
   - [ ] Perceptually uniform surface tinting & contrast-checked theme derivation (`color`)
 - **Extended Workspace Capabilities (`pty`/`vt`, `kv`/`bsqlite`)**:
   - [ ] Integrated terminal pane (`pty` + `vt`) (`M-x term` / split terminal buffer inside `typo` panes and daemon sessions)
-  - [ ] Persistent MRU/frecency ranking in pickers, cross-session cursor/scroll memory, and workspace caches (`kv` or `bsqlite`)
+  - [x] Persistent MRU/frecency ranking in pickers, cross-session cursor/scroll memory, and workspace caches (`kv`)
 
 ---
 

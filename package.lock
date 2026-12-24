@@ -49,6 +49,16 @@ Lock {
       path: "pkg/jsonrpc"
     }
     LockedDep {
+      name: "kv"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:267d378b1c61b6d7d23f01a3c990e2b0f01dd6dea1812154247404044f6bbf56"
+      path: "pkg/kv"
+      caps: [.Fs]
+    }
+    LockedDep {
       name: "regex"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
