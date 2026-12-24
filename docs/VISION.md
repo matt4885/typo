@@ -49,6 +49,9 @@ The visual language aims to stay calm and minimal during editing, then surface r
 | `C-a` / `C-e` | Line start / line end | Smart toggle between indentation and col 0 optional |
 | `M-f` / `M-b` | Forward / backward word | Unicode word-boundary aware |
 | `M-a` / `M-e` | Backward / forward sentence | Paragraph-aware sentence motion |
+| `M-{` / `M-}` | Backward / forward paragraph | Blank-line delimited blocks |
+| `M-m` | Back to indentation | First non-whitespace char on current line |
+| `M-r` | Move to window line | Cycles cursor center → top → bottom without scrolling |
 | `C-v` / `M-v` | Page down / page up | Half/full-page configurable |
 | `M-<` / `M->` | Start / end of buffer | |
 | `C-l` | Recenter viewport | Cycles center → top → bottom |

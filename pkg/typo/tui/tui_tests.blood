@@ -331,6 +331,48 @@ test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {
         _ => assert false
     }
 
+    // M-{ and M-} across legacy ESC-prefix, shifted+MOD_SHIFT, and Kitty base-key+MOD_SHIFT
+    let m_lbrace_legacy = translate_event(
+        terminal.Event.Key { code: 123u32, mods: terminal.MOD_ALT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_lbrace_shifted = translate_event(
+        terminal.Event.Key { code: 123u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_lbrace_kitty = translate_event(
+        terminal.Event.Key { code: 91u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_rbrace_kitty = translate_event(
+        terminal.Event.Key { code: 93u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    let m_rbrace_shifted = translate_event(
+        terminal.Event.Key { code: 125u32, mods: terminal.MOD_ALT | terminal.MOD_SHIFT, kind: terminal.KEY_PRESS },
+        empty.view_of(),
+    )
+    match m_lbrace_legacy {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(123)
+        _ => assert false
+    }
+    match m_lbrace_shifted {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(123)
+        _ => assert false
+    }
+    match m_lbrace_kitty {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(123)
+        _ => assert false
+    }
+    match m_rbrace_kitty {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(125)
+        _ => assert false
+    }
+    match m_rbrace_shifted {
+        .Some(typo.proto.ClientEvent.Key(k)) => assert k == typo.core.KeyEvent.meta(125)
+        _ => assert false
+    }
+
     // Standalone Kitty modifier/functional keys (Right Shift 57447, Left Shift 57441, CapsLock 57358, F1)
     // must be ignored rather than inserted as Private Use Area characters
     assert translate_event(

@@ -365,13 +365,17 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.meta(98), "cursor.word-backward", "Backward word")      // M-b
     km.bind(KeyEvent.meta(97), "cursor.sentence-backward", "Backward sentence") // M-a
     km.bind(KeyEvent.meta(101), "cursor.sentence-forward", "Forward sentence")  // M-e
+    km.bind(KeyEvent.meta(123), "cursor.paragraph-backward", "Backward paragraph") // M-{
+    km.bind(KeyEvent.meta(125), "cursor.paragraph-forward", "Forward paragraph")   // M-}
+    km.bind(KeyEvent.meta(109), "cursor.back-to-indentation", "Back to indentation") // M-m
+    km.bind(KeyEvent.meta(114), "cursor.window-line-cycle", "Move to window line")   // M-r
     km.bind(KeyEvent.ctrl(118), "cursor.page-down", "Page down")             // C-v
     km.bind(KeyEvent.meta(118), "cursor.page-up", "Page up")                 // M-v
     km.bind(KeyEvent.meta(60), "cursor.buffer-start", "Buffer start")        // M-<
     km.bind(KeyEvent.meta(62), "cursor.buffer-end", "Buffer end")            // M->
     km.bind(KeyEvent.ctrl(108), "view.recenter", "Recenter viewport")        // C-l
 
-    // Standard navigation keys
+    // Standard & modified navigation keys
     km.bind(KeyEvent.plain(.Right), "cursor.char-forward", "Forward char")
     km.bind(KeyEvent.plain(.Left), "cursor.char-backward", "Backward char")
     km.bind(KeyEvent.plain(.Down), "cursor.line-down", "Next line")
@@ -380,6 +384,12 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.plain(.End), "cursor.line-end", "Line end")
     km.bind(KeyEvent.plain(.PageDown), "cursor.page-down", "Page down")
     km.bind(KeyEvent.plain(.PageUp), "cursor.page-up", "Page up")
+    km.bind(KeyEvent { code: .Right, mods: KeyMods { ctrl: true } }, "cursor.word-forward", "Forward word")
+    km.bind(KeyEvent { code: .Left, mods: KeyMods { ctrl: true } }, "cursor.word-backward", "Backward word")
+    km.bind(KeyEvent { code: .Right, mods: KeyMods { meta: true } }, "cursor.word-forward", "Forward word")
+    km.bind(KeyEvent { code: .Left, mods: KeyMods { meta: true } }, "cursor.word-backward", "Backward word")
+    km.bind(KeyEvent { code: .Home, mods: KeyMods { ctrl: true } }, "cursor.buffer-start", "Buffer start")
+    km.bind(KeyEvent { code: .End, mods: KeyMods { ctrl: true } }, "cursor.buffer-end", "Buffer end")
 
     // Editing, mark, kill ring, undo
     km.bind(KeyEvent.plain(.Enter), "edit.newline", "Newline")
@@ -468,6 +478,9 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     mg.insert(KeyEvent.char_key(112), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
     mg.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
     mg.insert(KeyEvent.char_key(62), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
+    mg.insert(KeyEvent.meta(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.meta(110), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
+    mg.insert(KeyEvent.meta(112), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
     km.bind_prefix(KeyEvent.meta(103), "Goto (M-g)", move mg)
 
     // C-c mode-local & LSP prefix

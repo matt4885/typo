@@ -59,6 +59,9 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     if name != "view.recenter" {
         s.layout.panes[pidx].recenter_phase = 0u8
     }
+    if name != "cursor.window-line-cycle" {
+        s.layout.panes[pidx].window_line_phase = 0u8
+    }
 
     let sels = s.layout.panes[pidx].selections.clone_sels()
     let mutated_buffer = false
@@ -336,6 +339,18 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "cursor.sentence-backward" {
         s.layout.panes[pidx].selections = typo.core.move_sentence_backward(sels, s.buffers[bidx].rope)
         s.message = ""
+    } else if name == "cursor.paragraph-forward" {
+        s.layout.panes[pidx].selections = typo.core.move_paragraph_forward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.paragraph-backward" {
+        s.layout.panes[pidx].selections = typo.core.move_paragraph_backward(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.back-to-indentation" {
+        s.layout.panes[pidx].selections = typo.core.move_back_to_indentation(sels, s.buffers[bidx].rope)
+        s.message = ""
+    } else if name == "cursor.window-line-cycle" {
+        move_to_window_line_cycle(mut s)
+        return
     } else if name == "cursor.page-down" {
         let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
         s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, step, tw)
@@ -572,6 +587,8 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     let bid = s.buffers[bidx].id
                     let active_pid = s.layout.active
                     let sels = s.layout.panes[pidx].selections.clone_sels()
+                    s.layout.panes[pidx].recenter_phase = 0u8
+                    s.layout.panes[pidx].window_line_phase = 0u8
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
                     clamp_sibling_panes(mut s, bid, active_pid)
                     mark_buffer_mutated(mut s, bidx)

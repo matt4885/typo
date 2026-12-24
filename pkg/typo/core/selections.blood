@@ -604,3 +604,119 @@ pub fn move_sentence_backward(s: Selections, r: Rope) -> Selections {
     }
     Selections.normalize(move out, s.primary)
 }
+
+/// Emacs `forward-paragraph` (`M-}`): skip leading blank lines, move across the next
+/// block of non-blank lines, and land at the start of the following blank line (or EOF).
+pub fn paragraph_forward_from(r: Rope, offset: u64) -> u64 {
+    let len = r.byte_len()
+    if len == 0 || offset >= len {
+        return len
+    }
+    let lc = r.line_count()
+    let line = r.byte_to_line(offset) ?? 0
+    while line < lc && is_blank_line(r, line) {
+        line = line + 1
+    }
+    if line >= lc {
+        return len
+    }
+    while line < lc && !is_blank_line(r, line) {
+        line = line + 1
+    }
+    if line >= lc {
+        return len
+    }
+    r.line_to_byte(line) ?? len
+}
+
+/// Emacs `backward-paragraph` (`M-{`): skip preceding blank lines, walk backward over the
+/// preceding block of non-blank lines, and land at the blank line immediately above it (or 0).
+pub fn paragraph_backward_from(r: Rope, offset: u64) -> u64 {
+    if offset == 0 {
+        return 0
+    }
+    let len = r.byte_len()
+    let cur = if offset > len { len } else { offset }
+    if cur == 0 {
+        return 0
+    }
+    let line = r.byte_to_line(cur) ?? 0
+    let line_start = r.line_to_byte(line) ?? 0
+
+    if !is_blank_line(r, line) && cur == line_start {
+        if line == 0 {
+            return 0
+        }
+        if is_blank_line(r, line - 1) {
+            line = line - 1
+        }
+    }
+
+    while is_blank_line(r, line) {
+        if line == 0 {
+            return 0
+        }
+        line = line - 1
+    }
+
+    while line > 0 && !is_blank_line(r, line - 1) {
+        line = line - 1
+    }
+    if line == 0 {
+        return 0
+    }
+    r.line_to_byte(line - 1) ?? 0
+}
+
+pub fn move_paragraph_forward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let next = paragraph_forward_from(r, sel.head)
+        out.push(move_sel_head(sel, next, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+pub fn move_paragraph_backward(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let prev = paragraph_backward_from(r, sel.head)
+        out.push(move_sel_head(sel, prev, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+/// Emacs `back-to-indentation` (`M-m`): first non-whitespace byte on the current line.
+pub fn back_to_indentation_from(r: Rope, offset: u64) -> u64 {
+    let line = r.byte_to_line(offset) ?? 0
+    let start = r.line_to_byte(line) ?? 0
+    let end = r.line_end_byte(line) ?? start
+    skip_horiz_ws(r, start, end)
+}
+
+pub fn move_back_to_indentation(s: Selections, r: Rope) -> Selections {
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        let target = back_to_indentation_from(r, sel.head)
+        out.push(move_sel_head(sel, target, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}
+
+/// Move all cursors to the start of `target_line` (clamped to valid line range).
+pub fn move_to_line(s: Selections, r: Rope, target_line: u64) -> Selections {
+    let lc = r.line_count()
+    let clamped = if lc == 0 {
+        0u64
+    } else if target_line >= lc {
+        lc - 1
+    } else {
+        target_line
+    }
+    let target_byte = r.line_to_byte(clamped) ?? 0
+    let out: Vec<Selection> = []
+    for sel in s.items {
+        out.push(move_sel_head(sel, target_byte, 0))
+    }
+    Selections.normalize(move out, s.primary)
+}

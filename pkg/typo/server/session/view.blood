@@ -168,6 +168,35 @@ priv fn recenter_viewport(mut s: Session) {
     }
 }
 
+priv fn move_to_window_line_cycle(mut s: Session) {
+    sync_pane_dimensions(mut s)
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
+    let lc = s.buffers[bidx].rope.line_count()
+    let max_line = if lc > 0 { lc - 1 } else { 0 }
+    let sc = s.layout.panes[pidx].scroll_line
+    let top_line = if sc <= max_line { sc } else { max_line }
+    let vis_end = if top_line + vh - 1 <= max_line { top_line + vh - 1 } else { max_line }
+    let center_line = top_line + (vis_end - top_line) / 2
+
+    let phase = s.layout.panes[pidx].window_line_phase
+    let target_line = if phase == 0u8 {
+        s.layout.panes[pidx].window_line_phase = 1u8
+        center_line
+    } else if phase == 1u8 {
+        s.layout.panes[pidx].window_line_phase = 2u8
+        top_line
+    } else {
+        s.layout.panes[pidx].window_line_phase = 0u8
+        vis_end
+    }
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    s.layout.panes[pidx].selections = typo.core.move_to_line(sels, s.buffers[bidx].rope, target_line)
+    s.layout.panes[pidx].scroll_col = 0
+    s.message = ""
+}
+
 priv fn format_trail(keys: Vec<typo.core.KeyEvent>) -> str {
     let parts: Vec<str> = []
     for k in keys {

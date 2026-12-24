@@ -468,3 +468,135 @@ test "property: sentence motion always preserves char boundaries and monotonicit
         fwd_ok && bwd_ok && bwd_progress
     }
 }
+
+test "Emacs Tier 1 motions: M-{ / M-} paragraphs, M-m indentation, M-r / M-g M-* / modified nav keybinds" {
+    // 1. Paragraph motion (M-} / M-{)
+    let text = "line 1\nline 2\n\nline 3\nline 4\n   \nline 5\n"
+    let r = Rope.from_str(text)
+    // line 0: 0..6 ("line 1"), line 1: 7..13 ("line 2")
+    // line 2: 14 (blank "")
+    // line 3: 15..21 ("line 3"), line 4: 22..28 ("line 4")
+    // line 5: 29..32 (blank "   ")
+    // line 6: 33..39 ("line 5")
+    // line 7: 40 (trailing empty line at EOF)
+    assert paragraph_forward_from(r, 0) == 14
+    assert paragraph_forward_from(r, 10) == 14
+    assert paragraph_forward_from(r, 14) == 29
+    assert paragraph_forward_from(r, 29) == 40
+    assert paragraph_forward_from(r, 40) == 40
+
+    assert paragraph_backward_from(r, 40) == 29
+    assert paragraph_backward_from(r, 35) == 29
+    assert paragraph_backward_from(r, 33) == 14
+    assert paragraph_backward_from(r, 29) == 14
+    assert paragraph_backward_from(r, 22) == 14
+    assert paragraph_backward_from(r, 15) == 0
+    assert paragraph_backward_from(r, 14) == 0
+    assert paragraph_backward_from(r, 7) == 0
+    assert paragraph_backward_from(r, 0) == 0
+
+    // Leading/multiple blank lines and empty buffer
+    let multi = Rope.from_str("\n\np1\n\n\np2")
+    assert paragraph_forward_from(multi, 0) == 5
+    assert paragraph_forward_from(multi, 5) == 9
+    assert paragraph_backward_from(multi, 9) == 6
+    assert paragraph_backward_from(multi, 6) == 1
+    assert paragraph_backward_from(multi, 1) == 0
+    let empty = Rope.from_str("")
+    assert paragraph_forward_from(empty, 0) == 0
+    assert paragraph_backward_from(empty, 0) == 0
+
+    // 2. Back to indentation (M-m)
+    let ind = Rope.from_str("    let x = 1\n\t\tfoo()\nplain\n    \n")
+    assert back_to_indentation_from(ind, 0) == 4
+    assert back_to_indentation_from(ind, 10) == 4
+    assert back_to_indentation_from(ind, 14) == 16
+    assert back_to_indentation_from(ind, 20) == 16
+    assert back_to_indentation_from(ind, 25) == 22
+    assert back_to_indentation_from(ind, 28) == 32 // all-space line -> line end
+
+    // Multi-cursor & active mark with M-m
+    let sels = Selections.single(10).add_selection(Selection.caret(20))
+    let moved_ind = move_back_to_indentation(sels, ind)
+    assert moved_ind.len() == 2
+    assert moved_ind.items[0].head == 4
+    assert moved_ind.items[1].head == 16
+
+    // 3. Keymap bindings for Tier 1 chords, M-g M-* aliases, and modified nav keys
+    let km = default_emacs_keymap()
+    assert km.binding_for_command("cursor.paragraph-backward") == .Some("M-{")
+    assert km.binding_for_command("cursor.paragraph-forward") == .Some("M-}")
+    assert km.binding_for_command("cursor.back-to-indentation") == .Some("M-m")
+    assert km.binding_for_command("cursor.window-line-cycle") == .Some("M-r")
+    assert km.binding_for_command("goto.line") == .Some("M-g g")
+    assert km.binding_for_command("cursor.word-forward") == .Some("M-f")
+
+    let mg_mg: Vec<KeyEvent> = []
+    mg_mg.push(KeyEvent.meta(103))
+    mg_mg.push(KeyEvent.meta(103))
+    match km.resolve(mg_mg.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "goto.line"
+        _ => assert false
+    }
+
+    let mg_mn: Vec<KeyEvent> = []
+    mg_mn.push(KeyEvent.meta(103))
+    mg_mn.push(KeyEvent.meta(110))
+    match km.resolve(mg_mn.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "lsp.next-diagnostic"
+        _ => assert false
+    }
+
+    let mg_mp: Vec<KeyEvent> = []
+    mg_mp.push(KeyEvent.meta(103))
+    mg_mp.push(KeyEvent.meta(112))
+    match km.resolve(mg_mp.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "lsp.prev-diagnostic"
+        _ => assert false
+    }
+
+    let c_right: Vec<KeyEvent> = []
+    c_right.push(KeyEvent { code: .Right, mods: KeyMods { ctrl: true } })
+    match km.resolve(c_right.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "cursor.word-forward"
+        _ => assert false
+    }
+
+    let m_left: Vec<KeyEvent> = []
+    m_left.push(KeyEvent { code: .Left, mods: KeyMods { meta: true } })
+    match km.resolve(m_left.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "cursor.word-backward"
+        _ => assert false
+    }
+
+    let c_end: Vec<KeyEvent> = []
+    c_end.push(KeyEvent { code: .End, mods: KeyMods { ctrl: true } })
+    match km.resolve(c_end.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "cursor.buffer-end"
+        _ => assert false
+    }
+}
+
+test "property: paragraph motion always makes strict progress and preserves char boundaries" {
+    let chunks = ["alpha\n", "  beta\n", "\n", "   \n", "🦀\n", "gamma"]
+    verify.property(seed: 5150, trials: 100) { mut t =>
+        let buf = std.bytes.Bytes.new()
+        let count = t.uint_span(0, 14)
+        let i: u64 = 0
+        while i < count {
+            buf.push_str(chunks[t.pick(chunks.len())])
+            i = i + 1
+        }
+        let r = Rope.from_str(std.text.from_utf8_lossy(buf.view_of()))
+        let len = r.byte_len()
+        let off = t.uint_span(0, len)
+        while off > 0 && !r.is_char_boundary(off) {
+            off = off - 1
+        }
+        let fwd = paragraph_forward_from(r, off)
+        let bwd = paragraph_backward_from(r, off)
+        let fwd_ok = fwd <= len && r.is_char_boundary(fwd) && (off == len || fwd > off)
+        let bwd_ok = bwd <= len && r.is_char_boundary(bwd) && (off == 0 || bwd < off)
+        fwd_ok && bwd_ok
+    }
+}

@@ -1,17 +1,20 @@
 namespace typo.tui
 
 priv fn shifted_punct(code: u32) -> Option<u32> {
-    if code == 44u32 { return .Some(60u32) } // , -> <
-    if code == 46u32 { return .Some(62u32) } // . -> >
-    if code == 45u32 { return .Some(95u32) } // - -> _
-    if code == 47u32 { return .Some(63u32) } // / -> ?
-    if code == 59u32 { return .Some(58u32) } // ; -> :
-    if code == 61u32 { return .Some(43u32) } // = -> +
+    if code == 44u32 { return .Some(60u32) }  // , -> <
+    if code == 46u32 { return .Some(62u32) }  // . -> >
+    if code == 45u32 { return .Some(95u32) }  // - -> _
+    if code == 47u32 { return .Some(63u32) }  // / -> ?
+    if code == 59u32 { return .Some(58u32) }  // ; -> :
+    if code == 61u32 { return .Some(43u32) }  // = -> +
+    if code == 91u32 { return .Some(123u32) } // [ -> {
+    if code == 93u32 { return .Some(125u32) } // ] -> }
     .None
 }
 
 priv fn is_already_shifted_symbol(code: u32) -> bool {
     code == 60u32 || code == 62u32 || code == 95u32 || code == 63u32 || code == 58u32 || code == 43u32
+        || code == 123u32 || code == 125u32
 }
 
 priv fn is_kitty_functional_or_control(code: u32) -> bool {

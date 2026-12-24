@@ -15,6 +15,7 @@ pub struct Pane {
     pub last_rows: u64
     pub last_cols: u64
     pub recenter_phase: u8
+    pub window_line_phase: u8
 }
 
 pub fn Pane.new(id: PaneId, buffer_id: BufferId) -> Pane {
@@ -27,6 +28,7 @@ pub fn Pane.new(id: PaneId, buffer_id: BufferId) -> Pane {
         last_rows: 22
         last_cols: 75
         recenter_phase: 0u8
+        window_line_phase: 0u8
     }
 }
 
@@ -155,6 +157,7 @@ pub fn PaneLayout.split_active(mut l: PaneLayout, axis: SplitAxis) -> PaneId {
         last_rows: l.panes[cur_idx].last_rows
         last_cols: l.panes[cur_idx].last_cols
         recenter_phase: 0u8
+        window_line_phase: 0u8
     }
     l.panes.push(move new_pane)
 

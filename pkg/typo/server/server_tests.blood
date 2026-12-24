@@ -730,3 +730,79 @@ test "Emacs M-e and M-a sentence navigation, region kill, and M-x discovery" {
         }
     }
 }
+
+test "Emacs Tier 1 motions: M-{ / M-}, M-m, M-r window-line cycle, M-g M-g, and C-Right / C-End" {
+    provide { std.sys.MemFs } {
+        let buf = std.bytes.Bytes.new()
+        buf.push_str("    alpha beta\n    gamma\n\n")
+        let i: u64 = 4
+        while i <= 40 {
+            buf.push_str("line ")
+            buf.push_u64(i)
+            buf.push_str("\n")
+            i = i + 1
+        }
+        std.sys.write_text("nav.txt", std.text.from_utf8_lossy(buf.view_of()))?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 14 })
+        session.open_file("nav.txt")?
+
+        // M-m jumps to first non-space on line 0 ("alpha" at offset 4)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(109)))
+        assert session.layout.panes[0].selections.primary_sel().head == 4
+
+        // C-Right moves forward one word to end of "alpha" (9)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Right, mods: typo.core.KeyMods { ctrl: true } }))
+        assert session.layout.panes[0].selections.primary_sel().head == 9
+
+        // M-} jumps to blank line between para 1 and para 2 (offset 25)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(125)))
+        assert session.layout.panes[0].selections.primary_sel().head == 25
+
+        // M-{ jumps back to start of buffer (0)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(123)))
+        assert session.layout.panes[0].selections.primary_sel().head == 0
+
+        // C-End jumps to end of buffer, C-Home returns to 0
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .End, mods: typo.core.KeyMods { ctrl: true } }))
+        assert session.layout.panes[0].selections.primary_sel().head == session.buffers[session.active_buffer_index()].rope.byte_len()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Home, mods: typo.core.KeyMods { ctrl: true } }))
+        assert session.layout.panes[0].selections.primary_sel().head == 0
+
+        // M-g M-g opens Goto line prompt -> jump to line 20
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103)))
+        assert session.snapshot().prompt.is_some()
+        type_chars(mut session, "20")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert session.snapshot().status.cursor.line == 20
+
+        // M-r cycles center -> top -> bottom of visible viewport WITHOUT scrolling scroll_line!
+        let sc_before = session.layout.panes[0].scroll_line
+        let vh = session.layout.panes[0].last_rows
+        let expected_top = sc_before
+        let expected_bottom = sc_before + vh - 1
+        let expected_center = expected_top + (expected_bottom - expected_top) / 2
+
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(114)))
+        assert session.layout.panes[0].scroll_line == sc_before
+        assert session.snapshot().status.cursor.line == expected_center + 1
+
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(114)))
+        assert session.layout.panes[0].scroll_line == sc_before
+        assert session.snapshot().status.cursor.line == expected_top + 1
+
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(114)))
+        assert session.layout.panes[0].scroll_line == sc_before
+        assert session.snapshot().status.cursor.line == expected_bottom + 1
+
+        // Any other command resets M-r phase back to center!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102))) // C-f
+        let sc_after_cf = session.layout.panes[0].scroll_line
+        let expected_center2 = sc_after_cf + (vh - 1) / 2
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(114)))
+        assert session.layout.panes[0].scroll_line == sc_after_cf
+        assert session.snapshot().status.cursor.line == expected_center2 + 1
+    }
+}
