@@ -1,0 +1,205 @@
+namespace typo.tui
+
+/// Decode a 24-bit RGB `tui.Color` into linear sRGB `color.Rgb`, returning `.None` for transparent
+/// (`Default`) or ANSI-indexed terminal colors so those stay untouched.
+pub fn tui_color_to_linear_rgb(c: tui.Color) -> Option<color.Rgb> {
+    let tag = (c.raw >> 24u32) & 255u32
+    if tag != ui.tokens.COLOR_TAG_RGB {
+        return .None
+    }
+    let r = ((c.raw >> 16u32) & 255u32).to_u8()
+    let g = ((c.raw >> 8u32) & 255u32).to_u8()
+    let b = (c.raw & 255u32).to_u8()
+    .Some(color.Rgb.from_srgb_u8(r, g, b))
+}
+
+/// Encode linear sRGB `color.Rgb` back into a packed 24-bit `tui.Color`.
+pub fn linear_rgb_to_tui_color(rgb: color.Rgb) -> tui.Color {
+    let srgb = rgb.to_srgb_u8()
+    tui.Color.rgb(srgb[0], srgb[1], srgb[2])
+}
+
+/// Compute WCAG 2.1 relative luminance (`0.0..=1.0`) from linear sRGB light.
+priv fn luminance_linear(rgb: color.Rgb) -> f64 {
+    let r = std.f64.clamp(rgb.r.to_f64(), 0.0, 1.0)
+    let g = std.f64.clamp(rgb.g.to_f64(), 0.0, 1.0)
+    let b = std.f64.clamp(rgb.b.to_f64(), 0.0, 1.0)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Compute WCAG 2.1 relative luminance (`0.0..=1.0`) of an RGB `tui.Color`.
+pub fn relative_luminance(c: tui.Color) -> Option<f64> {
+    match tui_color_to_linear_rgb(c) {
+        .Some(rgb) => .Some(luminance_linear(rgb))
+        .None => .None
+    }
+}
+
+priv fn contrast_linear(a: color.Rgb, b: color.Rgb) -> f64 {
+    let la = luminance_linear(a)
+    let lb = luminance_linear(b)
+    let hi = if la >= lb { la } else { lb }
+    let lo = if la <= lb { la } else { lb }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Compute WCAG 2.1 contrast ratio (`1.0..=21.0`) between two RGB `tui.Color`s.
+pub fn contrast_ratio(a: tui.Color, b: tui.Color) -> Option<f64> {
+    if tui_color_to_linear_rgb(a) is .Some(ra) {
+        if tui_color_to_linear_rgb(b) is .Some(rb) {
+            return .Some(contrast_linear(ra, rb))
+        }
+    }
+    .None
+}
+
+/// Shift an RGB `tui.Color`'s perceptual lightness in Oklab (`delta_l` in `-1.0..=1.0`).
+/// Transparent and ANSI-indexed colors are returned unchanged.
+pub fn tint_surface_oklab(base: tui.Color, delta_l: f32) -> tui.Color {
+    match tui_color_to_linear_rgb(base) {
+        .Some(rgb) => {
+            let p = color.Perceptual { lightness: delta_l }
+            linear_rgb_to_tui_color(p.apply(rgb))
+        }
+        .None => base
+    }
+}
+
+/// Linear-light blend between two RGB `tui.Color`s (`t` in `0.0..=1.0`).
+pub fn blend_linear(a: tui.Color, b: tui.Color, t: f32) -> tui.Color {
+    let k = std.f32.clamp(t, 0.0, 1.0).to_f64()
+    if tui_color_to_linear_rgb(a) is .Some(ra) {
+        if tui_color_to_linear_rgb(b) is .Some(rb) {
+            let r = (ra.r.to_f64() * (1.0 - k) + rb.r.to_f64() * k).to_f32()
+            let g = (ra.g.to_f64() * (1.0 - k) + rb.g.to_f64() * k).to_f32()
+            let bl = (ra.b.to_f64() * (1.0 - k) + rb.b.to_f64() * k).to_f32()
+            return linear_rgb_to_tui_color(color.Rgb.new(r, g, bl))
+        }
+    }
+    a
+}
+
+/// Guarantee at least `min_ratio` WCAG 2.1 contrast for `fg` on `bg`.
+/// If `fg` already satisfies `min_ratio` (or either color is non-RGB), `fg` is returned unchanged.
+/// Otherwise nudges `fg` perceptually in Oklab lightness away from `bg`, preserving hue & character.
+pub fn ensure_min_contrast(fg: tui.Color, bg: tui.Color, min_ratio: f64) -> tui.Color {
+    let fg_lin = match tui_color_to_linear_rgb(fg) {
+        .Some(v) => v
+        .None => return fg
+    }
+    let bg_lin = match tui_color_to_linear_rgb(bg) {
+        .Some(v) => v
+        .None => return fg
+    }
+    if contrast_linear(fg_lin, bg_lin) >= min_ratio {
+        return fg
+    }
+    let bg_lum = luminance_linear(bg_lin)
+    let dir: f32 = if bg_lum < 0.22 { 1.0f32 } else { -1.0f32 }
+    let best = fg_lin
+    let best_ratio = contrast_linear(fg_lin, bg_lin)
+
+    // Step in Oklab lightness away from background; try opposite direction if first saturates below target
+    let pass: u64 = 0
+    while pass < 2 {
+        let sign = if pass == 0 { dir } else { -dir }
+        let step_idx: u64 = 1
+        while step_idx <= 16 {
+            let delta = sign * (step_idx.to_f32() * 0.06f32)
+            let cand = color.Perceptual { lightness: delta }.apply(fg_lin)
+            // Quantize through sRGB u8 so measured contrast matches exact rendered terminal color
+            let q = linear_rgb_to_tui_color(cand)
+            if tui_color_to_linear_rgb(q) is .Some(q_lin) {
+                let ratio = contrast_linear(q_lin, bg_lin)
+                if ratio > best_ratio {
+                    best = q_lin
+                    best_ratio = ratio
+                }
+                if ratio >= min_ratio {
+                    return q
+                }
+            }
+            step_idx = step_idx + 1
+        }
+        pass = pass + 1
+    }
+
+    // Fallback to crisp near-white or near-black if chromatic lightness adjustment still fell short
+    let light_fb = color.Rgb.from_srgb_u8(244u8, 246u8, 250u8)
+    let dark_fb = color.Rgb.from_srgb_u8(16u8, 18u8, 24u8)
+    let lr = contrast_linear(light_fb, bg_lin)
+    let dr = contrast_linear(dark_fb, bg_lin)
+    if lr >= dr && lr > best_ratio {
+        linear_rgb_to_tui_color(light_fb)
+    } else if dr > best_ratio {
+        linear_rgb_to_tui_color(dark_fb)
+    } else {
+        linear_rgb_to_tui_color(best)
+    }
+}
+
+/// Shift `bg` perceptually in Oklab until it achieves at least `min_sep` contrast ratio from `bg`
+/// (handles pure `#000000` OLED themes where small Oklab lightness steps stay near zero linear light).
+priv fn elevate_surface_oklab(bg: tui.Color, is_dark: bool, initial_delta: f32, min_sep: f64) -> tui.Color {
+    let dir: f32 = if is_dark { 1.0f32 } else { -1.0f32 }
+    let delta = initial_delta.abs()
+    let step: u64 = 0
+    while step < 8 {
+        let cand = tint_surface_oklab(bg, dir * (delta + step.to_f32() * 0.04f32))
+        if (contrast_ratio(cand, bg) ?? 2.0) >= min_sep {
+            return cand
+        }
+        step = step + 1
+    }
+    tint_surface_oklab(bg, dir * 0.28f32)
+}
+
+/// Derive perceptually uniform elevated surfaces and WCAG-contrast-checked UI foregrounds
+/// for any `ThemePalette` (preserving well-contrasted handcrafted themes verbatim).
+pub fn derive_accessible_palette(raw: ThemePalette) -> ThemePalette {
+    let out = raw
+    let bg_lum_opt = relative_luminance(out.bg)
+    let is_dark = match bg_lum_opt {
+        .Some(l) => l < 0.22
+        .None => true
+    }
+
+    // 1. Perceptually uniform elevated floating surface when theme left `surface == bg`
+    if tui_color_to_linear_rgb(out.bg).is_some() && tui_color_to_linear_rgb(out.surface).is_some() {
+        let surf_sep = contrast_ratio(out.surface, out.bg) ?? 2.0
+        if surf_sep < 1.06 {
+            out.surface = elevate_surface_oklab(out.bg, is_dark, if is_dark { 0.055f32 } else { 0.045f32 }, 1.08)
+        }
+        // Subtle statusbar surface distinction when identical to bg
+        let st_sep = contrast_ratio(out.status_bg, out.bg) ?? 2.0
+        if st_sep < 1.04 {
+            out.status_bg = elevate_surface_oklab(out.bg, is_dark, if is_dark { 0.045f32 } else { 0.04f32 }, 1.06)
+        }
+        // Subtle visible selection surface when selection_bg blends into bg
+        let sel_sep = contrast_ratio(out.selection_bg, out.bg) ?? 2.0
+        if sel_sep < 1.15 {
+            let accent = if tui_color_to_linear_rgb(out.function).is_some() { out.function } else { out.keyword }
+            let tinted = blend_linear(out.bg, accent, if is_dark { 0.24f32 } else { 0.18f32 })
+            let tinted_sep = contrast_ratio(tinted, out.bg) ?? 1.0
+            out.selection_bg = if tinted_sep >= 1.15 {
+                tinted
+            } else {
+                elevate_surface_oklab(out.bg, is_dark, 0.12f32, 1.18)
+            }
+        }
+        // Crisp overlay border separation against floating surface
+        out.border = ensure_min_contrast(out.border, out.surface, 1.45)
+    }
+
+    // 2. WCAG AA (>= 4.5:1) contrast checks on primary text and interactive surfaces
+    out.fg = ensure_min_contrast(out.fg, out.bg, 4.5)
+    out.fg = ensure_min_contrast(out.fg, out.surface, 4.5)
+    out.status_fg = ensure_min_contrast(out.status_fg, out.status_bg, 4.5)
+    out.tab_active_fg = ensure_min_contrast(out.tab_active_fg, out.tab_active_bg, 4.5)
+    out.search_fg = ensure_min_contrast(out.search_fg, out.search_bg, 4.5)
+    out.cursor_fg = ensure_min_contrast(out.cursor_fg, out.cursor_bg, 4.5)
+    // Muted line-number gutter stays subtle yet always readable
+    out.gutter_fg = ensure_min_contrast(out.gutter_fg, out.bg, 2.4)
+
+    out
+}

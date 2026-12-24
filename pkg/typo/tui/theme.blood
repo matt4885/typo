@@ -41,7 +41,7 @@ pub fn builtin_theme_names() -> Vec<str> {
 
 pub fn theme_palette(name: str) -> ThemePalette {
     let raw = typo.core.raw_theme_palette(name)
-    ThemePalette {
+    let base = ThemePalette {
         bg: tui.Color.from_raw(raw.bg)
         surface: tui.Color.from_raw(raw.surface)
         fg: tui.Color.from_raw(raw.fg)
@@ -74,6 +74,7 @@ pub fn theme_palette(name: str) -> ThemePalette {
         heading: tui.Color.from_raw(raw.heading)
         emphasis: tui.Color.from_raw(raw.emphasis)
     }
+    derive_accessible_palette(base)
 }
 
 pub fn syntax_tone_color(palette: ThemePalette, tone: typo.proto.SyntaxTone) -> tui.Color {
