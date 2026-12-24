@@ -5,6 +5,11 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- TUI & editing ergonomics polish:
+  - **2-Column Prefix-Hint Overflow Layout (`pkg/typo/tui/tui.blood`)**: `draw_prefix_hint` now automatically flows into 2 clickable columns whenever a prefix menu (like the 23-entry `C-x` menu) would overflow the viewport height, keeping every shortcut visible on standard 80×24 terminals.
+  - **Smart Auto-Indent on `Enter` (`edit.newline`)**: carries over the current line's leading indentation and automatically indents one extra level after `{`, `(`, `[`, or `:` (multi-cursor safe).
+  - **Region Indentation (`Tab`, `C-c >`, `C-c <`)**: pressing `Tab` with an active multi-line selection now indents all selected lines instead of replacing them, paired with `M-x Indent lines / region` (`C-c >`) and `M-x Dedent lines / region` (`C-c <`).
+  - **Matching Bracket Highlight & Jump (`M-]`)**: added `SpanKind.BracketMatch` highlighting for matching `()` / `[]` / `{}` delimiters under or immediately before the cursor (bounded 64 KB scan for large-file safety) and `cursor.match-bracket` (`M-]`) to jump between matching delimiters.
 - Daemon mode full feature parity & lazy multi-language LSP supervisor (`pkg/typo/server/lsp/supervisor.blood`, `pkg/typo/server/daemon.blood`):
   - Added `run_lsp_supervisor` and `forward_session_lsp_outbox` shared by both standalone TUI and multi-client loopback daemon: spawns configured language servers lazily on first file open/query across multiple languages simultaneously (0% CPU when none are running) and enables live `C-c l` (`lsp.restart`) with automatic re-sync of open buffers.
   - Added `DaemonOptions`, `DaemonHub.apply_lsp_event` (routing hover/completion/goto-def/symbols/code-actions to the requesting client while broadcasting diagnostics/renames/formats to all attached clients), `DaemonHub.flush_debounced_sync`, a 0%-idle daemon debounce timer for LSP `didChange` / Git gutter / crash-recovery snapshots, and `kv` workspace memory loading/flushing in `typo --daemon`.

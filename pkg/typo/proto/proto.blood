@@ -46,6 +46,7 @@ pub enum SpanKind {
     Normal
     Selection
     SearchMatch
+    BracketMatch
     DiagError
     DiagWarning
     PrimaryCursor

@@ -1265,3 +1265,287 @@ priv fn play_last_macro(mut s: Session) needs { std.sys.Fs } {
     s.macro_repeat_e_armed = true
     s.message = "Macro executed (press e to repeat)"
 }
+
+// --- 7. Smart Auto-Indent on Enter, Region Indent/Dedent, and Matching Brackets ---
+
+/// Insert a newline carrying over the current line's leading indentation (plus one extra indent
+/// level when the trimmed prefix ends with `{`, `(`, `[`, or `:`). Multi-cursor safe.
+priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let before = s.layout.panes[pidx].selections.clone_sels()
+    let tab_unit = s.config.tab_text()
+
+    let edits: Vec<typo.core.Edit> = []
+    let after_items: Vec<typo.core.Selection> = []
+    let delta: i64 = 0
+    for sel in before.items {
+        let lo = sel.start()
+        let hi = sel.end()
+        let line = rope.byte_to_line(lo) ?? 0
+        let ls = rope.line_to_byte(line) ?? 0
+        let prefix = rope.slice(ls, lo) ?? ""
+        let ind_len = leading_indent_len(prefix)
+        let indent_str = ec_slice_str(prefix, 0, ind_len)
+        let trimmed_pre = prefix.trim_end()
+        let extra = if trimmed_pre.ends_with("{")
+            || trimmed_pre.ends_with("(")
+            || trimmed_pre.ends_with("[")
+            || trimmed_pre.ends_with(":")
+        {
+            tab_unit.clone()
+        } else {
+            ""
+        }
+        let ins = "\n${indent_str}${extra}"
+        let ins_len = ins.len()
+        edits.push(typo.core.Edit { start: lo, end: hi, inserted: move ins })
+        let new_head = (lo.to_i64() + delta + ins_len.to_i64()).to_u64()
+        delta = delta + ins_len.to_i64() - (hi - lo).to_i64()
+        after_items.push(typo.core.Selection.caret(new_head))
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = typo.core.Selections.normalize(move after_items, before.primary)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Typing)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = ""
+    }
+}
+
+priv fn has_multiline_selection(rope: typo.core.Rope, sels: typo.core.Selections) -> bool {
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            let sl = rope.byte_to_line(sel.start()) ?? 0
+            let el = rope.byte_to_line(sel.end()) ?? 0
+            if el > sl {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Shift all lines spanned by active selection(s) / cursor(s) right (`indent = true`) or left (`indent = false`).
+priv fn run_indent_lines(mut s: Session, indent: bool) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    let last_line = if lc > 0 { lc - 1 } else { 0 }
+    let seen = Set.new<u64>()
+    let target_lines: Vec<u64> = []
+    for sel in s.layout.panes[pidx].selections.items {
+        let sl = rope.byte_to_line(sel.start()) ?? 0
+        let el = if sel.active && sel.start() < sel.end() {
+            let raw_el = rope.byte_to_line(sel.end()) ?? last_line
+            let el_s = rope.line_to_byte(raw_el) ?? 0
+            if raw_el > sl && sel.end() == el_s { raw_el - 1 } else { raw_el }
+        } else {
+            sl
+        }
+        let l = sl
+        while l <= el {
+            if seen.insert(l) {
+                target_lines.push(l)
+            }
+            l = l + 1
+        }
+    }
+    if target_lines.is_empty() {
+        return
+    }
+    target_lines.sort_by { a, b =>
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+
+    let tab_unit = s.config.tab_text()
+    let tw = if s.config.tab_width == 0 { 4u64 } else { s.config.tab_width }
+    let edits: Vec<typo.core.Edit> = []
+    for l in target_lines {
+        let ls = rope.line_to_byte(l) ?? 0
+        let le = rope.line_end_byte(l) ?? ls
+        let ltxt = rope.slice(ls, le) ?? ""
+        if indent {
+            if !ltxt.is_empty() || target_lines.len() == 1 {
+                edits.push(typo.core.Edit { start: ls, end: ls, inserted: tab_unit.clone() })
+            }
+        } else if !ltxt.is_empty() {
+            if ltxt.byte(0) == 9u8 {
+                edits.push(typo.core.Edit { start: ls, end: ls + 1, inserted: "" })
+            } else {
+                let rm: u64 = 0
+                while rm < tw && rm < ltxt.len() && ltxt.byte(rm) == 32u8 {
+                    rm = rm + 1
+                }
+                if rm > 0 {
+                    edits.push(typo.core.Edit { start: ls, end: ls + rm, inserted: "" })
+                }
+            }
+        }
+    }
+    if edits.is_empty() {
+        return
+    }
+    let before = s.layout.panes[pidx].selections.clone_sels()
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = before.map_through(cs, true)
+    let ok = try {
+        s.buffers[bidx].apply_edit(move cs, before, after.clone_sels(), .Command)?
+        true
+    } catch {
+        typo.core.Error.OutOfBounds { .. }
+        | typo.core.Error.InvalidRange { .. }
+        | typo.core.Error.InvalidCharBoundary { .. }
+        | typo.core.Error.UnsortedEdits
+        | typo.core.Error.OverlappingEdits => false
+    }
+    if ok {
+        let bid = s.buffers[bidx].id
+        let active_pid = s.layout.active
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = if indent {
+            "Indented ${target_lines.len()} line(s)"
+        } else {
+            "Dedented ${target_lines.len()} line(s)"
+        }
+    }
+}
+
+priv const MAX_BRACKET_SCAN_BYTES: u64 = 65536
+
+priv fn bracket_match_spec(b: u8) -> Option<(u8, bool)> {
+    // Returns (partner_byte, scan_forward)
+    if b == 40u8 { return .Some((41u8, true)) }   // '(' -> ')'
+    if b == 41u8 { return .Some((40u8, false)) }  // ')' -> '('
+    if b == 91u8 { return .Some((93u8, true)) }   // '[' -> ']'
+    if b == 93u8 { return .Some((91u8, false)) }  // ']' -> '['
+    if b == 123u8 { return .Some((125u8, true)) } // '{' -> '}'
+    if b == 125u8 { return .Some((123u8, false)) } // '}' -> '{'
+    .None
+}
+
+/// Find the matching `()` / `[]` / `{}` bracket pair for `cursor_byte` (checking byte at cursor
+/// first, then byte immediately before cursor for Emacs `show-paren-mode` feel). Bounded to 64 KB.
+pub fn find_matching_bracket(rope: typo.core.Rope, cursor_byte: u64) -> Option<(u64, u64)> {
+    let doc_len = rope.byte_len()
+    if doc_len < 2 {
+        return .None
+    }
+    let anchor: Option<(u64, u8, u8, bool)> = if cursor_byte < doc_len {
+        let b = rope.byte_at(cursor_byte) ?? 0u8
+        match bracket_match_spec(b) {
+            .Some((partner, fwd)) => .Some((cursor_byte, b, partner, fwd))
+            .None => if cursor_byte > 0 {
+                let pb = rope.byte_at(cursor_byte - 1) ?? 0u8
+                match bracket_match_spec(pb) {
+                    .Some((partner, fwd)) => .Some((cursor_byte - 1, pb, partner, fwd))
+                    .None => .None
+                }
+            } else {
+                .None
+            }
+        }
+    } else if cursor_byte > 0 && cursor_byte <= doc_len {
+        let pb = rope.byte_at(cursor_byte - 1) ?? 0u8
+        match bracket_match_spec(pb) {
+            .Some((partner, fwd)) => .Some((cursor_byte - 1, pb, partner, fwd))
+            .None => .None
+        }
+    } else {
+        .None
+    }
+
+    let (pos, open_b, partner_b, fwd) = match anchor {
+        .Some(t) => t
+        .None => return .None
+    }
+
+    if fwd {
+        let end_lim = if pos + MAX_BRACKET_SCAN_BYTES < doc_len {
+            rope.ceil_char_boundary(pos + MAX_BRACKET_SCAN_BYTES)
+        } else {
+            doc_len
+        }
+        let window = rope.slice(pos, end_lim) ?? ""
+        let depth: u64 = 0
+        let i: u64 = 0
+        while i < window.len() {
+            let b = window.byte(i)
+            if b == open_b {
+                depth = depth + 1
+            } else if b == partner_b {
+                if depth <= 1 {
+                    return .Some((pos, pos + i))
+                }
+                depth = depth - 1
+            }
+            i = i + 1
+        }
+    } else {
+        let start_lim = if pos > MAX_BRACKET_SCAN_BYTES {
+            rope.floor_char_boundary(pos - MAX_BRACKET_SCAN_BYTES)
+        } else {
+            0u64
+        }
+        let window = rope.slice(start_lim, pos + 1) ?? ""
+        let depth: u64 = 0
+        let i = window.len()
+        while i > 0 {
+            i = i - 1
+            let b = window.byte(i)
+            if b == open_b {
+                depth = depth + 1
+            } else if b == partner_b {
+                if depth <= 1 {
+                    return .Some((pos, start_lim + i))
+                }
+                depth = depth - 1
+            }
+        }
+    }
+    .None
+}
+
+/// Jump cursor to the matching bracket (`M-]`).
+priv fn run_match_bracket(mut s: Session) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    match find_matching_bracket(s.buffers[bidx].rope, head) {
+        .Some((_, target)) => {
+            s.layout.panes[pidx].selections = typo.core.Selections.single(target)
+            ensure_cursor_visible(mut s)
+            s.message = ""
+        }
+        .None => {
+            s.message = "No matching bracket at point"
+        }
+    }
+}

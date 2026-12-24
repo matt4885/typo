@@ -189,3 +189,59 @@ test "keyboard macros C-x ( ... C-x ) record, show [REC], play with C-x e, and r
         assert s.buffers[s.active_buffer_index()].rope.to_str() == "- one\n- two\n- three\n- four"
     }
 }
+
+test "smart auto-indent on Enter, Tab/C-c >/< region indent, and matching bracket highlight + M-] jump" {
+    provide { std.sys.MemFs } {
+        // 1. Smart Enter carries indentation and adds one level after `{`
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Paste("    fn demo() {"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s.step(typo.proto.ClientEvent.Paste("let x = 1"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "    fn demo() {\n        let x = 1\n        "
+
+        // 2. Multi-line Tab indents region instead of replacing it, and C-c < dedents cleanly
+        let s2 = Session.new()
+        let _ = s2.step(typo.proto.ClientEvent.Paste("alpha\nbeta\ngamma"))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(110)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "    alpha\n    beta\ngamma"
+
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(99)))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(60)))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "alpha\nbeta\ngamma"
+
+        // 3. Matching bracket highlight (`SpanKind.BracketMatch`) & `M-]` jump
+        let s3 = Session.new()
+        let _ = s3.step(typo.proto.ClientEvent.Paste("fn f(a, (b)) {}"))
+        // Cursor at `(` (offset 4) -> matches `)` at offset 11
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(60)))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102)))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102)))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102)))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(102)))
+        let snap = s3.snapshot()
+        let saw_bracket_hl = match snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                let found = false
+                for sp in pv.lines[0].spans {
+                    if sp.kind == .BracketMatch && sp.text == ")" {
+                        found = true
+                    }
+                }
+                found
+            }
+            _ => false
+        }
+        assert saw_bracket_hl
+
+        // Press M-] -> jumps to matching `)` at col 12 (1-based), then M-] jumps back to col 5!
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(93)))
+        assert s3.snapshot().status.cursor.col == 12
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(93)))
+        assert s3.snapshot().status.cursor.col == 5
+    }
+}

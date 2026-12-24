@@ -375,6 +375,15 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "edit.align-regexp" {
         s.prompt = .Some(PromptState { kind: .AlignRegexp, label: "Align regexp: ", input: "", cursor: 0 })
         return
+    } else if name == "edit.indent-region" {
+        run_indent_lines(mut s, true)
+        return
+    } else if name == "edit.dedent-region" {
+        run_indent_lines(mut s, false)
+        return
+    } else if name == "cursor.match-bracket" {
+        run_match_bracket(mut s)
+        return
     } else if name == "macro.start" {
         start_macro_recording(mut s)
         return
@@ -515,10 +524,13 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         if jump_compile_error_at_cursor(mut s) {
             return
         }
-        s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, "\n") ?? sels
-        mutated_buffer = true
-        s.message = ""
+        run_smart_newline(mut s)
+        return
     } else if name == "edit.tab" {
+        if has_multiline_selection(s.buffers[bidx].rope, sels) {
+            run_indent_lines(mut s, true)
+            return
+        }
         let tab_str = s.config.tab_text()
         s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, tab_str) ?? sels
         mutated_buffer = true

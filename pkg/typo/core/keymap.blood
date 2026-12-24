@@ -368,6 +368,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.meta(123), "cursor.paragraph-backward", "Backward paragraph") // M-{
     km.bind(KeyEvent.meta(125), "cursor.paragraph-forward", "Forward paragraph")   // M-}
     km.bind(KeyEvent.meta(109), "cursor.back-to-indentation", "Back to indentation") // M-m
+    km.bind(KeyEvent.meta(93), "cursor.match-bracket", "Jump to matching bracket")   // M-]
     km.bind(KeyEvent.meta(114), "cursor.window-line-cycle", "Move to window line")   // M-r
     km.bind(KeyEvent.ctrl_meta(97), "ast.prev-definition", "Prev function/struct")   // C-M-a
     km.bind(KeyEvent.ctrl_meta(101), "ast.next-definition", "Next function/struct")  // C-M-e
@@ -521,6 +522,8 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cc.insert(KeyEvent.char_key(107), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
     cc.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
     cc.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "lsp.rename", title: "Rename symbol" })
+    cc.insert(KeyEvent.char_key(62), KeyBinding.Command { name: "edit.indent-region", title: "Indent lines" })
+    cc.insert(KeyEvent.char_key(60), KeyBinding.Command { name: "edit.dedent-region", title: "Dedent lines" })
     km.bind_prefix(KeyEvent.ctrl(99), "LSP & Code (C-c)", move cc)
 
     km

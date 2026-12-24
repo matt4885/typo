@@ -593,6 +593,7 @@ priv fn style_at_cluster(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
+    bracket_pair: Option<(u64, u64)>,
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
     cluster_start: u64,
     cluster_end: u64,
@@ -616,6 +617,11 @@ priv fn style_at_cluster(
                 if cluster_start < me && cluster_end > ms {
                     return .SearchMatch
                 }
+            }
+        }
+        if bracket_pair is .Some((b1, b2)) {
+            if (cluster_start <= b1 && b1 < cluster_end) || (cluster_start <= b2 && b2 < cluster_end) {
+                return .BracketMatch
             }
         }
     }
@@ -668,6 +674,7 @@ priv fn build_visible_line_slice(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
+    bracket_pair: Option<(u64, u64)>,
     line_idx: u64,
     line_end: u64,
     tone_base_byte: u64,
@@ -716,6 +723,7 @@ priv fn build_visible_line_slice(
                 pane,
                 is_active_pane,
                 search,
+                bracket_pair,
                 diag_ranges,
                 slice_start_byte + pos,
                 slice_start_byte + next,
@@ -746,7 +754,7 @@ priv fn build_visible_line_slice(
         pos = next
     }
 
-    let eol_kind = style_at_cluster(pane, is_active_pane, search, diag_ranges, line_end, line_end)
+    let eol_kind = style_at_cluster(pane, is_active_pane, search, bracket_pair, diag_ranges, line_end, line_end)
     if (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
         && slice_start_byte + pos >= line_end
         && col >= win_start && col < win_end
@@ -789,6 +797,7 @@ priv fn build_wrapped_visible_line(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
+    bracket_pair: Option<(u64, u64)>,
     line_idx: u64,
     line_start: u64,
     line_end: u64,
@@ -831,6 +840,7 @@ priv fn build_wrapped_visible_line(
             pane,
             is_active_pane,
             search,
+            bracket_pair,
             diag_ranges,
             line_start + pos,
             line_start + next,
@@ -905,6 +915,11 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let wrap_cols = pane_wrap_cols(s, pidx, bidx)
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
     let tw = s.config.tab_width
+    let bracket_pair: Option<(u64, u64)> = if is_active {
+        find_matching_bracket(buf.rope, pane.selections.primary_sel().head)
+    } else {
+        .None
+    }
 
     let lang_info = buffer_language(buf)
     let hl = LineHighlighter.new(lang_info)
@@ -947,6 +962,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                         pane,
                         is_active,
                         s.search,
+                        bracket_pair,
                         line_idx,
                         line_start,
                         line_end,
@@ -968,6 +984,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                     pane,
                     is_active,
                     s.search,
+                    bracket_pair,
                     line_idx,
                     line_end,
                     line_start,
@@ -1049,6 +1066,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 pane,
                 is_active,
                 s.search,
+                bracket_pair,
                 line_idx,
                 line_end,
                 lex_start_byte,

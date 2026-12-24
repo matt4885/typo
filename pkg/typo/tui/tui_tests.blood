@@ -1010,3 +1010,53 @@ test "TestApp middle-ellipsis truncation via ui.tokens.fit on tabs, split header
     assert rendered.contains("pkg/")
     assert rendered.contains(".blood")
 }
+
+test "draw_prefix_hint auto-flows large C-x menus into 2 columns on 80x24 terminals" {
+    let entries: Vec<typo.core.PrefixHintEntry> = []
+    let i: u64 = 0
+    while i < 23 {
+        entries.push(typo.core.PrefixHintEntry {
+            chord: "k${i}"
+            title: if i == 22 { "Exit typo" } else { "Item ${i}" }
+            is_prefix: false
+        })
+        i = i + 1
+    }
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 80
+        rows: 24
+        line_numbers: .Absolute
+        show_git_gutter: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("*scratch*", false, [])
+        status: typo.proto.StatusModel {
+            buffer_name: "*scratch*"
+            dirty: false
+            mode_name: "fundamental"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: "C-x -"
+        }
+        prefix_hint: .Some(typo.proto.PrefixHintOverlay {
+            title: "Global (C-x)"
+            trail: "C-x"
+            entries: move entries
+        })
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app = tui.TestApp.new_mono<UiMsg>(80, 24)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+    assert app.contains("Item 0")
+    assert app.contains("Exit typo")
+}

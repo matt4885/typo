@@ -81,6 +81,12 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
             background: palette.search_bg
             bold: true
         }
+        typo.proto.SpanKind.BracketMatch => tui.Style {
+            foreground: palette.heading
+            background: palette.selection_bg
+            bold: true
+            underline: true
+        }
         typo.proto.SpanKind.DiagError => tui.Style {
             foreground: palette.deletion
             attributes: ui.tokens.ATTR_UNDERCURL
@@ -378,10 +384,13 @@ priv fn draw_prefix_hint(
     let fc = frame_cols.to_u16()
     let fr = frame_rows.to_u16()
     let max_w = if fc > 4u16 { fc - 2u16 } else { fc }
-    let popup_w: u16 = if 38u16 < max_w { 38u16 } else { max_w }
-    let entry_rows = hint.entries.len().to_u16()
     let max_h = if frame_rows > 4 { (frame_rows - 3).to_u16() } else { 4u16 }
-    let raw_h: u16 = entry_rows + 4u16
+    let n = hint.entries.len()
+    let two_col = (n + 4).to_u16() > max_h && fc >= 66u16
+    let row_count: u64 = if two_col { (n + 1) / 2 } else { n }
+    let want_w: u16 = if two_col { 74u16 } else { 38u16 }
+    let popup_w: u16 = if want_w < max_w { want_w } else { max_w }
+    let raw_h: u16 = row_count.to_u16() + 4u16
     let popup_h = if raw_h < max_h { raw_h } else { max_h }
     let x: i16 = if fc > popup_w + 1u16 { (fc - popup_w - 1u16).to_i16() } else { 0i16 }
     let y: i16 = if fr > popup_h + 1u16 { (fr - popup_h - 1u16).to_i16() } else { 0i16 }
@@ -404,21 +413,62 @@ priv fn draw_prefix_hint(
     ) { mut v =>
         v.text("${hint.title} [${hint.trail}]", tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
         v.divider(tui.DividerOptions { foreground: palette.border })
-        let idx: u64 = 0
-        for entry in hint.entries {
-            v.row_keyed("prefix-row-${idx}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
-                v.on_click(UiMsg.PrefixEntryClick { index: idx })
-                v.text(entry.chord, tui.TextOptions { width: .Fixed { cells: 7 }, foreground: palette.keyword, bold: true })
-                v.text(
-                    entry.title,
-                    tui.TextOptions {
-                        width: .Fill
-                        foreground: if entry.is_prefix { palette.function } else { palette.fg }
-                        bold: entry.is_prefix
-                    },
-                )
+        if two_col {
+            let r: u64 = 0
+            while r < row_count {
+                let left_idx = r
+                let right_idx = r + row_count
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2 }) { mut v =>
+                    let le = hint.entries[left_idx]
+                    v.row_keyed("prefix-row-${left_idx}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                        v.on_click(UiMsg.PrefixEntryClick { index: left_idx })
+                        v.text(le.chord, tui.TextOptions { width: .Fixed { cells: 6 }, foreground: palette.keyword, bold: true })
+                        v.text(
+                            le.title,
+                            tui.TextOptions {
+                                width: .Fill
+                                foreground: if le.is_prefix { palette.function } else { palette.fg }
+                                bold: le.is_prefix
+                            },
+                        )
+                    }
+                    if right_idx < n {
+                        let re = hint.entries[right_idx]
+                        v.row_keyed("prefix-row-${right_idx}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                            v.on_click(UiMsg.PrefixEntryClick { index: right_idx })
+                            v.text(re.chord, tui.TextOptions { width: .Fixed { cells: 6 }, foreground: palette.keyword, bold: true })
+                            v.text(
+                                re.title,
+                                tui.TextOptions {
+                                    width: .Fill
+                                    foreground: if re.is_prefix { palette.function } else { palette.fg }
+                                    bold: re.is_prefix
+                                },
+                            )
+                        }
+                    } else {
+                        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { _ => {} }
+                    }
+                }
+                r = r + 1
             }
-            idx = idx + 1
+        } else {
+            let idx: u64 = 0
+            for entry in hint.entries {
+                v.row_keyed("prefix-row-${idx}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                    v.on_click(UiMsg.PrefixEntryClick { index: idx })
+                    v.text(entry.chord, tui.TextOptions { width: .Fixed { cells: 7 }, foreground: palette.keyword, bold: true })
+                    v.text(
+                        entry.title,
+                        tui.TextOptions {
+                            width: .Fill
+                            foreground: if entry.is_prefix { palette.function } else { palette.fg }
+                            bold: entry.is_prefix
+                        },
+                    )
+                }
+                idx = idx + 1
+            }
         }
     }
 }
