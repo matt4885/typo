@@ -1,0 +1,330 @@
+namespace typo.server
+
+priv fn collect_jump_label_texts(lines: Vec<typo.proto.VisibleLine>) -> Vec<str> {
+    let out: Vec<str> = []
+    for vl in lines {
+        for sp in vl.spans {
+            if sp.kind == .JumpLabel {
+                out.push(sp.text.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn line_display_width(line: typo.proto.VisibleLine) -> u64 {
+    let total: u64 = 0
+    for sp in line.spans {
+        total = total + ui.tokens.str_width_with(sp.text, .Unicode)
+    }
+    total
+}
+
+priv fn pane_has_kind(pv: typo.proto.PaneView, want: typo.proto.SpanKind) -> bool {
+    for vl in pv.lines {
+        for sp in vl.spans {
+            if sp.kind == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "goto.word (M-j): 1-char jump, width preservation, region extension, jump-back (M-,), and cancel" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("jump_basic.txt", "alpha beta gamma\ndelta epsilon zeta\n")?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 60, rows: 12 })
+        session.open_file("jump_basic.txt")?
+
+        // Baseline line widths before jump mode
+        let orig_w0: u64 = 0
+        let orig_w1: u64 = 0
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                orig_w0 = line_display_width(pv.lines[0])
+                orig_w1 = line_display_width(pv.lines[1])
+            }
+            _ => assert false
+        }
+
+        // Cursor is at byte 0 ("alpha"). Press M-j -> 5 targets ("beta", "gamma", "delta", "epsilon", "zeta")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
+        assert session.jump.is_some()
+
+        // Verify JumpLabel + JumpDim spans and exact column width preservation
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pane_has_kind(pv, .JumpLabel)
+                assert pane_has_kind(pv, .JumpDim)
+                assert line_display_width(pv.lines[0]) == orig_w0
+                assert line_display_width(pv.lines[1]) == orig_w1
+                let labels = collect_jump_label_texts(pv.lines)
+                assert labels.len() == 5
+                // Nearest target ("beta") gets first default alphabet char 'j'
+                assert labels[0] == "j"
+            }
+            _ => assert false
+        }
+
+        // Cancel with Escape restores normal view
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+        assert session.jump.is_none()
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert !pane_has_kind(pv, .JumpLabel)
+                assert !pane_has_kind(pv, .JumpDim)
+            }
+            _ => assert false
+        }
+
+        // Trigger M-j again and jump to "beta" ('j')
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // 'j'
+        assert session.jump.is_none()
+        assert session.layout.panes[0].selections.primary_sel().head == 6 // "beta" starts at byte 6
+
+        // M-, jumps back to byte 0
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(44)))
+        assert session.layout.panes[0].selections.primary_sel().head == 0
+
+        // Mark active (C-Space) + M-j + 'j' extends selection from 0 to 6 ("alpha ")
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(32)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // 'j'
+        let prim = session.layout.panes[0].selections.primary_sel()
+        assert prim.active
+        assert prim.anchor == 0
+        assert prim.head == 6
+    }
+}
+
+test "goto.word: fixed 2-char labels, progressive 1st-char filtering, Backspace undo, and custom jump_label_alphabet" {
+    provide { std.sys.MemFs } {
+        let cfg = EditorConfig.default_config()
+        merge_config_toml(mut cfg, "[editor]\njump_label_alphabet = \"asdf\"\n")?
+        assert cfg.jump_label_alphabet == "asdf"
+
+        // 10 words (> 4 alphabet chars) -> fixed 2-char labels ("aa", "as", "ad", "af", "sa", ...)
+        std.sys.write_text("jump_two.txt", "cursor one_w two_w three_w four_w\nfive_w six_w seven_w eight_w nine_w\n")?
+
+        let session = Session.new_with_config(move cfg)
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 12 })
+        session.open_file("jump_two.txt")?
+
+        let orig_w0: u64 = 0
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                orig_w0 = line_display_width(pv.lines[0])
+            }
+            _ => assert false
+        }
+
+        // Trigger M-j
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106)))
+        assert session.jump.is_some()
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert line_display_width(pv.lines[0]) == orig_w0
+                let labels = collect_jump_label_texts(pv.lines)
+                assert labels.len() == 9
+                assert labels[0] == "aa"
+                assert labels[1] == "as"
+            }
+            _ => assert false
+        }
+
+        // Type first char 'a' -> narrows to 4 targets ("a", "s", "d", "f") displaying 1-char suffixes
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97))) // 'a'
+        assert session.jump.is_some()
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert line_display_width(pv.lines[0]) == orig_w0
+                let labels = collect_jump_label_texts(pv.lines)
+                assert labels.len() == 4
+                assert labels[0] == "a"
+                assert labels[1] == "s"
+            }
+            _ => assert false
+        }
+
+        // Backspace undoes the first char and restores all 9 2-char labels
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace)))
+        assert session.jump.is_some()
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                let labels = collect_jump_label_texts(pv.lines)
+                assert labels.len() == 9
+                assert labels[0] == "aa"
+            }
+            _ => assert false
+        }
+
+        // Type 'a' then 's' -> jumps to 2nd closest word ("two_w" at byte 13)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(97))) // 'a'
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(115))) // 's'
+        assert session.jump.is_none()
+        let head = session.layout.panes[0].selections.primary_sel().head
+        assert head == 13
+        let word_slice = session.buffers[session.active_buffer_index()].rope.slice(head, head + 5) ?? ""
+        assert word_slice == "two_w"
+    }
+}
+
+test "goto.word across all visible split panes (M-g j) switches focus and M-, returns cleanly" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("pane_a.txt", "first_a second_a\n")?
+        std.sys.write_text("pane_b.txt", "target_b other_b\n")?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 14 })
+        session.open_file("pane_a.txt")?
+        let pane_a_id = session.layout.active
+        let buf_a_id = session.buffers[session.active_buffer_index()].id
+
+        // Split vertically (C-x 3) -> creates pane 2 and focuses it
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(51)))
+        session.open_file("pane_b.txt")?
+        let pane_b_id = session.layout.active
+        let buf_b_id = session.buffers[session.active_buffer_index()].id
+        assert pane_a_id != pane_b_id
+
+        // Switch focus back to pane A (C-x o)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(111)))
+        assert session.layout.active == pane_a_id
+
+        // Trigger goto.word via M-g j
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(103))) // M-g
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // j
+        assert session.jump.is_some()
+
+        // Both split panes receive jump labels; active pane's "second_a" gets 'j', sibling pane's "target_b" gets 'f'
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Split { axis: _, children } => {
+                assert children.len() == 2
+                match children[0] {
+                    typo.proto.LayoutView.Leaf(pv_a) => {
+                        let la = collect_jump_label_texts(pv_a.lines)
+                        assert la.len() == 1
+                        assert la[0] == "j"
+                    }
+                    _ => assert false
+                }
+                match children[1] {
+                    typo.proto.LayoutView.Leaf(pv_b) => {
+                        let lb = collect_jump_label_texts(pv_b.lines)
+                        assert lb.len() == 2
+                        assert lb[0] == "f"
+                        assert lb[1] == "k"
+                    }
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Type 'k' -> jumps directly to "other_b" (byte 9) in pane B and focuses pane B!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(107))) // 'k'
+        assert session.jump.is_none()
+        assert session.layout.active == pane_b_id
+        let pb_idx = session.layout.active_index()
+        assert session.layout.panes[pb_idx].buffer_id == buf_b_id
+        assert session.layout.panes[pb_idx].selections.primary_sel().head == 9
+
+        // Press M-, -> focus returns cleanly to pane A without overwriting pane B's buffer!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(44)))
+        assert session.layout.active == pane_a_id
+        let pa_idx = session.layout.find_pane_index(pane_a_id) ?? 99
+        let pb_idx2 = session.layout.find_pane_index(pane_b_id) ?? 99
+        assert session.layout.panes[pa_idx].buffer_id == buf_a_id
+        assert session.layout.panes[pa_idx].selections.primary_sel().head == 0
+        assert session.layout.panes[pb_idx2].buffer_id == buf_b_id
+    }
+}
+
+test "goto.word-add-cursor (M-s j), soft-wrap continuation jump, and daemon ClientViewState isolation" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("multi.txt", "alpha beta gamma delta\n")?
+        std.sys.write_text("sibling.txt", "other_word another_word\n")?
+
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 14 })
+        session.open_file("multi.txt")?
+        let pane_1 = session.layout.active
+
+        // Split and open sibling.txt, then return to pane 1
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(51)))
+        session.open_file("sibling.txt")?
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(111)))
+        assert session.layout.active == pane_1
+
+        // M-s j (goto.word-add-cursor) scopes labels to the active pane only!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(115))) // M-s
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(106))) // j
+        assert session.jump.is_some()
+        match session.snapshot().layout {
+            typo.proto.LayoutView.Split { axis: _, children } => {
+                match children[0] {
+                    typo.proto.LayoutView.Leaf(pv1) => {
+                        assert pane_has_kind(pv1, .JumpLabel)
+                    }
+                    _ => assert false
+                }
+                match children[1] {
+                    typo.proto.LayoutView.Leaf(pv2) => {
+                        assert !pane_has_kind(pv2, .JumpLabel)
+                        assert !pane_has_kind(pv2, .JumpDim)
+                    }
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Type 'f' -> adds a second cursor on "gamma" (byte 11) while keeping primary at byte 0!
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102))) // 'f'
+        assert session.jump.is_none()
+        let p1_idx = session.layout.active_index()
+        assert session.layout.panes[p1_idx].selections.len() == 2
+        assert session.layout.panes[p1_idx].selections.items[0].head == 0
+        assert session.layout.panes[p1_idx].selections.items[1].head == 11
+
+        // Soft-wrap continuation jump test
+        std.sys.write_text("wrap_jump.txt", "start_word middle_word wrapped_target_word\n")?
+        let ws = Session.new()
+        let _ = ws.step(typo.proto.ClientEvent.Resize { cols: 26, rows: 10 }) // wrap_cols = 20
+        ws.open_file("wrap_jump.txt")?
+        // Toggle soft wrap (C-x w)
+        let _ = ws.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
+        let _ = ws.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(119)))
+        assert ws.config.soft_wrap
+
+        let _ = ws.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106))) // M-j
+        match ws.snapshot().layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                assert pv.lines.len() >= 2
+                assert pv.lines[1].is_continuation
+                assert line_has_kind(pv.lines[1], .JumpLabel)
+            }
+            _ => assert false
+        }
+        // 'f' is the 2nd target ("wrapped_target_word" at byte 23 on the continuation row)
+        let _ = ws.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(102))) // 'f'
+        assert ws.layout.panes[0].selections.primary_sel().head == 23
+
+        // Daemon multi-client isolation: swapping ClientViewState keeps jump mode per-client
+        let _ = ws.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(106))) // activate jump on client A
+        assert ws.jump.is_some()
+        let client_b = ws.new_client_view()
+        ws.swap_client_view(mut client_b)
+        assert ws.jump.is_none()
+        ws.swap_client_view(mut client_b)
+        assert ws.jump.is_some()
+    }
+}

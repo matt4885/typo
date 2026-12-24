@@ -1,0 +1,251 @@
+namespace typo.core
+
+pub const DEFAULT_JUMP_LABEL_ALPHABET: str = "jfkdlsaurieowpqnvmcxzghbty"
+
+@derive(Copy, Eq)
+pub struct JumpCandidate {
+    pub pane_id: PaneId
+    pub buffer_id: BufferId
+    pub line: u64
+    pub start_byte: u64
+    pub end_byte: u64
+    pub line_dist: u64
+    pub byte_dist: u64
+    pub pane_order: u32
+    pub is_active_pane: bool
+}
+
+@derive(Eq)
+pub struct JumpScanSlice {
+    pub pane_id: PaneId
+    pub buffer_id: BufferId
+    pub line: u64
+    pub slice_start_byte: u64
+    pub starts_mid_word: bool
+    pub is_active_pane: bool
+    pub pane_order: u32
+    pub skip_word_range: Option<(u64, u64)>
+    pub cursor_line: u64
+    pub cursor_byte: u64
+}
+
+pub struct JumpTarget {
+    pub pane_id: PaneId
+    pub buffer_id: BufferId
+    pub line: u64
+    pub start_byte: u64
+    pub end_byte: u64
+    pub label: str
+}
+
+pub fn normalize_jump_char(c: u32) -> Option<u32> {
+    if c >= 65u32 && c <= 90u32 {
+        .Some(c + 32u32)
+    } else if c >= 33u32 && c <= 126u32 {
+        .Some(c)
+    } else {
+        .None
+    }
+}
+
+pub fn sanitize_jump_alphabet(raw: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let seen = Set.new<u32>()
+    for ch in raw.chars() {
+        if normalize_jump_char(ch) is .Some(norm) {
+            if !seen.contains(norm) {
+                let _ = seen.insert(norm)
+                out.push(norm)
+            }
+        }
+    }
+    if out.len() >= 2 {
+        return out
+    }
+    let fallback: Vec<u32> = []
+    let def_alpha: str = DEFAULT_JUMP_LABEL_ALPHABET
+    for ch in def_alpha.chars() {
+        if normalize_jump_char(ch) is .Some(norm) {
+            fallback.push(norm)
+        }
+    }
+    fallback
+}
+
+pub fn is_jump_word_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b >= 128u8
+}
+
+priv fn abs_diff_u64(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// Scan a visible line slice for jumpable word starts (>= 2 graphemes or >= 2 display cells).
+pub fn scan_visible_slice_jump_candidates(
+    ctx: JumpScanSlice,
+    text: str,
+    mut out: Vec<JumpCandidate>,
+) {
+    let n = text.len()
+    let pos: u64 = 0
+    if ctx.starts_mid_word {
+        while pos < n && is_jump_word_byte(text.byte(pos)) {
+            let next = std.text.next_grapheme(text, pos)
+            if next <= pos { break }
+            pos = next
+        }
+    }
+
+    while pos < n {
+        if !is_jump_word_byte(text.byte(pos)) {
+            let next = std.text.next_grapheme(text, pos)
+            if next <= pos { break }
+            pos = next
+        } else {
+            let w_start = pos
+            let graphemes: u64 = 0
+            let width: u64 = 0
+            while pos < n && is_jump_word_byte(text.byte(pos)) {
+                let b = text.byte(pos)
+                let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == n || text.byte(pos + 1) < 128u8)
+                let next = if is_plain_ascii {
+                    pos + 1
+                } else {
+                    let ng = std.text.next_grapheme(text, pos)
+                    if ng <= pos { break }
+                    ng
+                }
+                let w = if is_plain_ascii {
+                    1u64
+                } else {
+                    let g: view str = text[pos..next]
+                    std.text.grapheme_width(g)
+                }
+                graphemes = graphemes + 1
+                width = width + w
+                pos = next
+            }
+            let w_end = pos
+            if graphemes >= 2 || width >= 2 {
+                let abs_start = ctx.slice_start_byte + w_start
+                let abs_end = ctx.slice_start_byte + w_end
+                let skip = match ctx.skip_word_range {
+                    .Some((sws, swe)) => ctx.is_active_pane && abs_start < swe && abs_end > sws
+                    .None => false
+                }
+                if !skip {
+                    out.push(JumpCandidate {
+                        pane_id: ctx.pane_id
+                        buffer_id: ctx.buffer_id
+                        line: ctx.line
+                        start_byte: abs_start
+                        end_byte: abs_end
+                        line_dist: abs_diff_u64(ctx.line, ctx.cursor_line)
+                        byte_dist: abs_diff_u64(abs_start, ctx.cursor_byte)
+                        pane_order: ctx.pane_order
+                        is_active_pane: ctx.is_active_pane
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn jump_candidate_less(a: JumpCandidate, b: JumpCandidate) -> bool {
+    if a.is_active_pane != b.is_active_pane {
+        return a.is_active_pane
+    }
+    if a.is_active_pane {
+        if a.line_dist != b.line_dist {
+            return a.line_dist < b.line_dist
+        }
+        if a.byte_dist != b.byte_dist {
+            return a.byte_dist < b.byte_dist
+        }
+        return a.start_byte < b.start_byte
+    }
+    if a.pane_order != b.pane_order {
+        return a.pane_order < b.pane_order
+    }
+    if a.line != b.line {
+        return a.line < b.line
+    }
+    a.start_byte < b.start_byte
+}
+
+pub fn sort_jump_candidates(mut items: Vec<JumpCandidate>) {
+    let n = items.len()
+    let gap = n / 2
+    while gap > 0 {
+        let i = gap
+        while i < n {
+            let cur = items[i]
+            let j = i
+            while j >= gap && jump_candidate_less(cur, items[j - gap]) {
+                let prev = items[j - gap]
+                let _ = std.Vec.replace(mut items, j, prev) ?? prev
+                j = j - gap
+            }
+            let _ = std.Vec.replace(mut items, j, cur) ?? cur
+            i = i + 1
+        }
+        gap = gap / 2
+    }
+}
+
+/// Assign 1-char labels when `candidates.len() <= alphabet.len()`, else fixed 2-char labels
+/// ordered outward from the active cursor and then across visible sibling panes.
+pub fn assign_jump_labels(move candidates: Vec<JumpCandidate>, alphabet_raw: str) -> Vec<JumpTarget> {
+    if candidates.is_empty() {
+        return []
+    }
+    let alpha = sanitize_jump_alphabet(alphabet_raw)
+    let n = alpha.len()
+    sort_jump_candidates(mut candidates)
+
+    let out: Vec<JumpTarget> = []
+    if candidates.len() <= n {
+        let i: u64 = 0
+        for c in move candidates {
+            let label = ""
+            std.text.push_scalar(mut label, alpha[i])
+            out.push(JumpTarget {
+                pane_id: c.pane_id
+                buffer_id: c.buffer_id
+                line: c.line
+                start_byte: c.start_byte
+                end_byte: c.end_byte
+                label: move label
+            })
+            i = i + 1
+        }
+        return out
+    }
+
+    let max_targets = n * n
+    let i: u64 = 0
+    for c in move candidates {
+        if i >= max_targets {
+            break
+        }
+        let first = alpha[i / n]
+        let second = alpha[i % n]
+        let label = ""
+        std.text.push_scalar(mut label, first)
+        std.text.push_scalar(mut label, second)
+        out.push(JumpTarget {
+            pane_id: c.pane_id
+            buffer_id: c.buffer_id
+            line: c.line
+            start_byte: c.start_byte
+            end_byte: c.end_byte
+            label: move label
+        })
+        i = i + 1
+    }
+    out
+}

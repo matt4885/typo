@@ -368,6 +368,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.meta(123), "cursor.paragraph-backward", "Backward paragraph") // M-{
     km.bind(KeyEvent.meta(125), "cursor.paragraph-forward", "Forward paragraph")   // M-}
     km.bind(KeyEvent.meta(109), "cursor.back-to-indentation", "Back to indentation") // M-m
+    km.bind(KeyEvent.meta(106), "goto.word", "Jump to word")                         // M-j
     km.bind(KeyEvent.meta(93), "cursor.match-bracket", "Jump to matching bracket")   // M-]
     km.bind(KeyEvent.meta(114), "cursor.window-line-cycle", "Move to window line")   // M-r
     km.bind(KeyEvent.ctrl_meta(97), "ast.prev-definition", "Prev function/struct")   // C-M-a
@@ -491,11 +492,13 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     ms.insert(KeyEvent.char_key(110), KeyBinding.Command { name: "cursor.add-next-match", title: "Add cursor next match" })
     ms.insert(KeyEvent.char_key(109), KeyBinding.Command { name: "cursor.select-regex", title: "Select regex matches" })
     ms.insert(KeyEvent.char_key(108), KeyBinding.Command { name: "cursor.split-lines", title: "Split region into lines" })
+    ms.insert(KeyEvent.char_key(106), KeyBinding.Command { name: "goto.word-add-cursor", title: "Jump add cursor" })
     km.bind_prefix(KeyEvent.meta(115), "Search & Cursors (M-s)", move ms)
 
     // M-g goto prefix
     let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
     mg.insert(KeyEvent.char_key(103), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.char_key(106), KeyBinding.Command { name: "goto.word", title: "Jump to word" })
     mg.insert(KeyEvent.char_key(100), KeyBinding.Command { name: "lsp.definition", title: "Goto definition" })
     mg.insert(KeyEvent.char_key(98), KeyBinding.Command { name: "lsp.jump-back", title: "Jump back" })
     mg.insert(KeyEvent.char_key(114), KeyBinding.Command { name: "lsp.references", title: "References" })

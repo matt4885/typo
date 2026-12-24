@@ -34,6 +34,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.Resize { cols, rows } => {
             s.cols = cols
             s.rows = rows
+            s.jump = .None
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
             s.rev = typo.core.Revision.next(s.rev)
@@ -51,6 +52,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.Paste(text) => {
             s.pending_keys.clear()
             s.completion = .None
+            s.jump = .None
             s.confirm_exit_pending = false
             s.confirm_kill_pending = false
             // Route paste into active picker / prompt / search instead of corrupting background buffer!
@@ -101,6 +103,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 s.completion = .None
                 s.prompt = .None
                 s.search = .None
+                s.jump = .None
                 s.confirm_exit_pending = false
                 s.confirm_kill_pending = false
                 s.message = ""
@@ -115,6 +118,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 s.layout.active = pane_id
                 s.pending_keys.clear()
                 s.search = .None
+                s.jump = .None
                 s.confirm_exit_pending = false
                 s.confirm_kill_pending = false
                 s.message = ""
@@ -124,6 +128,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         }
         typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text, mods, clicks, auto_scroll } => {
             s.completion = .None
+            s.jump = .None
             if s.picker.is_none() && s.prompt.is_none() {
                 s.search = .None
                 s.confirm_exit_pending = false
@@ -217,6 +222,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
         typo.proto.ClientEvent.PaneScroll { pane, delta_lines } => {
+            s.jump = .None
             if std.mem.take(mut s.picker) is .Some(p) {
                 let vis = picker_visible_rows(s.rows)
                 let step: i64 = if delta_lines < 0 { -1 } else if delta_lines > 0 { 1 } else { 0 }
@@ -314,6 +320,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.completion = .None
             s.hover = .None
             s.prompt = .None
+            s.jump = .None
             s.pending_keys.clear()
             restore_picker_preview_if_cancelled(mut s)
             s.confirm_exit_pending = false

@@ -193,6 +193,12 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
     } else if name == "lsp.jump-back" {
         jump_back(mut s)
         return
+    } else if name == "goto.word" {
+        start_jump_mode(mut s, false)
+        return
+    } else if name == "goto.word-add-cursor" {
+        start_jump_mode(mut s, true)
+        return
     } else if name == "lsp.references" {
         if s.buffers[bidx].path is .Some(p) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
@@ -752,6 +758,7 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         s.completion = .None
         s.hover = .None
         s.prompt = .None
+        s.jump = .None
         s.confirm_exit_pending = false
         s.confirm_kill_pending = false
         s.macro_repeat_e_armed = false
@@ -805,6 +812,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
             && s.prompt.is_none()
             && s.search.is_none()
             && s.query_replace.is_none()
+            && s.jump.is_none()
             && s.pending_keys.is_empty()
             && key == typo.core.KeyEvent.char_key(101)
         {
@@ -842,6 +850,10 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     }
     if s.search.is_some() {
         handle_search_key(mut s, key)
+        return
+    }
+    if s.jump.is_some() {
+        handle_jump_key(mut s, key)
         return
     }
 

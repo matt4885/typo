@@ -111,6 +111,15 @@ priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palet
             background: palette.selection_bg
             underline: true
         }
+        typo.proto.SpanKind.JumpLabel => tui.Style {
+            foreground: palette.search_fg
+            background: palette.search_bg
+            bold: true
+        }
+        typo.proto.SpanKind.JumpDim => tui.Style {
+            foreground: palette.gutter_fg
+            dim: true
+        }
     }
 }
 

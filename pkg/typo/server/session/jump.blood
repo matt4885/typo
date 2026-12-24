@@ -1,0 +1,379 @@
+namespace typo.server
+
+priv fn is_live_char_terminal_pane(s: Session, buffer_id: typo.core.BufferId) -> bool {
+    if find_term_index_by_buffer(s, buffer_id) is .Some(ti) {
+        return !s.terminals[ti].line_mode
+    }
+    false
+}
+
+priv fn filter_candidates_to_visible_cols(
+    rope: typo.core.Rope,
+    tw: u64,
+    win_start: u64,
+    win_end: u64,
+    from_idx: u64,
+    mut out: Vec<typo.core.JumpCandidate>,
+) {
+    let write_idx = from_idx
+    let read_idx = from_idx
+    while read_idx < out.len() {
+        let cand = out[read_idx]
+        let col = rope.byte_to_display_col(cand.start_byte, tw)
+        let fits = col >= win_start && col + 1 < win_end
+        if fits {
+            if write_idx != read_idx {
+                let _ = std.Vec.replace(mut out, write_idx, cand) ?? cand
+            }
+            write_idx = write_idx + 1
+        }
+        read_idx = read_idx + 1
+    }
+    while out.len() > write_idx {
+        let _ = try { out.pop()? } catch { NotFound => break }
+    }
+}
+
+priv fn collect_pane_jump_candidates(
+    s: Session,
+    pidx: u64,
+    pane_order: u32,
+    is_active_pane: bool,
+    add_cursor: bool,
+    mut out: Vec<typo.core.JumpCandidate>,
+) {
+    let pane = s.layout.panes[pidx]
+    let bidx = match s.find_buffer_index(pane.buffer_id) {
+        .Some(idx) => idx
+        .None => return
+    }
+    let buf = s.buffers[bidx]
+    if is_live_char_terminal_pane(s, buf.id) {
+        return
+    }
+
+    let lc = buf.rope.line_count()
+    let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
+    let max_cols = pane_text_cols(s, pidx, bidx)
+    let wrap_cols = pane_wrap_cols(s, pidx, bidx)
+    let tw = if s.config.tab_width == 0 { 4 } else { s.config.tab_width }
+
+    let primary = pane.selections.primary_sel()
+    let cursor_byte = primary.head
+    let cursor_line = buf.rope.byte_to_line(cursor_byte) ?? 0
+    let skip_word_range: Option<(u64, u64)> = if is_active_pane {
+        buf.word_at(cursor_byte)
+    } else {
+        .None
+    }
+
+    let vrows: u64 = 0
+    let line_idx = pane.scroll_line
+    while vrows < pane_rows && line_idx < lc {
+        let line_start = buf.rope.line_to_byte(line_idx) ?? 0
+        let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
+        let line_len = line_end - line_start
+
+        if line_len <= MAX_HIGHLIGHT_LINE_BYTES {
+            let ltxt = buf.rope.slice(line_start, line_end) ?? ""
+            if s.config.soft_wrap {
+                let rem_rows = pane_rows - vrows
+                let segs = compute_wrap_segments(ltxt, wrap_cols, tw, rem_rows)
+                for seg in segs {
+                    if vrows >= pane_rows {
+                        break
+                    }
+                    let seg_start = seg.start_byte
+                    let seg_end = if seg.end_byte <= ltxt.len() { seg.end_byte } else { ltxt.len() }
+                    let starts_mid = seg_start > 0 && typo.core.is_jump_word_byte(ltxt.byte(seg_start - 1))
+                    let seg_str = copy_str_range(ltxt, seg_start, seg_end)
+                    typo.core.scan_visible_slice_jump_candidates(
+                        typo.core.JumpScanSlice {
+                            pane_id: pane.id
+                            buffer_id: buf.id
+                            line: line_idx
+                            slice_start_byte: line_start + seg_start
+                            starts_mid_word: starts_mid
+                            is_active_pane: is_active_pane
+                            pane_order: pane_order
+                            skip_word_range: skip_word_range
+                            cursor_line: cursor_line
+                            cursor_byte: cursor_byte
+                        },
+                        seg_str,
+                        mut out,
+                    )
+                    vrows = vrows + 1
+                }
+            } else {
+                let win_start = pane.scroll_col
+                let win_end = win_start + max_cols
+                let before_len = out.len()
+                typo.core.scan_visible_slice_jump_candidates(
+                    typo.core.JumpScanSlice {
+                        pane_id: pane.id
+                        buffer_id: buf.id
+                        line: line_idx
+                        slice_start_byte: line_start
+                        starts_mid_word: false
+                        is_active_pane: is_active_pane
+                        pane_order: pane_order
+                        skip_word_range: skip_word_range
+                        cursor_line: cursor_line
+                        cursor_byte: cursor_byte
+                    },
+                    ltxt,
+                    mut out,
+                )
+                filter_candidates_to_visible_cols(buf.rope, tw, win_start, win_end, before_len, mut out)
+                vrows = vrows + 1
+            }
+        } else {
+            // Ultra-long line: scan only the bounded visible slice
+            let win_start = pane.scroll_col
+            let win_end = win_start + max_cols
+            let raw_vis = buf.rope.display_col_to_byte(line_idx, win_start, tw) ?? line_start
+            let vis_start_byte = if raw_vis > line_start {
+                let prev = buf.rope.prev_grapheme_boundary(raw_vis)
+                if prev < line_start { line_start } else { prev }
+            } else {
+                line_start
+            }
+            let budget = max_cols * 8 + 128
+            let raw_end = if vis_start_byte + budget < line_end { vis_start_byte + budget } else { line_end }
+            let vis_end_byte = buf.rope.ceil_char_boundary(raw_end)
+            if vis_end_byte > line_end {
+                vis_end_byte = line_end
+            }
+            let starts_mid = if vis_start_byte > line_start {
+                let pb = buf.rope.byte_at(vis_start_byte - 1) ?? 0u8
+                typo.core.is_jump_word_byte(pb)
+            } else {
+                false
+            }
+            let slice_txt = buf.rope.slice(vis_start_byte, vis_end_byte) ?? ""
+            let before_len = out.len()
+            typo.core.scan_visible_slice_jump_candidates(
+                typo.core.JumpScanSlice {
+                    pane_id: pane.id
+                    buffer_id: buf.id
+                    line: line_idx
+                    slice_start_byte: vis_start_byte
+                    starts_mid_word: starts_mid
+                    is_active_pane: is_active_pane
+                    pane_order: pane_order
+                    skip_word_range: skip_word_range
+                    cursor_line: cursor_line
+                    cursor_byte: cursor_byte
+                },
+                slice_txt,
+                mut out,
+            )
+            filter_candidates_to_visible_cols(buf.rope, tw, win_start, win_end, before_len, mut out)
+            vrows = vrows + 1
+        }
+        line_idx = line_idx + 1
+    }
+
+    // In add-cursor mode, also skip words that already have a secondary cursor at their start
+    if add_cursor && pane.selections.len() > 1 {
+        let w: u64 = 0
+        let r: u64 = 0
+        while r < out.len() {
+            let cand = out[r]
+            let already_has_cursor = for sel in pane.selections.items {
+                if sel.head >= cand.start_byte && sel.head < cand.end_byte {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !already_has_cursor {
+                if w != r {
+                    let _ = std.Vec.replace(mut out, w, cand) ?? cand
+                }
+                w = w + 1
+            }
+            r = r + 1
+        }
+        while out.len() > w {
+            let _ = try { out.pop()? } catch { NotFound => break }
+        }
+    }
+}
+
+priv fn start_jump_mode(mut s: Session, add_cursor: bool) {
+    sync_pane_dimensions(mut s)
+    s.pending_keys.clear()
+    s.completion = .None
+    s.hover = .None
+    s.search = .None
+    s.prompt = .None
+    s.query_replace = .None
+    close_picker_and_cancel(mut s)
+    restore_picker_preview_if_cancelled(mut s)
+
+    let active_pid = s.layout.active
+    let candidates: Vec<typo.core.JumpCandidate> = []
+    if add_cursor {
+        let pidx = s.layout.active_index()
+        collect_pane_jump_candidates(s, pidx, 0u32, true, true, mut candidates)
+    } else {
+        let i: u64 = 0
+        let order: u32 = 1u32
+        while i < s.layout.panes.len() {
+            let is_act = s.layout.panes[i].id == active_pid
+            let p_ord = if is_act { 0u32 } else { order }
+            if !is_act {
+                order = order + 1u32
+            }
+            collect_pane_jump_candidates(s, i, p_ord, is_act, false, mut candidates)
+            i = i + 1
+        }
+    }
+
+    let targets = typo.core.assign_jump_labels(move candidates, s.config.jump_label_alphabet)
+    if targets.is_empty() {
+        s.jump = .None
+        s.message = "No jump targets in view"
+        return
+    }
+    let count = targets.len()
+    s.jump = .Some(JumpState {
+        targets: move targets
+        typed: ""
+        add_cursor: add_cursor
+    })
+    s.message = if add_cursor {
+        "Jump +cursor (${count} targets) — type label, Esc/C-g to cancel"
+    } else {
+        "Jump (${count} targets) — type label, Esc/C-g to cancel"
+    }
+}
+
+priv fn execute_jump_target(
+    mut s: Session,
+    pane_id: typo.core.PaneId,
+    buffer_id: typo.core.BufferId,
+    start_byte: u64,
+    add_cursor: bool,
+) {
+    let pidx = match s.layout.find_pane_index(pane_id) {
+        .Some(idx) => idx
+        .None => return
+    }
+    let bidx = match s.find_buffer_index(buffer_id) {
+        .Some(idx) => idx
+        .None => return
+    }
+    let doc_len = s.buffers[bidx].rope.byte_len()
+    let target_off = if start_byte <= doc_len {
+        s.buffers[bidx].rope.floor_char_boundary(start_byte)
+    } else {
+        doc_len
+    }
+
+    if add_cursor {
+        let cur_sels = s.layout.panes[pidx].selections.clone_sels()
+        clear_pane_ast_stack(mut s, pane_id)
+        s.layout.panes[pidx].selections = cur_sels.add_selection(typo.core.Selection.caret(target_off))
+        s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
+        ensure_cursor_visible(mut s)
+        return
+    }
+
+    push_jump_mark(mut s)
+    let same_pane = s.layout.active == pane_id
+    s.layout.active = pane_id
+    clear_pane_ast_stack(mut s, pane_id)
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    if same_pane && prim.active {
+        let items: Vec<typo.core.Selection> = []
+        items.push(typo.core.Selection {
+            anchor: prim.anchor
+            head: target_off
+            active: target_off != prim.anchor
+            sticky_col: 0
+        })
+        s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+    } else {
+        s.layout.panes[pidx].selections = typo.core.Selections.single(target_off)
+    }
+    s.message = ""
+    ensure_cursor_visible(mut s)
+}
+
+priv fn handle_jump_key(mut s: Session, key: typo.core.KeyEvent) {
+    if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
+        s.jump = .None
+        s.message = "Jump cancelled"
+        return
+    }
+    if key == typo.core.KeyEvent.plain(.Backspace) {
+        if std.mem.take(mut s.jump) is .Some(js) {
+            if js.typed.is_empty() {
+                s.message = "Jump cancelled"
+                return
+            }
+            js.typed = trim_last_grapheme(js.typed)
+            let count: u64 = 0
+            for t in js.targets {
+                if js.typed.is_empty() || t.label.starts_with(js.typed) {
+                    count = count + 1
+                }
+            }
+            s.message = if js.typed.is_empty() {
+                if js.add_cursor {
+                    "Jump +cursor (${count} targets) — type label, Esc/C-g to cancel"
+                } else {
+                    "Jump (${count} targets) — type label, Esc/C-g to cancel"
+                }
+            } else {
+                "Jump: ${js.typed}_ (${count} left)"
+            }
+            s.jump = .Some(move js)
+        }
+        return
+    }
+    if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+        if key.code is typo.core.KeyCode.Char(c) {
+            if typo.core.normalize_jump_char(c) is .Some(norm) {
+                if std.mem.take(mut s.jump) is .Some(js) {
+                    let next_typed = js.typed.clone()
+                    std.text.push_scalar(mut next_typed, norm)
+
+                    let matched_pane: Option<typo.core.PaneId> = .None
+                    let matched_buf = typo.core.BufferId { raw: 0 }
+                    let matched_byte: u64 = 0
+                    let remaining: u64 = 0
+                    for t in js.targets {
+                        if t.label == next_typed {
+                            matched_pane = .Some(t.pane_id)
+                            matched_buf = t.buffer_id
+                            matched_byte = t.start_byte
+                            break
+                        }
+                        if t.label.starts_with(next_typed) {
+                            remaining = remaining + 1
+                        }
+                    }
+
+                    if matched_pane is .Some(pid) {
+                        execute_jump_target(mut s, pid, matched_buf, matched_byte, js.add_cursor)
+                        return
+                    }
+                    if remaining > 0 {
+                        js.typed = move next_typed
+                        s.message = "Jump: ${js.typed}_ (${remaining} left)"
+                        s.jump = .Some(move js)
+                        return
+                    }
+                    s.message = "No jump target for '${next_typed}'"
+                    return
+                }
+            }
+        }
+    }
+    s.jump = .None
+    s.message = ""
+}

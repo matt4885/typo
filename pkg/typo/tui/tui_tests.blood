@@ -1060,3 +1060,51 @@ test "draw_prefix_hint auto-flows large C-x menus into 2 columns on 80x24 termin
     assert app.contains("Item 0")
     assert app.contains("Exit typo")
 }
+
+test "TestApp renders inline JumpLabel and JumpDim spans without shifting line text" {
+    let spans: Vec<typo.proto.StyledSpan> = []
+    spans.push(span("pub ", .JumpDim))
+    spans.push(span("jf", .JumpLabel))
+    spans.push(span("pha ", .JumpDim))
+    spans.push(span("jk", .JumpLabel))
+    spans.push(span("ta", .JumpDim))
+
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move spans })
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 60
+        rows: 6
+        line_numbers: .Absolute
+        show_git_gutter: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("demo.blood", false, move lines)
+        status: typo.proto.StatusModel {
+            buffer_name: "demo.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: "Jump (2 targets) — type label, Esc/C-g to cancel"
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(60, 6)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.contains("pub jfpha jkta")
+    assert app.contains("Jump (2 targets)")
+}

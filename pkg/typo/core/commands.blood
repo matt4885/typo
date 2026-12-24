@@ -65,8 +65,10 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "cursor.add-next-match", title: "Add cursor at next match", doc: "Spawn a new cursor on the next occurrence of word/selection", category: "Cursor" })
     out.push(CommandInfo { name: "cursor.select-regex", title: "Select regex matches", doc: "Spawn cursors on every regex match inside active region", category: "Cursor" })
     out.push(CommandInfo { name: "cursor.split-lines", title: "Split region into line cursors", doc: "Place one cursor on each line covered by active region", category: "Cursor" })
+    out.push(CommandInfo { name: "goto.word-add-cursor", title: "Jump to word (add cursor)", doc: "Display inline jump labels over visible words in the active pane and add a cursor at the chosen word (M-s j)", category: "Cursor" })
 
     // Goto & Motion
+    out.push(CommandInfo { name: "goto.word", title: "Jump to word", doc: "Display inline jump labels over visible words across all split panes and jump to the chosen word (M-j / M-g j)", category: "Goto" })
     out.push(CommandInfo { name: "goto.line", title: "Goto line", doc: "Jump cursor to a 1-based line number", category: "Goto" })
     out.push(CommandInfo { name: "lsp.hover", title: "Hover documentation", doc: "Show LSP type signature and docs under cursor", category: "LSP" })
     out.push(CommandInfo { name: "lsp.complete", title: "LSP completion", doc: "Open floating LSP completion popup with doc preview (C-c c / M-/)", category: "LSP" })

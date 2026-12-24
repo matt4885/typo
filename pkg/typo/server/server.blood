@@ -25,9 +25,16 @@ priv enum PromptKind {
 
 @derive(Copy, Eq)
 priv struct JumpMark {
+    pane_id: Option<typo.core.PaneId> = .None
     buffer_id: typo.core.BufferId
     offset: u64
     scroll_line: u64
+}
+
+priv struct JumpState {
+    targets: Vec<typo.core.JumpTarget>
+    typed: str
+    add_cursor: bool
 }
 
 priv struct PromptState {
@@ -79,6 +86,7 @@ pub struct ClientViewState {
     priv query_replace: Option<QueryReplaceState>
     priv pending_qr_pattern: str
     priv pending_qr_regex: bool
+    priv jump: Option<JumpState>
     priv macro_recording: bool
     priv macro_buffer: Vec<typo.core.KeyEvent>
     priv last_macro: Vec<typo.core.KeyEvent>
@@ -166,6 +174,7 @@ pub struct Session {
     priv query_replace: Option<QueryReplaceState>
     priv pending_qr_pattern: str
     priv pending_qr_regex: bool
+    priv jump: Option<JumpState>
     priv macro_recording: bool
     priv macro_buffer: Vec<typo.core.KeyEvent>
     priv last_macro: Vec<typo.core.KeyEvent>
@@ -280,6 +289,7 @@ pub fn Session.new_with_config_and_extensions(
         query_replace: .None
         pending_qr_pattern: ""
         pending_qr_regex: false
+        jump: .None
         macro_recording: false
         macro_buffer: []
         last_macro: []
@@ -344,6 +354,7 @@ pub fn Session.new_client_view(s: Session) -> ClientViewState {
         query_replace: .None
         pending_qr_pattern: ""
         pending_qr_regex: false
+        jump: .None
         macro_recording: false
         macro_buffer: []
         last_macro: []
@@ -441,6 +452,9 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     s.pending_qr_regex = view.pending_qr_regex
     view.pending_qr_regex = tmp_qrr
 
+    let tmp_jump = std.mem.take(mut s.jump)
+    s.jump = std.mem.replace(mut view.jump, move tmp_jump)
+
     let tmp_mrec = s.macro_recording
     s.macro_recording = view.macro_recording
     view.macro_recording = tmp_mrec
@@ -511,6 +525,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
 /// Re-validate all panes in the currently active client view after another client edited or
 /// killed a shared buffer.
 pub fn Session.reconcile_active_view(mut s: Session) {
+    s.jump = .None
     let fallback_id = s.buffers[0].id
     let i: u64 = 0
     while i < s.layout.panes.len() {

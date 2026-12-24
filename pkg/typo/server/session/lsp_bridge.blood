@@ -61,6 +61,7 @@ priv fn mark_buffer_mutated(mut s: Session, bidx: u64) needs { std.sys.Fs } {
         refresh_visible_git_diffs(mut s)
         queue_lsp_sync_for_buffer_opts(mut s, bidx, false, true)
     }
+    fire_extension_hooks(mut s, .OnBufferEdit, bidx)
 }
 
 /// Immediately flush any pending debounced `didChange` for `bidx` before sending an LSP query
@@ -122,13 +123,14 @@ pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
 
 priv fn push_jump_mark(mut s: Session) {
     let pidx = s.layout.active_index()
+    let pid = s.layout.active
     let bid = s.layout.panes[pidx].buffer_id
     let off = s.layout.panes[pidx].selections.primary_sel().head
     let sc = s.layout.panes[pidx].scroll_line
     if s.jump_stack.len() >= 64 {
-        let _ = s.jump_stack.remove(0) ?? JumpMark { buffer_id: bid, offset: 0, scroll_line: 0 }
+        let _ = s.jump_stack.remove(0) ?? JumpMark { pane_id: .None, buffer_id: bid, offset: 0, scroll_line: 0 }
     }
-    s.jump_stack.push(JumpMark { buffer_id: bid, offset: off, scroll_line: sc })
+    s.jump_stack.push(JumpMark { pane_id: .Some(pid), buffer_id: bid, offset: off, scroll_line: sc })
 }
 
 priv fn jump_back(mut s: Session) {
@@ -137,7 +139,25 @@ priv fn jump_back(mut s: Session) {
         .None => s.message = "Jump stack is empty"
         .Some(mark) => {
             if s.find_buffer_index(mark.buffer_id).is_some() {
-                switch_active_pane_to_buffer(mut s, mark.buffer_id)
+                let restored_pane = match mark.pane_id {
+                    .Some(pid) => {
+                        match s.layout.find_pane_index(pid) {
+                            .Some(orig_pidx) => {
+                                if s.layout.panes[orig_pidx].buffer_id == mark.buffer_id {
+                                    s.layout.active = pid
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .None => false
+                        }
+                    }
+                    .None => false
+                }
+                if !restored_pane {
+                    switch_active_pane_to_buffer(mut s, mark.buffer_id)
+                }
                 let pidx = s.layout.active_index()
                 s.layout.panes[pidx].selections = typo.core.Selections.single(mark.offset)
                 s.layout.panes[pidx].scroll_line = mark.scroll_line

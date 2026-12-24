@@ -34,6 +34,7 @@ pub struct EditorConfig {
     pub crash_recovery: bool = true
     pub compile_command: str = ""
     pub shell: str = ""
+    pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
@@ -101,6 +102,7 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         crash_recovery: true
         compile_command: ""
         shell: ""
+        jump_label_alphabet: typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone()
         key_overrides: []
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
@@ -204,6 +206,9 @@ crash_recovery = true
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
 # shell = "/bin/bash"
+# Jump label alphabet used by `M-j` / `M-g j` (goto.word) and `M-s j` (goto.word-add-cursor):
+# Characters near the start are assigned to words closest to the cursor.
+# jump_label_alphabet = "jfkdlsaurieowpqnvmcxzghbty"
 
 [keys]
 # Override or add Emacs-style chords and prefix sequences to any command in M-x:
@@ -308,6 +313,12 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_str("shell") is .Some(sh) {
             base.shell = sh.trim()
+        }
+        if ed.get_str("jump_label_alphabet") is .Some(alpha) {
+            let trimmed = alpha.trim()
+            if !trimmed.is_empty() {
+                base.jump_label_alphabet = move trimmed
+            }
         }
     }
 

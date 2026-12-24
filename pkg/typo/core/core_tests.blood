@@ -69,3 +69,111 @@ test "built-in theme catalog includes all Helix themes in kebab-case plus Typo d
     assert !is_builtin_theme("catppuccin_latte")
     assert !is_builtin_theme("nonexistent-theme-xyz")
 }
+
+test "jump alphabet sanitization, outward ordering, and 1-char vs fixed 2-char labels" {
+    // Sanitization deduplicates, lowercases, and falls back when < 2 chars
+    let custom = sanitize_jump_alphabet("A a B b ! ")
+    assert custom.len() == 3
+    assert custom[0] == 97u32 // 'a'
+    assert custom[1] == 98u32 // 'b'
+    assert custom[2] == 33u32 // '!'
+
+    let fb = sanitize_jump_alphabet("x")
+    assert fb.len() == DEFAULT_JUMP_LABEL_ALPHABET.len()
+
+    // Word scanning skips 1-char ASCII words, skips mid-word prefix, skips cursor word, keeps CJK
+    let p1 = PaneId { raw: 1 }
+    let p2 = PaneId { raw: 2 }
+    let b1 = BufferId { raw: 1 }
+    let b2 = BufferId { raw: 2 }
+
+    let cands: Vec<JumpCandidate> = []
+    scan_visible_slice_jump_candidates(
+        JumpScanSlice {
+            pane_id: p1
+            buffer_id: b1
+            line: 0
+            slice_start_byte: 0
+            starts_mid_word: false
+            is_active_pane: true
+            pane_order: 0u32
+            skip_word_range: .Some((2, 7)) // skip "alpha" under cursor
+            cursor_line: 0
+            cursor_byte: 2
+        },
+        "a alpha beta x gamma 日本",
+        mut cands,
+    )
+    // Should find: "beta" (8..12), "gamma" (15..20), "日本" (21..27) — skipping "a", "alpha", "x"
+    assert cands.len() == 3
+    assert cands[0].start_byte == 8
+    assert cands[1].start_byte == 15
+    assert cands[2].start_byte == 21
+
+    // Mid-word start skips clipped word prefix
+    let mid_cands: Vec<JumpCandidate> = []
+    scan_visible_slice_jump_candidates(
+        JumpScanSlice {
+            pane_id: p1
+            buffer_id: b1
+            line: 0
+            slice_start_byte: 10
+            starts_mid_word: true
+            is_active_pane: true
+            pane_order: 0u32
+            skip_word_range: .None
+            cursor_line: 0
+            cursor_byte: 10
+        },
+        "tail next_word",
+        mut mid_cands,
+    )
+    assert mid_cands.len() == 1
+    assert mid_cands[0].start_byte == 15
+
+    // Sibling pane candidate comes after active pane candidates, outward from cursor
+    cands.push(JumpCandidate {
+        pane_id: p2
+        buffer_id: b2
+        line: 0
+        start_byte: 0
+        end_byte: 5
+        line_dist: 0
+        byte_dist: 0
+        pane_order: 1u32
+        is_active_pane: false
+    })
+    let labels_1 = assign_jump_labels(move cands, "jfkd")
+    assert labels_1.len() == 4
+    // 4 candidates <= 4 alphabet chars -> 1-char labels
+    assert labels_1[0].pane_id == p1 && labels_1[0].start_byte == 8 && labels_1[0].label == "j"
+    assert labels_1[1].pane_id == p1 && labels_1[1].start_byte == 15 && labels_1[1].label == "f"
+    assert labels_1[2].pane_id == p1 && labels_1[2].start_byte == 21 && labels_1[2].label == "k"
+    assert labels_1[3].pane_id == p2 && labels_1[3].start_byte == 0 && labels_1[3].label == "d"
+
+    // > alphabet.len() candidates -> uniform fixed 2-char labels
+    let many: Vec<JumpCandidate> = []
+    let i: u64 = 0
+    while i < 6 {
+        many.push(JumpCandidate {
+            pane_id: p1
+            buffer_id: b1
+            line: i
+            start_byte: i * 10
+            end_byte: i * 10 + 4
+            line_dist: i
+            byte_dist: i * 10
+            pane_order: 0u32
+            is_active_pane: true
+        })
+        i = i + 1
+    }
+    let labels_2 = assign_jump_labels(move many, "jfkl")
+    assert labels_2.len() == 6
+    assert labels_2[0].label == "jj"
+    assert labels_2[1].label == "jf"
+    assert labels_2[2].label == "jk"
+    assert labels_2[3].label == "jl"
+    assert labels_2[4].label == "fj"
+    assert labels_2[5].label == "ff"
+}

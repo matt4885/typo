@@ -670,11 +670,69 @@ priv fn push_styled_piece(
     })
 }
 
+priv struct LineJumpLabel {
+    start_byte: u64
+    text: str
+    width: u64
+}
+
+priv fn collect_line_jump_labels(
+    jump: Option<JumpState>,
+    pane_id: typo.core.PaneId,
+    line_idx: u64,
+) -> Vec<LineJumpLabel> {
+    let out: Vec<LineJumpLabel> = []
+    if jump is .Some(js) {
+        let typed_len = js.typed.len()
+        for t in js.targets {
+            if t.pane_id == pane_id && t.line == line_idx && t.label.starts_with(js.typed) {
+                let rem = if typed_len < t.label.len() {
+                    copy_str_range(t.label, typed_len, t.label.len())
+                } else {
+                    t.label.clone()
+                }
+                let rem_w = rem.len()
+                if rem_w > 0 {
+                    out.push(LineJumpLabel {
+                        start_byte: t.start_byte
+                        text: move rem
+                        width: rem_w
+                    })
+                }
+            }
+        }
+    }
+    // Insertion sort by start_byte ascending (typically < 20 labels per line)
+    let k: u64 = 1
+    while k < out.len() {
+        let cur = LineJumpLabel {
+            start_byte: out[k].start_byte
+            text: out[k].text.clone()
+            width: out[k].width
+        }
+        let j = k
+        while j > 0 && out[j - 1].start_byte > cur.start_byte {
+            let prev = LineJumpLabel {
+                start_byte: out[j - 1].start_byte
+                text: out[j - 1].text.clone()
+                width: out[j - 1].width
+            }
+            let _ = std.Vec.replace(mut out, j, move prev) ?? LineJumpLabel { start_byte: 0, text: "", width: 0 }
+            j = j - 1
+        }
+        let _ = std.Vec.replace(mut out, j, move cur) ?? LineJumpLabel { start_byte: 0, text: "", width: 0 }
+        k = k + 1
+    }
+    out
+}
+
 priv fn build_visible_line_slice(
     pane: typo.core.Pane,
     is_active_pane: bool,
     search: Option<SearchState>,
     bracket_pair: Option<(u64, u64)>,
+    jump_active: bool,
+    jump_labels: Vec<LineJumpLabel>,
     line_idx: u64,
     line_end: u64,
     tone_base_byte: u64,
@@ -697,6 +755,8 @@ priv fn build_visible_line_slice(
     let tw = if tab_width == 0 { 4 } else { tab_width }
     let slice_tone_off = if slice_start_byte >= tone_base_byte { slice_start_byte - tone_base_byte } else { 0 }
     let tone_idx: u64 = 0
+    let jump_idx: u64 = 0
+    let skip_cols: u64 = 0
 
     while pos < text_len && col < win_end {
         let b = text.byte(pos)
@@ -719,35 +779,65 @@ priv fn build_visible_line_slice(
         }
 
         if col + w > win_start {
-            let kind = style_at_cluster(
-                pane,
-                is_active_pane,
-                search,
-                bracket_pair,
-                diag_ranges,
-                slice_start_byte + pos,
-                slice_start_byte + next,
-            )
-            let tone = tone_at_byte_cursor(tones, slice_tone_off + pos, mut tone_idx)
-            if is_tab {
-                let vis_lo = if win_start > col { win_start - col } else { 0 }
-                let vis_hi = if col + w > win_end { win_end - col } else { w }
-                if vis_hi > vis_lo {
-                    let count = vis_hi - vis_lo
-                    if (kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor) && vis_lo == 0 {
-                        push_styled_piece(mut spans, " ", kind, .Plain)
-                        if count > 1 {
-                            push_styled_piece(mut spans, std.text.repeat(" ", count - 1), .Normal, .Plain)
-                        }
-                    } else {
-                        push_styled_piece(mut spans, std.text.repeat(" ", count), kind, .Plain)
-                    }
+            let abs_byte = slice_start_byte + pos
+            while jump_idx < jump_labels.len() && jump_labels[jump_idx].start_byte < abs_byte {
+                jump_idx = jump_idx + 1
+            }
+
+            if skip_cols > 0 {
+                if w <= skip_cols {
+                    skip_cols = skip_cols - w
+                } else {
+                    let pad = w - skip_cols
+                    skip_cols = 0
+                    push_styled_piece(mut spans, std.text.repeat(" ", pad), .JumpDim, .Plain)
                 }
-            } else if col >= win_start {
-                push_styled_piece(mut spans, g, kind, tone)
+            } else if jump_idx < jump_labels.len()
+                && jump_labels[jump_idx].start_byte == abs_byte
+                && col >= win_start
+                && col + jump_labels[jump_idx].width <= win_end
+            {
+                let lw = jump_labels[jump_idx].width
+                push_styled_piece(mut spans, jump_labels[jump_idx].text, .JumpLabel, .Plain)
+                jump_idx = jump_idx + 1
+                if w < lw {
+                    skip_cols = lw - w
+                } else if w > lw {
+                    push_styled_piece(mut spans, std.text.repeat(" ", w - lw), .JumpDim, .Plain)
+                }
             } else {
-                let rem = col + w - win_start
-                push_styled_piece(mut spans, std.text.repeat(" ", rem), kind, tone)
+                let raw_kind = style_at_cluster(
+                    pane,
+                    is_active_pane,
+                    search,
+                    bracket_pair,
+                    diag_ranges,
+                    abs_byte,
+                    slice_start_byte + next,
+                )
+                let kind = if jump_active && raw_kind == .Normal { typo.proto.SpanKind.JumpDim } else { raw_kind }
+                let tone = tone_at_byte_cursor(tones, slice_tone_off + pos, mut tone_idx)
+                if is_tab {
+                    let vis_lo = if win_start > col { win_start - col } else { 0 }
+                    let vis_hi = if col + w > win_end { win_end - col } else { w }
+                    if vis_hi > vis_lo {
+                        let count = vis_hi - vis_lo
+                        if (kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor) && vis_lo == 0 {
+                            push_styled_piece(mut spans, " ", kind, .Plain)
+                            if count > 1 {
+                                let rest_kind: typo.proto.SpanKind = if jump_active { .JumpDim } else { .Normal }
+                                push_styled_piece(mut spans, std.text.repeat(" ", count - 1), rest_kind, .Plain)
+                            }
+                        } else {
+                            push_styled_piece(mut spans, std.text.repeat(" ", count), kind, .Plain)
+                        }
+                    }
+                } else if col >= win_start {
+                    push_styled_piece(mut spans, g, kind, tone)
+                } else {
+                    let rem = col + w - win_start
+                    push_styled_piece(mut spans, std.text.repeat(" ", rem), kind, tone)
+                }
             }
         }
         col = col + w
@@ -798,6 +888,9 @@ priv fn build_wrapped_visible_line(
     is_active_pane: bool,
     search: Option<SearchState>,
     bracket_pair: Option<(u64, u64)>,
+    jump_active: bool,
+    jump_labels: Vec<LineJumpLabel>,
+    mut jump_idx: u64,
     line_idx: u64,
     line_start: u64,
     line_end: u64,
@@ -817,6 +910,7 @@ priv fn build_wrapped_visible_line(
     let col = seg.start_col
     let pos = seg.start_byte
     let end_b = if seg.end_byte <= ltxt.len() { seg.end_byte } else { ltxt.len() }
+    let skip_cols: u64 = 0
 
     while pos < end_b {
         let b = ltxt.byte(pos)
@@ -836,27 +930,53 @@ priv fn build_wrapped_visible_line(
         } else {
             std.text.grapheme_width(g)
         }
-        let kind = style_at_cluster(
-            pane,
-            is_active_pane,
-            search,
-            bracket_pair,
-            diag_ranges,
-            line_start + pos,
-            line_start + next,
-        )
-        let tone = tone_at_byte_cursor(tones, pos, mut tone_idx)
-        if is_tab {
-            if kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor {
-                push_styled_piece(mut spans, " ", kind, .Plain)
-                if w > 1 {
-                    push_styled_piece(mut spans, std.text.repeat(" ", w - 1), .Normal, .Plain)
-                }
+        let abs_byte = line_start + pos
+        while jump_idx < jump_labels.len() && jump_labels[jump_idx].start_byte < abs_byte {
+            jump_idx = jump_idx + 1
+        }
+
+        if skip_cols > 0 {
+            if w <= skip_cols {
+                skip_cols = skip_cols - w
             } else {
-                push_styled_piece(mut spans, std.text.repeat(" ", w), kind, .Plain)
+                let pad = w - skip_cols
+                skip_cols = 0
+                push_styled_piece(mut spans, std.text.repeat(" ", pad), .JumpDim, .Plain)
+            }
+        } else if jump_idx < jump_labels.len() && jump_labels[jump_idx].start_byte == abs_byte {
+            let lw = jump_labels[jump_idx].width
+            push_styled_piece(mut spans, jump_labels[jump_idx].text, .JumpLabel, .Plain)
+            jump_idx = jump_idx + 1
+            if w < lw {
+                skip_cols = lw - w
+            } else if w > lw {
+                push_styled_piece(mut spans, std.text.repeat(" ", w - lw), .JumpDim, .Plain)
             }
         } else {
-            push_styled_piece(mut spans, g, kind, tone)
+            let raw_kind = style_at_cluster(
+                pane,
+                is_active_pane,
+                search,
+                bracket_pair,
+                diag_ranges,
+                abs_byte,
+                line_start + next,
+            )
+            let kind = if jump_active && raw_kind == .Normal { typo.proto.SpanKind.JumpDim } else { raw_kind }
+            let tone = tone_at_byte_cursor(tones, pos, mut tone_idx)
+            if is_tab {
+                if kind == .PrimaryCursor || kind == .SecondaryCursor || kind == .InactiveCursor {
+                    push_styled_piece(mut spans, " ", kind, .Plain)
+                    if w > 1 {
+                        let rest_kind: typo.proto.SpanKind = if jump_active { .JumpDim } else { .Normal }
+                        push_styled_piece(mut spans, std.text.repeat(" ", w - 1), rest_kind, .Plain)
+                    }
+                } else {
+                    push_styled_piece(mut spans, std.text.repeat(" ", w), kind, .Plain)
+                }
+            } else {
+                push_styled_piece(mut spans, g, kind, tone)
+            }
         }
         col = col + w
         pos = next
@@ -936,6 +1056,11 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         w_line = w_line + 1
     }
 
+    let jump_active = match s.jump {
+        .Some(js) => !js.add_cursor || is_active
+        .None => false
+    }
+
     let lines: Vec<typo.proto.VisibleLine> = []
     let line_idx = pane.scroll_line
     while lines.len() < pane_rows && line_idx < lc {
@@ -944,6 +1069,11 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         let line_len = line_end - line_start
         let gutter = s.git_ctx.cached_mark_at(buf.id.raw, line_idx)
         let (diag_sev, diag_ranges) = line_diag_info(s, buf, line_idx)
+        let line_jump_labels = if jump_active {
+            collect_line_jump_labels(s.jump, pane_id, line_idx)
+        } else {
+            []
+        }
 
         if line_len <= MAX_HIGHLIGHT_LINE_BYTES {
             let ltxt = buf.rope.slice(line_start, line_end) ?? ""
@@ -953,6 +1083,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 let segs = compute_wrap_segments(ltxt, wrap_cols, tw, rem_rows)
                 let seg_idx: u64 = 0
                 let wrap_tone_idx: u64 = 0
+                let wrap_jump_idx: u64 = 0
                 for seg in segs {
                     if lines.len() >= pane_rows {
                         break
@@ -963,6 +1094,9 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                         is_active,
                         s.search,
                         bracket_pair,
+                        jump_active,
+                        line_jump_labels,
+                        mut wrap_jump_idx,
                         line_idx,
                         line_start,
                         line_end,
@@ -985,6 +1119,8 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                     is_active,
                     s.search,
                     bracket_pair,
+                    jump_active,
+                    line_jump_labels,
                     line_idx,
                     line_end,
                     line_start,
@@ -1067,6 +1203,8 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
                 is_active,
                 s.search,
                 bracket_pair,
+                jump_active,
+                line_jump_labels,
                 line_idx,
                 line_end,
                 lex_start_byte,
