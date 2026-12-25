@@ -88,6 +88,7 @@ jobs:
   publish:
     name: Attach Assets to Release
     needs: build
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -101,6 +102,12 @@ jobs:
 
       - name: Generate SHA-256 checksums
         run: |
+          shopt -s nullglob
+          files=(release-assets/*.tar.gz)
+          if (( ${#files[@]} == 0 )); then
+            echo "No release archives were built." >&2
+            exit 1
+          fi
           cd release-assets
           sha256sum *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
