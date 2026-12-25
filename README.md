@@ -4,6 +4,10 @@
 
 `typo` is a fast, native, client/server terminal text editor that pairs pure Emacs keybindings and workflows with Helix-style discoverable floating UI: live-preview fuzzy pickers, auto-flowing 2-column prefix-hint cards, multi-cursor editing, multi-language LSP, native Git integration, an integrated PTY terminal, and a multi-client daemon.
 
+<p align="center">
+  <img src="docs/assets/typo-demo.gif" alt="Typo demo: opening files, prefix-hint menus, fuzzy file finder, split panes and buffers, live toggles, command palette, live themes, and config.toml" width="100%" />
+</p>
+
 ---
 
 ## Highlights
@@ -14,6 +18,16 @@
 - **Native Git, Live Watcher, Compile & Integrated Terminal**: Zero-shell-out Git status/diff/log/gutter (`C-x v`) + 3-way external-edit merge (`C-x v m`), live filesystem auto-reload watcher (`watch`), async `M-x compile` (`C-x p c/d/r`, `C-x \``), and full interactive PTY + VT terminal panes (`M-x term` / `C-x p t`) with Emacs copy/line mode (`C-x p m`).
 - **Daemon/Client & Data Safety**: Multi-client authenticated loopback TCP daemon (`typo --daemon` / `typo attach`) with full parity (shared buffers, live LSP, watcher, compile, PTY term, `kv` frecency/cursor memory), atomic saves, Zstd-compressed persistent undo trees, and crash-recovery snapshots (`M-x buffer.recover`).
 - **Large-File Performance**: O(log N) UTF-8 B-tree Rope, 64 KB streaming search, and local-window highlighting keep 100 MB minified/pretty JSON files responsive at sub-millisecond keystroke latency.
+
+---
+
+## Screenshots
+
+| Project File Finder (`C-x p f`) | Split Panes & Live Toggles (`C-x 3` · `C-c t`) |
+| :---: | :---: |
+| ![Project File Finder with live syntax-highlighted preview](docs/assets/file-picker.png) | ![Vertical split panes with multiple buffers, Git gutter, and C-c t toggles menu](docs/assets/split-panes-menus.png) |
+| **Command Palette (`M-x`)** | **Live Theme Picker (`C-x t` · 223 themes)** |
+| ![Floating M-x fuzzy command palette with keybinding badges and docs](docs/assets/command-palette.png) | ![Live Theme Picker previewing Catppuccin Mocha across 223 built-in themes](docs/assets/theme-picker.png) |
 
 ---
 
@@ -127,6 +141,8 @@ crash_recovery = true
 # [lsp.rust]
 # command = ["rust-analyzer"]
 ```
+
+![Split pane showing config.toml opened live alongside code with C-x ,](docs/assets/config-split.png)
 
 ---
 
