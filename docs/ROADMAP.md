@@ -142,7 +142,8 @@ This is the living progress tracker for `typo`. Milestones are structured so `ty
 
 ## Milestone 5 (v0.5) — Native Desktop GUI Client (`typo.ui`)
 
-**Goal**: Prove out the Server/Client semantic protocol with a native GPU desktop frontend.
+**Goal**: Prove out the Server/Client semantic protocol with a native GPU desktop frontend.  
+**Status**: Deferred while Blood's native GUI stack (`pkg/ui` / `pkg/ui.desktop`) matures; Typo's semantic protocol, pure snapshots, shared Oklab palette engine, and 6-actor `ServerRuntime` are ready. See [`GUI_READINESS.md`](./GUI_READINESS.md) for the full Blood `0.0.22` assessment and resume spike checklist.
 
 - [ ] Build `pkg/typo/ui` (`typo.ui`) on Blood's `pkg/ui` + `pkg/ui.app` + `pkg/ui.tokens` + `motion`
 - [ ] Consume the exact same `typo.proto` `ViewFrame` stream (in-process or attached to `typo --daemon`)
