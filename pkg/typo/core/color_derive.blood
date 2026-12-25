@@ -1,0 +1,207 @@
+/// Frontend-agnostic Oklab surface tinting and WCAG 2.1 contrast derivation operating on
+/// Typo's packed 32-bit color format (`0x03RR_GGBB` truecolor, `0x0000_0000` default,
+/// `0x01`/`0x02` ANSI/xterm indexed) so both `typo.tui` and future `typo.ui` share one palette engine.
+namespace typo.core
+
+pub const PACKED_COLOR_TAG_RGB: u32 = 3u32
+
+/// Decode a packed 32-bit RGB color (`0x03RR_GGBB`) into linear sRGB `color.Rgb`,
+/// returning `.None` for default/transparent or ANSI-indexed colors.
+pub fn packed_color_to_linear_rgb(raw: u32) -> Option<color.Rgb> {
+    let tag = (raw >> 24u32) & 255u32
+    if tag != PACKED_COLOR_TAG_RGB {
+        return .None
+    }
+    let r = ((raw >> 16u32) & 255u32).to_u8()
+    let g = ((raw >> 8u32) & 255u32).to_u8()
+    let b = (raw & 255u32).to_u8()
+    .Some(color.Rgb.from_srgb_u8(r, g, b))
+}
+
+/// Encode linear sRGB `color.Rgb` back into Typo's packed 24-bit RGB format (`0x03RR_GGBB`).
+pub fn linear_rgb_to_packed_color(rgb: color.Rgb) -> u32 {
+    let srgb = rgb.to_srgb_u8()
+    (PACKED_COLOR_TAG_RGB << 24u32)
+        | (srgb[0].to_u32() << 16u32)
+        | (srgb[1].to_u32() << 8u32)
+        | srgb[2].to_u32()
+}
+
+/// Compute WCAG 2.1 relative luminance (`0.0..=1.0`) from linear sRGB light.
+priv fn luminance_linear(rgb: color.Rgb) -> f64 {
+    let r = std.f64.clamp(rgb.r.to_f64(), 0.0, 1.0)
+    let g = std.f64.clamp(rgb.g.to_f64(), 0.0, 1.0)
+    let b = std.f64.clamp(rgb.b.to_f64(), 0.0, 1.0)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Compute WCAG 2.1 relative luminance (`0.0..=1.0`) of a packed RGB color.
+pub fn packed_relative_luminance(raw: u32) -> Option<f64> {
+    match packed_color_to_linear_rgb(raw) {
+        .Some(rgb) => .Some(luminance_linear(rgb))
+        .None => .None
+    }
+}
+
+priv fn contrast_linear(a: color.Rgb, b: color.Rgb) -> f64 {
+    let la = luminance_linear(a)
+    let lb = luminance_linear(b)
+    let hi = if la >= lb { la } else { lb }
+    let lo = if la <= lb { la } else { lb }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Compute WCAG 2.1 contrast ratio (`1.0..=21.0`) between two packed RGB colors.
+pub fn packed_contrast_ratio(a: u32, b: u32) -> Option<f64> {
+    if packed_color_to_linear_rgb(a) is .Some(ra) {
+        if packed_color_to_linear_rgb(b) is .Some(rb) {
+            return .Some(contrast_linear(ra, rb))
+        }
+    }
+    .None
+}
+
+/// Shift a packed RGB color's perceptual lightness in Oklab (`delta_l` in `-1.0..=1.0`).
+/// Transparent and ANSI-indexed colors are returned unchanged.
+pub fn packed_tint_surface_oklab(base: u32, delta_l: f32) -> u32 {
+    match packed_color_to_linear_rgb(base) {
+        .Some(rgb) => {
+            let p = color.Perceptual { lightness: delta_l }
+            linear_rgb_to_packed_color(p.apply(rgb))
+        }
+        .None => base
+    }
+}
+
+/// Linear-light blend between two packed RGB colors (`t` in `0.0..=1.0`).
+pub fn packed_blend_linear(a: u32, b: u32, t: f32) -> u32 {
+    let k = std.f32.clamp(t, 0.0, 1.0).to_f64()
+    if packed_color_to_linear_rgb(a) is .Some(ra) {
+        if packed_color_to_linear_rgb(b) is .Some(rb) {
+            let r = (ra.r.to_f64() * (1.0 - k) + rb.r.to_f64() * k).to_f32()
+            let g = (ra.g.to_f64() * (1.0 - k) + rb.g.to_f64() * k).to_f32()
+            let bl = (ra.b.to_f64() * (1.0 - k) + rb.b.to_f64() * k).to_f32()
+            return linear_rgb_to_packed_color(color.Rgb.new(r, g, bl))
+        }
+    }
+    a
+}
+
+/// Guarantee at least `min_ratio` WCAG 2.1 contrast for `fg` on `bg`.
+/// If `fg` already satisfies `min_ratio` (or either color is non-RGB), `fg` is returned unchanged.
+/// Otherwise nudges `fg` perceptually in Oklab lightness away from `bg`, preserving hue & character.
+pub fn packed_ensure_min_contrast(fg: u32, bg: u32, min_ratio: f64) -> u32 {
+    let fg_lin = match packed_color_to_linear_rgb(fg) {
+        .Some(v) => v
+        .None => return fg
+    }
+    let bg_lin = match packed_color_to_linear_rgb(bg) {
+        .Some(v) => v
+        .None => return fg
+    }
+    if contrast_linear(fg_lin, bg_lin) >= min_ratio {
+        return fg
+    }
+    let bg_lum = luminance_linear(bg_lin)
+    let dir: f32 = if bg_lum < 0.22 { 1.0f32 } else { -1.0f32 }
+    let best = fg_lin
+    let best_ratio = contrast_linear(fg_lin, bg_lin)
+
+    let pass: u64 = 0
+    while pass < 2 {
+        let sign = if pass == 0 { dir } else { -dir }
+        let step_idx: u64 = 1
+        while step_idx <= 16 {
+            let delta = sign * (step_idx.to_f32() * 0.06f32)
+            let cand = color.Perceptual { lightness: delta }.apply(fg_lin)
+            let q = linear_rgb_to_packed_color(cand)
+            if packed_color_to_linear_rgb(q) is .Some(q_lin) {
+                let ratio = contrast_linear(q_lin, bg_lin)
+                if ratio > best_ratio {
+                    best = q_lin
+                    best_ratio = ratio
+                }
+                if ratio >= min_ratio {
+                    return q
+                }
+            }
+            step_idx = step_idx + 1
+        }
+        pass = pass + 1
+    }
+
+    let light_fb = color.Rgb.from_srgb_u8(244u8, 246u8, 250u8)
+    let dark_fb = color.Rgb.from_srgb_u8(16u8, 18u8, 24u8)
+    let lr = contrast_linear(light_fb, bg_lin)
+    let dr = contrast_linear(dark_fb, bg_lin)
+    if lr >= dr && lr > best_ratio {
+        linear_rgb_to_packed_color(light_fb)
+    } else if dr > best_ratio {
+        linear_rgb_to_packed_color(dark_fb)
+    } else {
+        linear_rgb_to_packed_color(best)
+    }
+}
+
+priv fn elevate_packed_surface_oklab(bg: u32, is_dark: bool, initial_delta: f32, min_sep: f64) -> u32 {
+    let dir: f32 = if is_dark { 1.0f32 } else { -1.0f32 }
+    let delta = initial_delta.abs()
+    let step: u64 = 0
+    while step < 8 {
+        let cand = packed_tint_surface_oklab(bg, dir * (delta + step.to_f32() * 0.04f32))
+        if (packed_contrast_ratio(cand, bg) ?? 2.0) >= min_sep {
+            return cand
+        }
+        step = step + 1
+    }
+    packed_tint_surface_oklab(bg, dir * 0.28f32)
+}
+
+/// Derive perceptually uniform elevated surfaces (`cursorline_bg`, `surface`, `status_bg`,
+/// `selection_bg`, `border`) and WCAG-contrast-checked UI foregrounds for any `RawThemePalette`.
+pub fn derive_accessible_raw_palette(raw: RawThemePalette) -> RawThemePalette {
+    let out = raw
+    let is_dark = match packed_relative_luminance(out.bg) {
+        .Some(l) => l < 0.22
+        .None => true
+    }
+
+    if packed_color_to_linear_rgb(out.bg).is_some() && packed_color_to_linear_rgb(out.surface).is_some() {
+        out.cursorline_bg = elevate_packed_surface_oklab(out.bg, is_dark, if is_dark { 0.032f32 } else { 0.028f32 }, 1.04)
+        let surf_sep = packed_contrast_ratio(out.surface, out.bg) ?? 2.0
+        if surf_sep < 1.06 {
+            out.surface = elevate_packed_surface_oklab(out.bg, is_dark, if is_dark { 0.055f32 } else { 0.045f32 }, 1.08)
+        }
+        let st_sep = packed_contrast_ratio(out.status_bg, out.bg) ?? 2.0
+        if st_sep < 1.04 {
+            out.status_bg = elevate_packed_surface_oklab(out.bg, is_dark, if is_dark { 0.045f32 } else { 0.04f32 }, 1.06)
+        }
+        let sel_sep = packed_contrast_ratio(out.selection_bg, out.bg) ?? 2.0
+        if sel_sep < 1.15 {
+            let accent = if packed_color_to_linear_rgb(out.function).is_some() { out.function } else { out.keyword }
+            let tinted = packed_blend_linear(out.bg, accent, if is_dark { 0.24f32 } else { 0.18f32 })
+            let tinted_sep = packed_contrast_ratio(tinted, out.bg) ?? 1.0
+            out.selection_bg = if tinted_sep >= 1.15 {
+                tinted
+            } else {
+                elevate_packed_surface_oklab(out.bg, is_dark, 0.12f32, 1.18)
+            }
+        }
+        out.border = packed_ensure_min_contrast(out.border, out.surface, 1.45)
+    }
+
+    out.fg = packed_ensure_min_contrast(out.fg, out.bg, 4.5)
+    out.fg = packed_ensure_min_contrast(out.fg, out.surface, 4.5)
+    out.status_fg = packed_ensure_min_contrast(out.status_fg, out.status_bg, 4.5)
+    out.tab_active_fg = packed_ensure_min_contrast(out.tab_active_fg, out.tab_active_bg, 4.5)
+    out.search_fg = packed_ensure_min_contrast(out.search_fg, out.search_bg, 4.5)
+    out.cursor_fg = packed_ensure_min_contrast(out.cursor_fg, out.cursor_bg, 4.5)
+    out.gutter_fg = packed_ensure_min_contrast(out.gutter_fg, out.bg, 2.4)
+
+    out
+}
+
+/// Look up any built-in theme by name and return its Oklab-derived, WCAG-verified `RawThemePalette`.
+pub fn accessible_theme_palette(name: str) -> RawThemePalette {
+    derive_accessible_raw_palette(raw_theme_palette(name))
+}

@@ -1108,3 +1108,82 @@ test "TestApp renders inline JumpLabel and JumpDim spans without shifting line t
     assert app.contains("pub jfpha jkta")
     assert app.contains("Jump (2 targets)")
 }
+
+test "TestApp renders semantic indent guides, column ruler, and inline diagnostics from VisibleLine metadata" {
+    let l1_spans: Vec<typo.proto.StyledSpan> = []
+    l1_spans.push(span("fn main() {", .Normal))
+    let l2_spans: Vec<typo.proto.StyledSpan> = []
+    l2_spans.push(span("        let x = 1", .Normal))
+
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine {
+        line_number: 1
+        is_cursor_line: true
+        indent_cols: 0
+        gutter: .None
+        diag: .Error
+        inline_diag: .Some(typo.proto.InlineDiag { severity: .Error, message: "missing return" })
+        spans: move l1_spans
+    })
+    lines.push(typo.proto.VisibleLine {
+        line_number: 2
+        is_cursor_line: false
+        indent_cols: 8
+        gutter: .None
+        diag: .None
+        inline_diag: .None
+        spans: move l2_spans
+    })
+
+    let pane = typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 1 }
+        active: true
+        buffer_name: "demo.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
+        tab_width: 4
+        ruler_column: 20
+        indent_guides: true
+        lines: move lines
+    }
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 70
+        rows: 6
+        line_numbers: .Absolute
+        show_git_gutter: true
+        cursorline: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Leaf(move pane)
+        status: typo.proto.StatusModel {
+            buffer_name: "demo.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(70, 6)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+
+    assert app.row(0).contains("● missing return")
+    assert app.row(1).contains("│   let x = 1")
+}

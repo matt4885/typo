@@ -433,7 +433,7 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
     let tab_rows: u64 = if has_tab_bar(s) { 1 } else { 0 }
     let vis_row = if line_0 >= pane.scroll_line { line_0 - pane.scroll_line } else { 0 }
     let gutter_w: u64 = if s.config.line_numbers != .None { compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1 } else { 0 }
-    let git_w: u64 = if s.config.git_gutter { 2 } else { 0 }
+    let git_w: u64 = if s.config.git_gutter { 1 } else { 0 }
     let vis_col = if disp_col >= pane.scroll_col { disp_col - pane.scroll_col } else { 0 }
 
     typo.proto.CompletionOverlay {

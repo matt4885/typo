@@ -129,32 +129,6 @@ priv fn span_style_with_bg(
             background: row_bg
             dim: true
         }
-        typo.proto.SpanKind.IndentGuide => tui.Style {
-            foreground: palette.border
-            background: row_bg
-            dim: true
-        }
-        typo.proto.SpanKind.Ruler => tui.Style {
-            foreground: fg
-            background: palette.surface
-            bold: is_bold
-            italic: is_italic
-        }
-        typo.proto.SpanKind.InlineDiagError => tui.Style {
-            foreground: palette.deletion
-            background: row_bg
-            italic: true
-        }
-        typo.proto.SpanKind.InlineDiagWarning => tui.Style {
-            foreground: palette.parameter
-            background: row_bg
-            italic: true
-        }
-        typo.proto.SpanKind.InlineDiagInfo => tui.Style {
-            foreground: palette.info
-            background: row_bg
-            italic: true
-        }
     }
 }
 
@@ -205,6 +179,116 @@ priv fn term_run_style(run: typo.proto.TermRun, palette: ThemePalette) -> tui.St
         italic: run.italic
         underline: run.underline
         reverse: run.reverse
+    }
+}
+
+priv fn pane_gutter_cells(
+    pane: typo.proto.PaneView,
+    line_numbers: typo.proto.LineNumbers,
+    show_git_gutter: bool,
+) -> u64 {
+    if pane.terminal.is_some() {
+        return 0
+    }
+    let show_line_numbers = line_numbers != .None
+    let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
+    let git_cells: u64 = if show_git_gutter { 1 } else { 0 }
+    if gw_digits > 0 { gw_digits + 1 + git_cells } else { git_cells }
+}
+
+priv fn draw_visible_line_spans(
+    line: typo.proto.VisibleLine,
+    pane: typo.proto.PaneView,
+    text_avail_cols: u64,
+    palette: ThemePalette,
+    row_bg: tui.Color,
+    mut v: tui.View<UiMsg>,
+) {
+    let tw = if pane.tab_width == 0 { 4 } else { pane.tab_width }
+    let show_guides = pane.indent_guides && !line.is_continuation && line.indent_cols > 0
+    let ruler_col = if line.is_continuation { 0 } else { pane.ruler_column }
+    let is_jump_line = for sp in line.spans {
+        if sp.kind == .JumpLabel || sp.kind == .JumpDim {
+            break true
+        }
+    } else {
+        false
+    }
+    let guide_style = tui.Style { foreground: palette.border, background: row_bg, dim: true }
+    let guide_ruler_style = tui.Style { foreground: palette.border, background: palette.surface, dim: true }
+
+    let col = pane.scroll_col
+    for sp in line.spans {
+        let clean = safe_span_text(sp.text)
+        let span_w = ui.tokens.str_width_with(clean, .Unicode)
+        let hits_guide = show_guides && !is_jump_line && sp.kind == .Normal && col < line.indent_cols
+        let hits_ruler = ruler_col > 0 && !is_jump_line && sp.kind == .Normal
+            && ruler_col >= col && ruler_col < col + span_w
+        if !hits_guide && !hits_ruler {
+            v.span(clean, span_style_with_bg(sp.kind, sp.tone, palette, row_bg))
+            col = col + span_w
+        } else {
+            let norm_style = span_style_with_bg(.Normal, sp.tone, palette, row_bg)
+            let ruler_style = span_style_with_bg(.Normal, sp.tone, palette, palette.surface)
+            let pos: u64 = 0
+            let len = clean.len()
+            let run_start: u64 = 0
+            while pos < len {
+                let next = std.text.next_grapheme(clean, pos)
+                if next <= pos { break }
+                let g: view str = clean[pos..next]
+                let gw = std.text.grapheme_width(g)
+                let at_guide = hits_guide && col < line.indent_cols && col > 0 && col % tw == 0 && g == " "
+                let at_ruler = hits_ruler && col == ruler_col
+                if at_guide || at_ruler {
+                    if pos > run_start {
+                        let prefix: view str = clean[run_start..pos]
+                        v.span(prefix, norm_style)
+                    }
+                    if at_guide && at_ruler {
+                        v.span("│", guide_ruler_style)
+                    } else if at_guide {
+                        v.span("│", guide_style)
+                    } else {
+                        v.span(g, ruler_style)
+                    }
+                    run_start = next
+                }
+                col = col + gw
+                pos = next
+            }
+            if run_start < len {
+                let tail: view str = clean[run_start..len]
+                v.span(tail, norm_style)
+            }
+        }
+    }
+
+    if is_jump_line {
+        return
+    }
+    let win_start = pane.scroll_col
+    let win_end = win_start + text_avail_cols
+    let cur_col = if col < win_start { win_start } else { col }
+    if line.inline_diag is .Some(id) {
+        if !id.message.is_empty() && id.severity != .None && cur_col + 6 < win_end {
+            let avail = win_end - (cur_col + 4)
+            let fitted = ui.tokens.fit(safe_span_text(id.message), avail, ui.tokens.Cut.Right)
+            let (badge, fg) = match id.severity {
+                typo.proto.DiagSeverity.Error => ("● ", palette.deletion)
+                typo.proto.DiagSeverity.Warning => ("▲ ", palette.parameter)
+                _ => ("i ", palette.info)
+            }
+            v.span("  ", tui.Style { foreground: palette.fg, background: row_bg })
+            v.span("${badge}${fitted}", tui.Style { foreground: fg, background: row_bg, italic: true })
+            return
+        }
+    }
+    if ruler_col > 0 && ruler_col >= win_start && ruler_col < win_end && cur_col <= ruler_col {
+        if ruler_col > cur_col {
+            v.span(std.text.repeat(" ", ruler_col - cur_col), tui.Style { foreground: palette.fg, background: row_bg })
+        }
+        v.span(" ", tui.Style { foreground: palette.fg, background: palette.surface })
     }
 }
 
@@ -280,8 +364,8 @@ priv fn draw_pane(
     let show_line_numbers = line_numbers != .None
     let is_relative = line_numbers == .Relative
     let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
-    let git_cells: u64 = if show_git_gutter { 1 } else { 0 }
-    let gutter_cells = if gw_digits > 0 { gw_digits + 1 + git_cells } else { git_cells }
+    let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter)
+    let text_avail_cols = if avail_cols > gutter_cells { avail_cols - gutter_cells } else { 1 }
     v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
         if show_header {
             let dirty_mark = if pane.dirty { " *" } else { "" }
@@ -368,10 +452,7 @@ priv fn draw_pane(
                         }
                     }
                     v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
-                        for sp in line.spans {
-                            let clean = safe_span_text(sp.text)
-                            v.span(clean, span_style_with_bg(sp.kind, sp.tone, palette, row_bg))
-                        }
+                        draw_visible_line_spans(line, pane, text_avail_cols, palette, row_bg, mut v)
                     }
                 }
             }
@@ -828,8 +909,90 @@ priv fn completion_badge_color(badge: str, palette: ThemePalette) -> tui.Color {
     palette.gutter_fg
 }
 
+priv fn find_active_cursor_screen_anchor(
+    layout: typo.proto.LayoutView,
+    is_split: bool,
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    line_numbers: typo.proto.LineNumbers,
+    show_git_gutter: bool,
+) -> Option<(u32, u32)> {
+    match layout {
+        typo.proto.LayoutView.Leaf(pane) => {
+            if !pane.active || pane.lines.is_empty() {
+                return .None
+            }
+            let hdr_rows: u64 = if is_split { 1 } else { 0 }
+            let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter)
+            let cur_row: u64 = 0
+            let found_row = false
+            let i: u64 = 0
+            while i < pane.lines.len() {
+                if pane.lines[i].is_cursor_line {
+                    cur_row = i
+                    found_row = true
+                    break
+                }
+                i = i + 1
+            }
+            if !found_row {
+                return .None
+            }
+            let col0 = if pane.cursor.col > 0 { pane.cursor.col - 1 } else { 0 }
+            let vis_col = if col0 >= pane.scroll_col { col0 - pane.scroll_col } else { 0 }
+            let anchor_x = x + gutter_cells + vis_col
+            let anchor_y = y + hdr_rows + cur_row + 1
+            .Some((anchor_x.to_u32(), anchor_y.to_u32()))
+        }
+        typo.proto.LayoutView.Split { axis, children } => {
+            let n = children.len()
+            if n == 0 {
+                return .None
+            }
+            let div_count = if n > 1 { n - 1 } else { 0 }
+            match axis {
+                typo.core.SplitAxis.Horizontal => {
+                    let usable = if h > div_count { h - div_count } else { n }
+                    let child_h = if usable >= n { usable / n } else { 1 }
+                    let cur_y = y
+                    let idx: u64 = 0
+                    for child in children {
+                        if idx > 0 { cur_y = cur_y + 1 }
+                        let this_h = if idx + 1 == n && y + h > cur_y { y + h - cur_y } else { child_h }
+                        if find_active_cursor_screen_anchor(child, true, x, cur_y, w, this_h, line_numbers, show_git_gutter) is .Some(pos) {
+                            return .Some(pos)
+                        }
+                        cur_y = cur_y + this_h
+                        idx = idx + 1
+                    }
+                    .None
+                }
+                typo.core.SplitAxis.Vertical => {
+                    let usable = if w > div_count { w - div_count } else { n }
+                    let child_w = if usable >= n { usable / n } else { 1 }
+                    let cur_x = x
+                    let idx: u64 = 0
+                    for child in children {
+                        if idx > 0 { cur_x = cur_x + 1 }
+                        let this_w = if idx + 1 == n && x + w > cur_x { x + w - cur_x } else { child_w }
+                        if find_active_cursor_screen_anchor(child, true, cur_x, y, this_w, h, line_numbers, show_git_gutter) is .Some(pos) {
+                            return .Some(pos)
+                        }
+                        cur_x = cur_x + this_w
+                        idx = idx + 1
+                    }
+                    .None
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_completion(
     comp: typo.proto.CompletionOverlay,
+    anchor_override: Option<(u32, u32)>,
     frame_cols: u32,
     frame_rows: u32,
     palette: ThemePalette,
@@ -853,7 +1016,11 @@ priv fn draw_completion(
     let max_h = if fr > 6u16 { fr - 4u16 } else { fr }
     let popup_h = if want_h < max_h { want_h } else { max_h }
 
-    let ax = comp.anchor_col.to_u16()
+    let (ax_u32, ay_u32) = match anchor_override {
+        .Some(pos) => pos
+        .None => (comp.anchor_col, comp.anchor_row)
+    }
+    let ax = ax_u32.to_u16()
     let x: i16 = if ax + popup_w <= fc {
         ax.to_i16()
     } else if fc > popup_w + 1u16 {
@@ -861,7 +1028,7 @@ priv fn draw_completion(
     } else {
         0i16
     }
-    let ay = comp.anchor_row.to_u16()
+    let ay = ay_u32.to_u16()
     let y: i16 = if ay + popup_h + 1u16 <= fr {
         ay.to_i16()
     } else if ay > popup_h + 1u16 {
@@ -1127,7 +1294,21 @@ pub fn draw_frame_with_hits(
     if frame.picker is .Some(picker) {
         draw_picker(picker, frame.cols, frame.rows, palette, mut v)
     } else if frame.completion is .Some(comp) {
-        draw_completion(comp, frame.cols, frame.rows, palette, mut v)
+        let tab_rows: u64 = if !frame.tabs.is_empty() { 1 } else { 0 }
+        let bottom_rows: u64 = 1 + (if frame.prompt.is_some() || frame.search_prompt.is_some() { 1 } else { 0 })
+        let fr_u64 = frame.rows.to_u64()
+        let layout_h = if fr_u64 > tab_rows + bottom_rows { fr_u64 - tab_rows - bottom_rows } else { 1 }
+        let anchor_override = find_active_cursor_screen_anchor(
+            frame.layout,
+            is_split,
+            0,
+            tab_rows,
+            fc_cols,
+            layout_h,
+            frame.line_numbers,
+            frame.show_git_gutter,
+        )
+        draw_completion(comp, anchor_override, frame.cols, frame.rows, palette, mut v)
     } else if frame.hover is .Some(hover) {
         draw_hover(hover, frame.cols, frame.rows, palette, mut v)
     } else if frame.prefix_hint is .Some(hint) {

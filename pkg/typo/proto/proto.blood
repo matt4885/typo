@@ -54,11 +54,6 @@ pub enum SpanKind {
     InactiveCursor
     JumpLabel
     JumpDim
-    IndentGuide
-    Ruler
-    InlineDiagError
-    InlineDiagWarning
-    InlineDiagInfo
 }
 
 @derive(Copy, Eq, bind.Pack)
@@ -121,12 +116,20 @@ pub enum DiagSeverity {
 }
 
 @derive(bind.Pack)
+pub struct InlineDiag {
+    pub severity: DiagSeverity
+    pub message: str
+}
+
+@derive(bind.Pack)
 pub struct VisibleLine {
     pub line_number: u64
     pub is_continuation: bool = false
     pub is_cursor_line: bool = false
+    pub indent_cols: u64 = 0
     pub gutter: GutterMark
     pub diag: DiagSeverity
+    pub inline_diag: Option<InlineDiag> = .None
     pub spans: Vec<StyledSpan>
 }
 
@@ -186,6 +189,9 @@ pub struct PaneView {
     pub selection_count: u64
     pub gutter_width: u64
     pub scroll_col: u64
+    pub tab_width: u64 = 4
+    pub ruler_column: u64 = 0
+    pub indent_guides: bool = false
     pub lines: Vec<VisibleLine>
     pub terminal: Option<TermPaneView> = .None
 }

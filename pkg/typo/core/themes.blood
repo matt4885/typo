@@ -15,6 +15,7 @@ pub struct ThemeInfo {
 @derive(Eq)
 pub struct RawThemePalette {
     pub bg: u32
+    pub cursorline_bg: u32 = 0u32
     pub surface: u32
     pub fg: u32
     pub gutter_fg: u32
@@ -57,7 +58,7 @@ priv fn mk_palette(
     emphasis: u32,
 ) -> RawThemePalette {
     RawThemePalette {
-        bg: bg, surface: surface, fg: fg, gutter_fg: gutter_fg, border: border,
+        bg: bg, cursorline_bg: bg, surface: surface, fg: fg, gutter_fg: gutter_fg, border: border,
         status_bg: status_bg, status_fg: status_fg, tab_active_bg: tab_active_bg, tab_active_fg: tab_active_fg, selection_bg: selection_bg,
         search_bg: search_bg, search_fg: search_fg, cursor_bg: cursor_bg, cursor_fg: cursor_fg, secondary_cursor_bg: secondary_cursor_bg,
         keyword: keyword, string_lit: string_lit, comment: comment, number: number, type_name: type_name,

@@ -13,23 +13,11 @@ priv fn polish_first_pane(move frame: typo.proto.ViewFrame) -> Option<typo.proto
     }
 }
 
-priv fn line_has_span_kind(line: typo.proto.VisibleLine, kind: typo.proto.SpanKind) -> bool {
-    for sp in line.spans {
-        if sp.kind == kind {
-            return true
-        }
-    }
-    false
-}
-
 priv fn line_inline_diag_text(line: typo.proto.VisibleLine) -> str {
-    let out = ""
-    for sp in line.spans {
-        if sp.kind == .InlineDiagError || sp.kind == .InlineDiagWarning || sp.kind == .InlineDiagInfo {
-            out.push(sp.text)
-        }
+    match line.inline_diag {
+        .Some(id) => id.message.clone()
+        .None => ""
     }
-    out
 }
 
 test "Visual polish: cursorline, indent guides, column ruler, and inline end-of-line diagnostics" {
@@ -86,13 +74,12 @@ test "Visual polish: cursorline, indent guides, column ruler, and inline end-of-
             assert pv.lines[0].is_cursor_line
             assert !pv.lines[1].is_cursor_line
 
-            // Indent guides appear on 8-space indented line 2 (column 4) and NOT on unindented line 1
-            assert !line_has_span_kind(pv.lines[0], .IndentGuide)
-            assert line_has_span_kind(pv.lines[1], .IndentGuide)
-
-            // Column ruler at col 10 appears on line 3 (has text past col 10) AND line 4 (short line "}")
-            assert line_has_span_kind(pv.lines[2], .Ruler)
-            assert line_has_span_kind(pv.lines[3], .Ruler)
+            // Semantic indent_cols and pane metadata (no baked TUI glyphs in spans!)
+            assert pv.indent_guides
+            assert pv.ruler_column == 10
+            assert pv.lines[0].indent_cols == 0
+            assert pv.lines[1].indent_cols == 8
+            assert pv.lines[2].indent_cols == 4
 
             // Inline diagnostics default to CursorLine: line 1 shows sanitized error + (+1), line 2 hidden
             let d0 = line_inline_diag_text(pv.lines[0])
@@ -125,8 +112,9 @@ test "Visual polish: cursorline, indent guides, column ruler, and inline end-of-
         assert s.config.ruler_column == 0
 
         if polish_first_pane(s.snapshot()) is .Some(pv3) {
-            assert !line_has_span_kind(pv3.lines[1], .IndentGuide)
-            assert !line_has_span_kind(pv3.lines[3], .Ruler)
+            assert !pv3.indent_guides
+            assert pv3.ruler_column == 0
+            assert pv3.lines[1].indent_cols == 0
         } else {
             assert false
         }
