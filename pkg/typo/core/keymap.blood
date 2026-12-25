@@ -484,6 +484,15 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cxv.insert(KeyEvent.ch("["), KeyBinding.Command { name: "git.prev-hunk", title: "Previous hunk" })
     cxv.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "git.refresh", title: "Refresh Git" })
 
+    // Nested C-x r Registers & Bookmarks submenu
+    let cxr = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cxr.insert(KeyEvent.ch(" "), KeyBinding.Command { name: "register.save-point", title: "Bookmark point" })
+    cxr.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "register.save-point", title: "Bookmark point" })
+    cxr.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "register.jump", title: "Jump to bookmark" })
+    cxr.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "register.copy-text", title: "Copy region to reg" })
+    cxr.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "register.insert-text", title: "Insert text reg" })
+    cxr.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "register.list", title: "Registers picker" })
+
     // C-x global prefix
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cx.insert(KeyEvent.ctrl_ch("f"), KeyBinding.Command { name: "file.find", title: "Find file" })
@@ -497,6 +506,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ch("1"), KeyBinding.Command { name: "window.only", title: "Only this pane" })
     cx.insert(KeyEvent.ch("o"), KeyBinding.Command { name: "window.other", title: "Other pane" })
     cx.insert(KeyEvent.ch("p"), KeyBinding.Prefix { title: "Project", children: move cxp })
+    cx.insert(KeyEvent.ch("r"), KeyBinding.Prefix { title: "Registers", children: move cxr })
     cx.insert(KeyEvent.ch("v"), KeyBinding.Prefix { title: "Git", children: move cxv })
     cx.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
     cx.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "view.toggle-soft-wrap", title: "Toggle soft wrap" })
@@ -539,6 +549,15 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     mg.insert(KeyEvent.meta_ch("p"), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
     km.bind_prefix(KeyEvent.meta_ch("g"), "Goto (M-g)", move mg)
 
+    // Nested C-c m Match / Surround / Text-Object submenu (mirrors Helix `m`)
+    let ccm = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    ccm.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "surround.add", title: "Surround add" })
+    ccm.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "surround.delete", title: "Surround delete" })
+    ccm.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "surround.replace", title: "Surround replace" })
+    ccm.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "select.inside", title: "Select inside" })
+    ccm.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "select.around", title: "Select around" })
+    ccm.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "cursor.match-bracket", title: "Matching bracket" })
+
     // C-c mode-local & LSP prefix
     let cc = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cc.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "lsp.code-actions", title: "Code actions" })
@@ -550,6 +569,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cc.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
     cc.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
     cc.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
+    cc.insert(KeyEvent.ch("m"), KeyBinding.Prefix { title: "Match / Surround", children: move ccm })
     cc.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "lsp.rename", title: "Rename symbol" })
     cc.insert(KeyEvent.ch(">"), KeyBinding.Command { name: "edit.indent-region", title: "Indent lines" })
     cc.insert(KeyEvent.ch("<"), KeyBinding.Command { name: "edit.dedent-region", title: "Dedent lines" })

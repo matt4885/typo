@@ -4,6 +4,12 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Helix / Emacs Editing Power-Ups: Surround, Text Objects & Named Registers/Bookmarks** (`pkg/typo/server/power_ops.blood`, `pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`):
+  - **Surround Add / Delete / Replace (`C-c m s` / `C-c m d` / `C-c m r`)**: multi-cursor, single-undo surround operators supporting `()`, `[]`, `{}`, `<>`, `""`, `''`, `` `` ``, arbitrary symmetric delimiters (`*`, `~`, `|`, etc.), and auto-nearest enclosing pair detection via `m` (`C-c m d m`, `C-c m r m {`).
+  - **Text-Object Selection (`C-c m i` / `C-c m a`)**: multi-cursor inside/around selection for words (`w`), WORDs (`W`), paragraphs (`p`), enclosing AST functions/structs (`f`), brackets/quotes, and nearest auto pair (`m`), with live clickable Helix hint overlays.
+  - **Bookmarks & Named Registers (`C-x r` submenu)**: classic Emacs registers modernized with floating Helix previews — `C-x r Space`/`m` (bookmark point), `C-x r j` (jump to bookmark, pushing onto `M-,` jump-back stack and showing all saved bookmarks live in the floating hint popup), `C-x r s` (copy region/line to named text register), `C-x r i` (multi-cursor atomic insert from register), and `C-x r l` (floating two-pane **Bookmarks & Registers Picker** with live preview).
+
 ### Changed
 - **Codebase Architecture & Boundary Cleanup Wave** across `typo.core`, `typo.proto`, `typo.server`, `typo.tui`, and `app/typo`:
   - **Shared Core Utilities & Idiomatic Primitives (`pkg/typo/core/text_util.blood`, `buffer.blood`, `rope.blood`, `keymap.blood`)**: unified duplicate UTF-8 string slicing and ASCII byte predicates, added `Buffer.try_apply_edit` and `Rope.try_byte_at` replacing 19 copy-pasted catch blocks, replaced 4 hand-rolled sorts with `Vec.sort_by`, and added `KeyEvent.ch` / `ctrl_ch` / `meta_ch` / `ctrl_meta_ch` replacing ~163 raw numeric ASCII keycodes.

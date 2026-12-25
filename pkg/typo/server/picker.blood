@@ -67,6 +67,7 @@ pub enum PickerKind {
     Locations
     Symbols
     CodeActions
+    Registers
     Extension
 }
 
@@ -78,6 +79,8 @@ pub enum PickerTarget {
     Language { name: str, buffer_id: typo.core.BufferId, line: u64 = 0 }
     KillRing(u64)
     CodeAction(u64)
+    RegisterText(u32)
+    Bookmark(u32)
     Extension(str)
     ReadOnlyPreview
 }

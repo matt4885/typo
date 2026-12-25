@@ -1,0 +1,1037 @@
+namespace typo.server
+
+@derive(Copy, Eq)
+priv enum PendingOp {
+    SurroundAdd
+    SurroundDelete
+    SurroundReplaceFrom
+    SurroundReplaceTo { from_ch: u32 }
+    SelectInside
+    SelectAround
+    RegisterSavePoint
+    RegisterJump
+    RegisterCopyText
+    RegisterInsertText
+}
+
+pub struct BookmarkEntry {
+    pub buffer_id: typo.core.BufferId
+    pub path: Option<str>
+    pub buffer_name: str
+    pub byte_offset: u64
+    pub line: u64
+    pub col_u16: u64
+}
+
+priv const MAX_PAIR_SCAN_HALF_BYTES: u64 = 32768
+
+priv fn surround_pair_for_char(ch: u32) -> (str, str) {
+    if ch == 40u32 || ch == 41u32 { return ("(", ")") }
+    if ch == 91u32 || ch == 93u32 { return ("[", "]") }
+    if ch == 123u32 || ch == 125u32 { return ("{", "}") }
+    if ch == 60u32 || ch == 62u32 { return ("<", ">") }
+    if ch == 34u32 { return ("\"", "\"") }
+    if ch == 39u32 { return ("'", "'") }
+    if ch == 96u32 { return ("`", "`") }
+    let s = std.text.from_scalar(ch)
+    (s.clone(), move s)
+}
+
+priv fn bracket_bytes_for_char(ch: u32) -> Option<(u8, u8)> {
+    if ch == 40u32 || ch == 41u32 { return .Some((40u8, 41u8)) }
+    if ch == 91u32 || ch == 93u32 { return .Some((91u8, 93u8)) }
+    if ch == 123u32 || ch == 125u32 { return .Some((123u8, 125u8)) }
+    if ch == 60u32 || ch == 62u32 { return .Some((60u8, 62u8)) }
+    .None
+}
+
+priv fn quote_byte_for_char(ch: u32) -> Option<u8> {
+    if ch == 34u32 || ch == 39u32 || ch == 96u32 {
+        return .Some(ch.to_u8())
+    }
+    .None
+}
+
+priv fn is_escaped_at(text: str, rel: u64) -> bool {
+    let bs: u64 = 0
+    let i = rel
+    while i > 0 {
+        i = i - 1
+        if text.byte(i) == 92u8 {
+            bs = bs + 1
+        } else {
+            break
+        }
+    }
+    (bs % 2) == 1
+}
+
+/// Find the enclosing bracket pair `(outer_start, inner_start, inner_end, outer_end)` around `pos`.
+priv fn find_enclosing_bracket_pair(
+    rope: typo.core.Rope,
+    pos: u64,
+    open_b: u8,
+    close_b: u8,
+) -> Option<(u64, u64, u64, u64)> {
+    let total = rope.byte_len()
+    if total < 2 {
+        return .None
+    }
+    let clamped = if pos > total { total } else { pos }
+    let raw_lo = if clamped > MAX_PAIR_SCAN_HALF_BYTES { clamped - MAX_PAIR_SCAN_HALF_BYTES } else { 0 }
+    let raw_hi = if clamped + MAX_PAIR_SCAN_HALF_BYTES < total { clamped + MAX_PAIR_SCAN_HALF_BYTES } else { total }
+    let win_lo = rope.floor_char_boundary(raw_lo)
+    let win_hi = rope.ceil_char_boundary(raw_hi)
+    let txt = rope.slice(win_lo, win_hi) ?? ""
+    let len = txt.len()
+    if len < 2 {
+        return .None
+    }
+    let rel = if clamped >= win_lo { clamped - win_lo } else { 0 }
+    if rel > len {
+        rel = len
+    }
+
+    // Case 1: Standing directly on the opening bracket
+    if rel < len && txt.byte(rel) == open_b && !is_escaped_at(txt, rel) {
+        let depth: u64 = 1
+        let j = rel + 1
+        while j < len {
+            let b = txt.byte(j)
+            if !is_escaped_at(txt, j) {
+                if b == open_b {
+                    depth = depth + 1
+                } else if b == close_b {
+                    depth = depth - 1
+                    if depth == 0 {
+                        return .Some((win_lo + rel, win_lo + rel + 1, win_lo + j, win_lo + j + 1))
+                    }
+                }
+            }
+            j = j + 1
+        }
+        return .None
+    }
+
+    // Case 2: Standing directly on the closing bracket
+    if rel < len && txt.byte(rel) == close_b && !is_escaped_at(txt, rel) {
+        let depth: u64 = 1
+        let i = rel
+        while i > 0 {
+            i = i - 1
+            let b = txt.byte(i)
+            if !is_escaped_at(txt, i) {
+                if b == close_b {
+                    depth = depth + 1
+                } else if b == open_b {
+                    depth = depth - 1
+                    if depth == 0 {
+                        return .Some((win_lo + i, win_lo + i + 1, win_lo + rel, win_lo + rel + 1))
+                    }
+                }
+            }
+        }
+        return .None
+    }
+
+    // Case 3: Inside an enclosing pair — scan backward for unmatched open, then forward for match
+    let depth: u64 = 0
+    let open_rel: Option<u64> = .None
+    let i = rel
+    while i > 0 {
+        i = i - 1
+        let b = txt.byte(i)
+        if !is_escaped_at(txt, i) {
+            if b == close_b {
+                depth = depth + 1
+            } else if b == open_b {
+                if depth == 0 {
+                    open_rel = .Some(i)
+                    break
+                }
+                depth = depth - 1
+            }
+        }
+    }
+    let o_rel = match open_rel {
+        .Some(v) => v
+        .None => return .None
+    }
+    let fdepth: u64 = 1
+    let j = o_rel + 1
+    while j < len {
+        let b = txt.byte(j)
+        if !is_escaped_at(txt, j) {
+            if b == open_b {
+                fdepth = fdepth + 1
+            } else if b == close_b {
+                fdepth = fdepth - 1
+                if fdepth == 0 {
+                    return .Some((win_lo + o_rel, win_lo + o_rel + 1, win_lo + j, win_lo + j + 1))
+                }
+            }
+        }
+        j = j + 1
+    }
+    .None
+}
+
+/// Find enclosing (or next on same line) symmetric delimiter occurrences around `pos`.
+priv fn find_enclosing_symmetric_on_line(
+    rope: typo.core.Rope,
+    pos: u64,
+    delim: str,
+    allow_lookahead: bool,
+) -> Option<(u64, u64, u64, u64)> {
+    let dlen = delim.len()
+    if dlen == 0 {
+        return .None
+    }
+    let line_idx = rope.byte_to_line(pos) ?? 0
+    let ls = rope.line_to_byte(line_idx) ?? 0
+    let le = rope.line_end_byte(line_idx) ?? ls
+    if le <= ls || le - ls > 16384 {
+        return .None
+    }
+    let line = rope.slice(ls, le) ?? ""
+    let rel = if pos >= ls { pos - ls } else { 0 }
+    let hits: Vec<u64> = []
+    let i: u64 = 0
+    while i + dlen <= line.len() {
+        let sub: view str = line[i..i + dlen]
+        if sub == delim && !is_escaped_at(line, i) {
+            hits.push(i)
+            i = i + dlen
+        } else {
+            i = i + 1
+            while i < line.len() && (line.byte(i) & 192u8) == 128u8 {
+                i = i + 1
+            }
+        }
+    }
+    let p: u64 = 0
+    while p + 1 < hits.len() {
+        let a = hits[p]
+        let b = hits[p + 1]
+        if rel >= a && rel <= b {
+            return .Some((ls + a, ls + a + dlen, ls + b, ls + b + dlen))
+        }
+        p = p + 2
+    }
+    if allow_lookahead {
+        let k: u64 = 0
+        while k + 1 < hits.len() {
+            let a = hits[k]
+            let b = hits[k + 1]
+            if a > rel {
+                return .Some((ls + a, ls + a + dlen, ls + b, ls + b + dlen))
+            }
+            k = k + 2
+        }
+    }
+    .None
+}
+
+/// Find enclosing delimiter pair `(outer_start, inner_start, inner_end, outer_end)` for `ch`.
+/// `ch == 'm'` (`109u32`) auto-selects the innermost enclosing standard bracket/quote pair!
+priv fn find_enclosing_pair(
+    rope: typo.core.Rope,
+    pos: u64,
+    ch: u32,
+    allow_quote_lookahead: bool,
+) -> Option<(u64, u64, u64, u64)> {
+    if ch == 109u32 {
+        // Nearest auto-detected enclosing delimiter pair
+        let candidates: [u32; 7] = [40u32, 91u32, 123u32, 60u32, 34u32, 39u32, 96u32]
+        let best: Option<(u64, u64, u64, u64)> = .None
+        let best_span: u64 = 18446744073709551615u64
+        for cand_ch in candidates {
+            if find_enclosing_pair(rope, pos, cand_ch, false) is .Some(pair) {
+                if pos >= pair.0 && pos <= pair.3 {
+                    let span = pair.3 - pair.0
+                    if span < best_span {
+                        best_span = span
+                        best = .Some(pair)
+                    }
+                }
+            }
+        }
+        return best
+    }
+    if bracket_bytes_for_char(ch) is .Some((ob, cb)) {
+        return find_enclosing_bracket_pair(rope, pos, ob, cb)
+    }
+    if quote_byte_for_char(ch) is .Some(qb) {
+        let qstr = std.text.from_scalar(qb.to_u32())
+        return find_enclosing_symmetric_on_line(rope, pos, qstr, allow_quote_lookahead)
+    }
+    let sym = std.text.from_scalar(ch)
+    find_enclosing_symmetric_on_line(rope, pos, sym, allow_quote_lookahead)
+}
+
+// --- Text-object range helpers ---
+
+priv fn text_object_word_range(
+    rope: typo.core.Rope,
+    pos: u64,
+    big_word: bool,
+    around: bool,
+) -> Option<(u64, u64)> {
+    let line_idx = rope.byte_to_line(pos) ?? 0
+    let ls = rope.line_to_byte(line_idx) ?? 0
+    let le = rope.line_end_byte(line_idx) ?? ls
+    if le <= ls {
+        return .None
+    }
+    let line = rope.slice(ls, le) ?? ""
+    let len = line.len()
+    let rel = if pos >= ls { pos - ls } else { 0 }
+    if rel >= len {
+        rel = len - 1
+    }
+
+    // If on whitespace, prefer scanning right to next token on same line, else left
+    if typo.core.is_ascii_ws_byte(line.byte(rel)) {
+        let fwd = rel
+        while fwd < len && typo.core.is_ascii_ws_byte(line.byte(fwd)) {
+            fwd = fwd + 1
+        }
+        if fwd < len {
+            rel = fwd
+        } else {
+            let bwd = rel
+            while bwd > 0 && typo.core.is_ascii_ws_byte(line.byte(bwd)) {
+                bwd = bwd - 1
+            }
+            if typo.core.is_ascii_ws_byte(line.byte(bwd)) {
+                return .None
+            }
+            rel = bwd
+        }
+    }
+
+    let lo = rel
+    let hi = rel + 1
+    if big_word {
+        while lo > 0 && !typo.core.is_ascii_ws_byte(line.byte(lo - 1)) {
+            lo = lo - 1
+        }
+        while hi < len && !typo.core.is_ascii_ws_byte(line.byte(hi)) {
+            hi = hi + 1
+        }
+    } else {
+        let is_w = typo.core.is_word_byte(line.byte(rel))
+        while lo > 0 {
+            let b = line.byte(lo - 1)
+            if is_w {
+                if !typo.core.is_word_byte(b) { break }
+            } else {
+                if typo.core.is_word_byte(b) || typo.core.is_ascii_ws_byte(b) { break }
+            }
+            lo = lo - 1
+        }
+        while hi < len {
+            let b = line.byte(hi)
+            if is_w {
+                if !typo.core.is_word_byte(b) { break }
+            } else {
+                if typo.core.is_word_byte(b) || typo.core.is_ascii_ws_byte(b) { break }
+            }
+            hi = hi + 1
+        }
+    }
+
+    if around {
+        let after = hi
+        while after < len && (line.byte(after) == 32u8 || line.byte(after) == 9u8) {
+            after = after + 1
+        }
+        if after > hi {
+            hi = after
+        } else {
+            while lo > 0 && (line.byte(lo - 1) == 32u8 || line.byte(lo - 1) == 9u8) {
+                lo = lo - 1
+            }
+        }
+    }
+    .Some((ls + lo, ls + hi))
+}
+
+priv fn line_is_blank_in_rope(rope: typo.core.Rope, line_idx: u64) -> bool {
+    let ls = rope.line_to_byte(line_idx) ?? 0
+    let le = rope.line_end_byte(line_idx) ?? ls
+    if le <= ls {
+        return true
+    }
+    let txt = rope.slice(ls, le) ?? ""
+    txt.trim().is_empty()
+}
+
+priv fn text_object_paragraph_range(rope: typo.core.Rope, pos: u64, around: bool) -> Option<(u64, u64)> {
+    let lc = rope.line_count()
+    if lc == 0 {
+        return .None
+    }
+    let cur = rope.byte_to_line(pos) ?? 0
+    let want_blank = line_is_blank_in_rope(rope, cur)
+    let lo_line = cur
+    while lo_line > 0 && line_is_blank_in_rope(rope, lo_line - 1) == want_blank {
+        lo_line = lo_line - 1
+    }
+    let hi_line = cur
+    while hi_line + 1 < lc && line_is_blank_in_rope(rope, hi_line + 1) == want_blank {
+        hi_line = hi_line + 1
+    }
+    if around && !want_blank {
+        let trailing = hi_line
+        while trailing + 1 < lc && line_is_blank_in_rope(rope, trailing + 1) {
+            trailing = trailing + 1
+        }
+        if trailing > hi_line {
+            hi_line = trailing
+        } else {
+            while lo_line > 0 && line_is_blank_in_rope(rope, lo_line - 1) {
+                lo_line = lo_line - 1
+            }
+        }
+    }
+    let start_b = rope.line_to_byte(lo_line) ?? 0
+    let end_b = if around && hi_line + 1 < lc {
+        rope.line_to_byte(hi_line + 1) ?? (rope.line_end_byte(hi_line) ?? start_b)
+    } else {
+        rope.line_end_byte(hi_line) ?? start_b
+    }
+    .Some((start_b, end_b))
+}
+
+// --- Surround actions (multi-cursor, single atomic undo) ---
+
+priv fn apply_surround_add(mut s: Session, ch: u32) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let pidx = s.layout.active_index()
+    let active_bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    if sels.items.is_empty() {
+        return
+    }
+
+    let (open_str, close_str) = surround_pair_for_char(ch)
+    let open_len = open_str.len()
+    let close_len = close_str.len()
+
+    // Determine target wrap range (lo, hi) for each cursor
+    let ranges: Vec<(u64, u64, bool)> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            ranges.push((sel.start(), sel.end(), true))
+        } else {
+            match text_object_word_range(s.buffers[bidx].rope, sel.head, false, false) {
+                .Some((wlo, whi)) => ranges.push((wlo, whi, true))
+                .None => ranges.push((sel.head, sel.head, false))
+            }
+        }
+    }
+
+    let order: Vec<u64> = []
+    let i: u64 = 0
+    while i < ranges.len() {
+        order.push(i)
+        i = i + 1
+    }
+    order.sort_by { a, b =>
+        if ranges[a].0 < ranges[b].0 { Ordering.Less }
+        else if ranges[a].0 > ranges[b].0 { Ordering.Greater }
+        else if ranges[a].1 < ranges[b].1 { Ordering.Less }
+        else if ranges[a].1 > ranges[b].1 { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+
+    let edits: Vec<typo.core.Edit> = []
+    let new_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        new_items.push(sel)
+    }
+    let added: u64 = 0
+    let last_end: u64 = 0
+    let first = true
+    for idx in order {
+        let (lo, hi, keep_active) = ranges[idx]
+        if !first && lo < last_end {
+            s.message = "Surround add skipped (overlapping selections)"
+            return
+        }
+        first = false
+        edits.push(typo.core.Edit { start: lo, end: lo, inserted: open_str.clone() })
+        edits.push(typo.core.Edit { start: hi, end: hi, inserted: close_str.clone() })
+        let new_lo = lo + added + open_len
+        let new_hi = hi + added + open_len
+        let ns = if keep_active && lo < hi {
+            typo.core.Selection { anchor: new_lo, head: new_hi, active: true, sticky_col: 0 }
+        } else {
+            collapsed_sel(new_lo)
+        }
+        let _ = std.Vec.replace(mut new_items, idx, ns) ?? ns
+        added = added + open_len + close_len
+        last_end = hi
+    }
+
+    let after_sels = typo.core.Selections { items: move new_items, primary: sels.primary }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    if s.buffers[bidx].try_apply_edit(move cs, sels, after_sels.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_sibling_panes(mut s, active_bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = "Surrounded with ${open_str}...${close_str}"
+    }
+}
+
+/// Apply atomic surround delete (`new_open == "" && new_close == ""`) or surround replace across all cursors.
+priv fn apply_surround_modify(
+    mut s: Session,
+    from_ch: u32,
+    new_open: str,
+    new_close: str,
+    is_delete: bool,
+) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let pidx = s.layout.active_index()
+    let active_bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    if sels.items.is_empty() {
+        return
+    }
+
+    // Collect deduplicated enclosing pairs for all cursors
+    let pairs: Vec<(u64, u64, u64, u64)> = []
+    for sel in sels.items {
+        if find_enclosing_pair(s.buffers[bidx].rope, sel.head, from_ch, false) is .Some(pair) {
+            let dup = for existing in pairs {
+                if existing.0 == pair.0 && existing.3 == pair.3 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !dup {
+                pairs.push(pair)
+            }
+        }
+    }
+    if pairs.is_empty() {
+        let lbl = std.text.from_scalar(from_ch)
+        s.message = "No enclosing '${lbl}' pair found"
+        return
+    }
+
+    // Build atomic replacement edits for every opening & closing delimiter, sorted by start offset
+    let edits: Vec<typo.core.Edit> = []
+    for pair in pairs {
+        edits.push(typo.core.Edit { start: pair.0, end: pair.1, inserted: new_open.clone() })
+        edits.push(typo.core.Edit { start: pair.2, end: pair.3, inserted: new_close.clone() })
+    }
+    edits.sort_by { a, b =>
+        if a.start < b.start { Ordering.Less }
+        else if a.start > b.start { Ordering.Greater }
+        else if a.end < b.end { Ordering.Less }
+        else if a.end > b.end { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    // Reject overlapping delimiter spans
+    let ei: u64 = 1
+    while ei < edits.len() {
+        if edits[ei].start < edits[ei - 1].end {
+            s.message = "Surround edit skipped (overlapping delimiter spans)"
+            return
+        }
+        ei = ei + 1
+    }
+
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after_sels = sels.clone_sels()
+    let new_items: Vec<typo.core.Selection> = []
+    for sel in after_sels.items {
+        let na = cs.map_offset(sel.anchor, false)
+        let nh = cs.map_offset(sel.head, false)
+        new_items.push(typo.core.Selection { anchor: na, head: nh, active: sel.active, sticky_col: 0 })
+    }
+    let mapped_sels = typo.core.Selections { items: move new_items, primary: after_sels.primary }
+
+    if s.buffers[bidx].try_apply_edit(move cs, sels, mapped_sels.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move mapped_sels
+        clamp_sibling_panes(mut s, active_bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        if is_delete {
+            s.message = "Deleted surrounding pair (${pairs.len()})"
+        } else {
+            s.message = "Replaced surrounding pair with ${new_open}...${new_close}"
+        }
+    }
+}
+
+priv fn apply_surround_delete(mut s: Session, ch: u32) needs { std.sys.Fs } {
+    apply_surround_modify(mut s, ch, "", "", true)
+}
+
+priv fn apply_surround_replace(mut s: Session, from_ch: u32, to_ch: u32) needs { std.sys.Fs } {
+    let (new_open, new_close) = surround_pair_for_char(to_ch)
+    apply_surround_modify(mut s, from_ch, new_open, new_close, false)
+}
+
+// --- Text-object selection (multi-cursor) ---
+
+priv fn apply_select_text_object(mut s: Session, obj_ch: u32, around: bool) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let active_bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+
+    // 'f' -> enclosing function / struct definition via AST
+    if obj_ch == 102u32 {
+        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+            s.message = "AST selection skipped (buffer > 2 MB)"
+            return
+        }
+        let res_opt: Option<AstOpResult> = if s.ast_ctx.cache.get_view(active_bid.raw) is .Some(cached) {
+            .Some(ast_select_enclosing_definition(cached.tree, sels))
+        } else {
+            .None
+        }
+        if res_opt is .Some(res) {
+            if res.changed {
+                push_pane_ast_stack(mut s, active_pid, sels.clone_sels())
+                s.layout.panes[pidx].selections = move res.selections
+                ensure_cursor_visible(mut s)
+                s.message = "Selected ${if around { "around" } else { "inside" }} ${res.label}"
+                return
+            }
+        }
+        s.message = "No enclosing function/struct found"
+        return
+    }
+
+    let new_items: Vec<typo.core.Selection> = []
+    let matched: u64 = 0
+    for sel in sels.items {
+        let range_opt: Option<(u64, u64)> = if obj_ch == 119u32 {
+            // 'w' word
+            text_object_word_range(s.buffers[bidx].rope, sel.head, false, around)
+        } else if obj_ch == 87u32 {
+            // 'W' WORD
+            text_object_word_range(s.buffers[bidx].rope, sel.head, true, around)
+        } else if obj_ch == 112u32 {
+            // 'p' paragraph
+            text_object_paragraph_range(s.buffers[bidx].rope, sel.head, around)
+        } else {
+            match find_enclosing_pair(s.buffers[bidx].rope, sel.head, obj_ch, true) {
+                .Some((os, is_, ie, oe)) => {
+                    if around { .Some((os, oe)) } else { .Some((is_, ie)) }
+                }
+                .None => .None
+            }
+        }
+        match range_opt {
+            .Some((lo, hi)) => {
+                new_items.push(typo.core.Selection { anchor: lo, head: hi, active: true, sticky_col: 0 })
+                matched = matched + 1
+            }
+            .None => new_items.push(sel)
+        }
+    }
+
+    if matched == 0 {
+        let lbl = std.text.from_scalar(obj_ch)
+        s.message = "No '${lbl}' text object found"
+        return
+    }
+    s.layout.panes[pidx].selections = typo.core.Selections { items: move new_items, primary: sels.primary }
+    ensure_cursor_visible(mut s)
+    let lbl = std.text.from_scalar(obj_ch)
+    s.message = "Selected ${if around { "around" } else { "inside" }} '${lbl}'"
+}
+
+// --- Bookmarks & Named Registers (C-x r ...) ---
+
+priv fn reg_label(ch: u32) -> str {
+    if ch == 32u32 { "Space" } else { std.text.from_scalar(ch) }
+}
+
+priv fn apply_register_save_point(mut s: Session, reg_ch: u32) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+    let path_copy: Option<str> = match s.buffers[bidx].path {
+        .Some(p) => .Some(p.clone())
+        .None => .None
+    }
+    let entry = BookmarkEntry {
+        buffer_id: s.buffers[bidx].id
+        path: move path_copy
+        buffer_name: s.buffers[bidx].name.clone()
+        byte_offset: head
+        line: pos.line + 1
+        col_u16: pos.col
+    }
+    let line1 = entry.line
+    let bname = entry.buffer_name.clone()
+    s.registers_pos.insert(reg_ch, move entry)
+    s.message = "Bookmarked '${reg_label(reg_ch)}' -> ${bname}:${line1}"
+}
+
+priv fn apply_register_jump(mut s: Session, reg_ch: u32) needs { std.sys.Fs } {
+    let entry_opt: Option<(typo.core.BufferId, Option<str>, str, u64, u64)> = match s.registers_pos.get_view(reg_ch) {
+        .Some(bm) => {
+            let pcopy: Option<str> = match bm.path {
+                .Some(p) => .Some(p.clone())
+                .None => .None
+            }
+            .Some((bm.buffer_id, move pcopy, bm.buffer_name.clone(), bm.byte_offset, bm.line))
+        }
+        .None => .None
+    }
+    let (bid, path_opt, bname, byte_off, line1) = match move entry_opt {
+        .Some(v) => v
+        .None => {
+            s.message = "No bookmark in register '${reg_label(reg_ch)}'"
+            return
+        }
+    }
+
+    push_jump_mark(mut s)
+    if s.find_buffer_index(bid) is .Some(target_bidx) {
+        switch_active_pane_to_buffer(mut s, bid)
+        let max_b = s.buffers[target_bidx].rope.byte_len()
+        let clamped = s.buffers[target_bidx].rope.floor_char_boundary(if byte_off <= max_b { byte_off } else { max_b })
+        let pidx = s.layout.active_index()
+        s.layout.panes[pidx].selections = typo.core.Selections.single(clamped)
+        ensure_cursor_visible(mut s)
+        s.message = "Jumped to bookmark '${reg_label(reg_ch)}' (${bname}:${line1}; M-, to go back)"
+        return
+    }
+    if path_opt is .Some(path) {
+        let opened = try {
+            s.open_file(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                s.message = "Could not reopen bookmarked file ${path}"
+                false
+            }
+        }
+        if opened {
+            let cur_bidx = s.active_buffer_index()
+            let max_b = s.buffers[cur_bidx].rope.byte_len()
+            let clamped = s.buffers[cur_bidx].rope.floor_char_boundary(if byte_off <= max_b { byte_off } else { max_b })
+            let pidx = s.layout.active_index()
+            s.layout.panes[pidx].selections = typo.core.Selections.single(clamped)
+            ensure_cursor_visible(mut s)
+            s.message = "Jumped to bookmark '${reg_label(reg_ch)}' (${path}:${line1}; M-, to go back)"
+        }
+        return
+    }
+    s.message = "Bookmarked buffer '${bname}' is no longer open"
+}
+
+priv fn apply_register_copy_text(mut s: Session, reg_ch: u32) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let sels = s.layout.panes[pidx].selections
+    let parts: Vec<str> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            parts.push(s.buffers[bidx].rope.slice(sel.start(), sel.end()) ?? "")
+        } else {
+            let line_idx = s.buffers[bidx].rope.byte_to_line(sel.head) ?? 0
+            let ls = s.buffers[bidx].rope.line_to_byte(line_idx) ?? 0
+            let le = s.buffers[bidx].rope.line_end_byte(line_idx) ?? ls
+            parts.push(s.buffers[bidx].rope.slice(ls, le) ?? "")
+        }
+    }
+    let joined = std.text.join(parts, "\n")
+    let byte_len = joined.len()
+    s.registers_text.insert(reg_ch, move joined)
+    s.layout.panes[pidx].selections.collapse_to_primary()
+    s.message = "Saved ${byte_len} bytes to register '${reg_label(reg_ch)}'"
+}
+
+priv fn apply_register_insert_text(mut s: Session, reg_ch: u32) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let text_opt: Option<str> = match s.registers_text.get_view(reg_ch) {
+        .Some(t) => .Some("${t}")
+        .None => .None
+    }
+    let text = match move text_opt {
+        .Some(v) => v
+        .None => {
+            s.message = "Register '${reg_label(reg_ch)}' is empty"
+            return
+        }
+    }
+    let pidx = s.layout.active_index()
+    let active_bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    s.kill_ring.break_chain()
+    s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, text) ?? sels
+    clamp_sibling_panes(mut s, active_bid, active_pid)
+    mark_buffer_mutated(mut s, bidx)
+    ensure_cursor_visible(mut s)
+    s.message = "Inserted register '${reg_label(reg_ch)}'"
+}
+
+priv fn open_registers_picker(mut s: Session) needs { std.sys.Fs } {
+    cancel_active_picker_search(mut s, false)
+    let cands: Vec<PickerCandidate> = []
+
+    s.registers_pos.for_each { ch, bm =>
+        let rlbl = reg_label(ch)
+        let loc_label = match bm.path {
+            .Some(p) => "${p}:${bm.line}"
+            .None => "${bm.buffer_name}:${bm.line}"
+        }
+        let preview_opt: Option<str> = if s.find_buffer_index(bm.buffer_id) is .Some(bidx) {
+            let ls_ctx = if bm.line > 8 { bm.line - 8 } else { 1 }
+            let start_b = s.buffers[bidx].rope.line_to_byte(ls_ctx - 1) ?? 0
+            let lc = s.buffers[bidx].rope.line_count()
+            let end_line = if ls_ctx + 28 < lc { ls_ctx + 28 } else { lc }
+            let end_b = if end_line > 0 { s.buffers[bidx].rope.line_end_byte(end_line - 1) ?? start_b } else { start_b }
+            .Some(s.buffers[bidx].rope.slice(start_b, end_b) ?? "")
+        } else if bm.path is .Some(path) {
+            match read_file_bounded_text(path, MAX_PREVIEW_BYTES) {
+                SafeFileRead.Text(content) => .Some(move content)
+                SafeFileRead.Binary => .Some("(binary file — preview skipped)")
+                SafeFileRead.TooLargeOrUnreadable => .Some("(file unreadable)")
+            }
+        } else {
+            .None
+        }
+        cands.push(PickerCandidate {
+            label: "${loc_label}"
+            detail: "Bookmark '${rlbl}'"
+            badge: "[MARK ${rlbl}]"
+            search_text: "mark bookmark ${rlbl} ${loc_label} ${bm.buffer_name}"
+            target: PickerTarget.Bookmark(ch)
+            preview_text: move preview_opt
+        })
+    }
+
+    s.registers_text.for_each { ch, text =>
+        let rlbl = reg_label(ch)
+        let lines = text.lines()
+        let first_line = if lines.is_empty() { "(empty)" } else { lines[0].trim() }
+        cands.push(PickerCandidate {
+            label: move first_line
+            detail: "${text.len()} bytes"
+            badge: "[REG ${rlbl}]"
+            search_text: "register text ${rlbl} ${text}"
+            target: PickerTarget.RegisterText(ch)
+            preview_text: .Some(text.clone())
+        })
+    }
+
+    if cands.is_empty() {
+        s.message = "No bookmarks or registers saved (use C-x r Space to bookmark, C-x r s to save text)"
+        return
+    }
+    let p = PickerState {
+        kind: .Registers
+        title: "Bookmarks & Registers (C-x r l)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+// --- Floating Helix hint card & key handler for PendingOp ---
+
+priv fn hint_entry(chord: str, title: str) -> typo.core.PrefixHintEntry {
+    typo.core.PrefixHintEntry { chord: chord.clone(), title: title.clone(), is_prefix: false }
+}
+
+priv fn build_pending_op_hint(s: Session, op: PendingOp) -> typo.proto.PrefixHintOverlay {
+    let entries: Vec<typo.core.PrefixHintEntry> = []
+    match op {
+        PendingOp.SurroundAdd => {
+            entries.push(hint_entry("(", "( ... )"))
+            entries.push(hint_entry("[", "[ ... ]"))
+            entries.push(hint_entry("{", "{ ... }"))
+            entries.push(hint_entry("<", "< ... >"))
+            entries.push(hint_entry("\"", "\" ... \""))
+            entries.push(hint_entry("'", "' ... '"))
+            entries.push(hint_entry("`", "` ... `"))
+            entries.push(hint_entry("*", "* ... * (or any char)"))
+            typo.proto.PrefixHintOverlay { title: "Surround Add — press delimiter", trail: "C-c m s", entries: move entries }
+        }
+        PendingOp.SurroundDelete => {
+            entries.push(hint_entry("m", "Nearest pair (auto)"))
+            entries.push(hint_entry("(", "Parens ( )"))
+            entries.push(hint_entry("[", "Brackets [ ]"))
+            entries.push(hint_entry("{", "Braces { }"))
+            entries.push(hint_entry("<", "Angles < >"))
+            entries.push(hint_entry("\"", "Double quotes \" \""))
+            entries.push(hint_entry("'", "Single quotes ' '"))
+            entries.push(hint_entry("`", "Backticks ` `"))
+            typo.proto.PrefixHintOverlay { title: "Surround Delete — press delimiter", trail: "C-c m d", entries: move entries }
+        }
+        PendingOp.SurroundReplaceFrom => {
+            entries.push(hint_entry("m", "Nearest pair (auto)"))
+            entries.push(hint_entry("(", "Parens ( )"))
+            entries.push(hint_entry("[", "Brackets [ ]"))
+            entries.push(hint_entry("{", "Braces { }"))
+            entries.push(hint_entry("<", "Angles < >"))
+            entries.push(hint_entry("\"", "Double quotes \" \""))
+            entries.push(hint_entry("'", "Single quotes ' '"))
+            entries.push(hint_entry("`", "Backticks ` `"))
+            typo.proto.PrefixHintOverlay { title: "Surround Replace — press OLD delimiter", trail: "C-c m r", entries: move entries }
+        }
+        PendingOp.SurroundReplaceTo { from_ch } => {
+            let f = std.text.from_scalar(from_ch)
+            entries.push(hint_entry("(", "( ... )"))
+            entries.push(hint_entry("[", "[ ... ]"))
+            entries.push(hint_entry("{", "{ ... }"))
+            entries.push(hint_entry("<", "< ... >"))
+            entries.push(hint_entry("\"", "\" ... \""))
+            entries.push(hint_entry("'", "' ... '"))
+            entries.push(hint_entry("`", "` ... `"))
+            typo.proto.PrefixHintOverlay { title: "Surround Replace '${f}' -> press NEW delimiter", trail: "C-c m r ${f}", entries: move entries }
+        }
+        PendingOp.SelectInside | PendingOp.SelectAround => {
+            let mode = if op == .SelectInside { "Inside" } else { "Around" }
+            let trail = if op == .SelectInside { "C-c m i" } else { "C-c m a" }
+            entries.push(hint_entry("w", "Word"))
+            entries.push(hint_entry("W", "WORD (non-whitespace)"))
+            entries.push(hint_entry("p", "Paragraph"))
+            entries.push(hint_entry("f", "Function / struct (AST)"))
+            entries.push(hint_entry("m", "Nearest pair (auto)"))
+            entries.push(hint_entry("(", "Parens ( )"))
+            entries.push(hint_entry("[", "Brackets [ ]"))
+            entries.push(hint_entry("{", "Braces { }"))
+            entries.push(hint_entry("<", "Angles < >"))
+            entries.push(hint_entry("\"", "Double quotes \" \""))
+            entries.push(hint_entry("'", "Single quotes ' '"))
+            entries.push(hint_entry("`", "Backticks ` `"))
+            typo.proto.PrefixHintOverlay { title: "Select ${mode} — press text object", trail: trail, entries: move entries }
+        }
+        PendingOp.RegisterSavePoint => {
+            s.registers_pos.for_each { ch, bm =>
+                entries.push(hint_entry(reg_label(ch), "${bm.buffer_name}:${bm.line}"))
+            }
+            if entries.is_empty() {
+                entries.push(hint_entry("a", "Press any key (a-z, 0-9) to save bookmark"))
+            }
+            typo.proto.PrefixHintOverlay { title: "Save Point to Bookmark Register", trail: "C-x r Space", entries: move entries }
+        }
+        PendingOp.RegisterJump => {
+            s.registers_pos.for_each { ch, bm =>
+                entries.push(hint_entry(reg_label(ch), "${bm.buffer_name}:${bm.line}"))
+            }
+            if entries.is_empty() {
+                entries.push(hint_entry("Esc", "(no bookmarks saved yet)"))
+            }
+            typo.proto.PrefixHintOverlay { title: "Jump to Bookmark Register", trail: "C-x r j", entries: move entries }
+        }
+        PendingOp.RegisterCopyText => {
+            s.registers_text.for_each { ch, text =>
+                let first = text.lines()
+                let preview = if first.is_empty() { "(empty)" } else { first[0].trim() }
+                entries.push(hint_entry(reg_label(ch), preview))
+            }
+            if entries.is_empty() {
+                entries.push(hint_entry("a", "Press any key (a-z, 0-9) to save region"))
+            }
+            typo.proto.PrefixHintOverlay { title: "Copy Region to Text Register", trail: "C-x r s", entries: move entries }
+        }
+        PendingOp.RegisterInsertText => {
+            s.registers_text.for_each { ch, text =>
+                let first = text.lines()
+                let preview = if first.is_empty() { "(empty)" } else { first[0].trim() }
+                entries.push(hint_entry(reg_label(ch), preview))
+            }
+            if entries.is_empty() {
+                entries.push(hint_entry("Esc", "(no text registers saved yet)"))
+            }
+            typo.proto.PrefixHintOverlay { title: "Insert Text from Register", trail: "C-x r i", entries: move entries }
+        }
+    }
+}
+
+priv fn start_pending_op(mut s: Session, op: PendingOp) {
+    dismiss_transient_modes(mut s)
+    s.ui.pending_op = .Some(op)
+    s.message = match op {
+        PendingOp.SurroundAdd => "Surround add: press delimiter char (Esc/C-g to cancel)"
+        PendingOp.SurroundDelete => "Surround delete: press delimiter char or 'm' for nearest"
+        PendingOp.SurroundReplaceFrom => "Surround replace: press OLD delimiter char or 'm'"
+        PendingOp.SurroundReplaceTo { from_ch } => "Surround replace '${std.text.from_scalar(from_ch)}' with: press NEW delimiter"
+        PendingOp.SelectInside => "Select inside: press w/W/p/f/m or delimiter"
+        PendingOp.SelectAround => "Select around: press w/W/p/f/m or delimiter"
+        PendingOp.RegisterSavePoint => "Save bookmark to register: press key"
+        PendingOp.RegisterJump => "Jump to bookmark register: press key"
+        PendingOp.RegisterCopyText => "Copy region to register: press key"
+        PendingOp.RegisterInsertText => "Insert text from register: press key"
+    }
+}
+
+priv fn handle_pending_op_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    let op = match s.ui.pending_op {
+        .Some(v) => v
+        .None => return
+    }
+    if key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape) {
+        s.ui.pending_op = .None
+        s.message = "Quit"
+        return
+    }
+    if key.mods.ctrl || key.mods.meta || key.mods.super_key {
+        s.ui.pending_op = .None
+        s.message = "Cancelled"
+        return
+    }
+    let ch = match key.code {
+        typo.core.KeyCode.Char(c) => c
+        _ => {
+            s.ui.pending_op = .None
+            s.message = "Cancelled"
+            return
+        }
+    }
+    s.ui.pending_op = .None
+    match op {
+        PendingOp.SurroundAdd => apply_surround_add(mut s, ch)
+        PendingOp.SurroundDelete => apply_surround_delete(mut s, ch)
+        PendingOp.SurroundReplaceFrom => {
+            s.ui.pending_op = .Some(PendingOp.SurroundReplaceTo { from_ch: ch })
+            s.message = "Surround replace '${std.text.from_scalar(ch)}' with: press NEW delimiter"
+        }
+        PendingOp.SurroundReplaceTo { from_ch } => apply_surround_replace(mut s, from_ch, ch)
+        PendingOp.SelectInside => apply_select_text_object(mut s, ch, false)
+        PendingOp.SelectAround => apply_select_text_object(mut s, ch, true)
+        PendingOp.RegisterSavePoint => apply_register_save_point(mut s, ch)
+        PendingOp.RegisterJump => apply_register_jump(mut s, ch)
+        PendingOp.RegisterCopyText => apply_register_copy_text(mut s, ch)
+        PendingOp.RegisterInsertText => apply_register_insert_text(mut s, ch)
+    }
+}

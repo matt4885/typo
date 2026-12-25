@@ -1,0 +1,244 @@
+namespace typo.server
+
+priv fn po_send_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+    let _ = s.step(typo.proto.ClientEvent.Key(key))
+}
+
+priv fn po_send_seq(mut s: Session, spec: str) needs { std.sys.Fs } {
+    if typo.core.parse_chord_sequence(spec) is .Some(seq) {
+        for k in move seq {
+            po_send_key(mut s, k)
+        }
+    } else {
+        assert false
+    }
+}
+
+priv fn po_buf_text(s: Session) -> str {
+    s.buffers[s.active_buffer_index()].rope.to_str()
+}
+
+priv fn po_selected_text(s: Session) -> str {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let sel = s.layout.panes[pidx].selections.primary_sel()
+    s.buffers[bidx].rope.slice(sel.start(), sel.end()) ?? ""
+}
+
+test "Surround add, delete, replace, auto-nearest 'm', multi-cursor, and atomic undo" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood", "hello world\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("demo.blood")?
+
+        // C-c m s shows floating hint overlay before delimiter is typed
+        po_send_seq(mut s, "C-c m s")
+        let snap_hint = s.snapshot()
+        assert snap_hint.prefix_hint.is_some()
+        if snap_hint.prefix_hint is .Some(h) {
+            assert h.title.contains("Surround Add")
+        }
+
+        // Press '"' -> wraps word under cursor ("hello") -> "\"hello\" world\n"
+        po_send_key(mut s, typo.core.KeyEvent.ch("\""))
+        assert po_buf_text(s) == "\"hello\" world\n"
+        assert s.snapshot().prefix_hint.is_none()
+
+        // Surround active selection ("hello") with '(' -> "\"(hello)\" world\n"
+        po_send_seq(mut s, "C-c m s")
+        po_send_key(mut s, typo.core.KeyEvent.ch("("))
+        assert po_buf_text(s) == "\"(hello)\" world\n"
+        assert po_selected_text(s) == "hello"
+
+        // Surround replace '"' -> '\'' (2-step op with floating hint at both steps)
+        po_send_seq(mut s, "C-c m r")
+        assert s.snapshot().prefix_hint.is_some()
+        po_send_key(mut s, typo.core.KeyEvent.ch("\""))
+        if s.snapshot().prefix_hint is .Some(h2) {
+            assert h2.title.contains("NEW")
+        } else {
+            assert false
+        }
+        po_send_key(mut s, typo.core.KeyEvent.ch("'"))
+        assert po_buf_text(s) == "'(hello)' world\n"
+
+        // Surround delete nearest auto pair ('m') -> deletes '(' and ')' first, leaving "'hello' world\n"
+        // Collapse cursor inside (hello) (offset 3 = 'e')
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(3)
+        po_send_seq(mut s, "C-c m d m")
+        assert po_buf_text(s) == "'hello' world\n"
+
+        // Surround replace nearest auto pair ('m') -> '{' -> "{hello} world\n"
+        po_send_seq(mut s, "C-c m r m {")
+        assert po_buf_text(s) == "{hello} world\n"
+
+        // Undo reverts surround replace atomically
+        po_send_key(mut s, typo.core.KeyEvent.ctrl_ch("/"))
+        assert po_buf_text(s) == "'hello' world\n"
+
+        // Multi-cursor surround add + single atomic undo
+        std.sys.write_text("multi.blood", "alpha beta\n")?
+        s.open_file("multi.blood")?
+        let items: Vec<typo.core.Selection> = []
+        items.push(typo.core.Selection { anchor: 0, head: 5, active: true, sticky_col: 0 })
+        items.push(typo.core.Selection { anchor: 6, head: 10, active: true, sticky_col: 0 })
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections { items: move items, primary: 0 }
+
+        po_send_seq(mut s, "C-c m s [")
+        assert po_buf_text(s) == "[alpha] [beta]\n"
+
+        // Multi-cursor surround replace '[' -> '<'
+        po_send_seq(mut s, "C-c m r [ <")
+        assert po_buf_text(s) == "<alpha> <beta>\n"
+
+        // Multi-cursor surround delete '<'
+        po_send_seq(mut s, "C-c m d <")
+        assert po_buf_text(s) == "alpha beta\n"
+
+        // Single undo restores "<alpha> <beta>\n"
+        po_send_key(mut s, typo.core.KeyEvent.ctrl_ch("/"))
+        assert po_buf_text(s) == "<alpha> <beta>\n"
+    }
+}
+
+test "Text objects: inside/around word, WORD, paragraph, brackets, quotes, auto 'm', AST function, and multi-cursor" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("objs.blood", "fn demo() {\n    let msg = foo.bar(\"hi there\")\n}\n\nsecond para\nline two\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("objs.blood")?
+
+        // Place cursor inside "hi there" (at 'h')
+        let full = po_buf_text(s)
+        let hi_pos = full.find("hi") ?? 0
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(hi_pos)
+
+        // Select inside word -> "hi"
+        po_send_seq(mut s, "C-c m i w")
+        assert po_selected_text(s) == "hi"
+
+        // Select around word -> "hi "
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(hi_pos)
+        po_send_seq(mut s, "C-c m a w")
+        assert po_selected_text(s) == "hi "
+
+        // Select inside double quotes -> "hi there"
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(hi_pos)
+        po_send_seq(mut s, "C-c m i")
+        po_send_key(mut s, typo.core.KeyEvent.ch("\""))
+        assert po_selected_text(s) == "hi there"
+
+        // Select around double quotes -> "\"hi there\""
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(hi_pos)
+        po_send_seq(mut s, "C-c m a")
+        po_send_key(mut s, typo.core.KeyEvent.ch("\""))
+        assert po_selected_text(s) == "\"hi there\""
+
+        // Select inside nearest auto pair ('m') -> "hi there"
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(hi_pos)
+        po_send_seq(mut s, "C-c m i m")
+        assert po_selected_text(s) == "hi there"
+
+        // Select inside parens -> "\"hi there\""
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(hi_pos)
+        po_send_seq(mut s, "C-c m i (")
+        assert po_selected_text(s) == "\"hi there\""
+
+        // Select inside WORD on `foo.bar` -> `foo.bar("hi`
+        let foo_pos = full.find("foo") ?? 0
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(foo_pos)
+        po_send_seq(mut s, "C-c m i W")
+        assert po_selected_text(s) == "foo.bar(\"hi"
+
+        // Select inside function (AST) from inside `fn demo()`
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(foo_pos)
+        po_send_seq(mut s, "C-c m i f")
+        let fn_sel = po_selected_text(s)
+        assert fn_sel.starts_with("fn demo()")
+        assert fn_sel.ends_with("}")
+
+        // Select inside paragraph on second paragraph
+        let sec_pos = full.find("second") ?? 0
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(sec_pos)
+        po_send_seq(mut s, "C-c m i p")
+        assert po_selected_text(s) == "second para\nline two"
+
+        // Esc cancels pending select-inside cleanly without changing selection
+        po_send_seq(mut s, "C-c m i")
+        assert s.snapshot().prefix_hint.is_some()
+        po_send_key(mut s, typo.core.KeyEvent.plain(.Escape))
+        assert s.snapshot().prefix_hint.is_none()
+    }
+}
+
+test "Bookmarks and named text registers: C-x r Space/j/s/i/l, M-, jump-back, clickable hints, and picker" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.blood", "line one\ntarget line\nline three\n")?
+        std.sys.write_text("b.blood", "other file content\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("a.blood")?
+
+        // Move to line 2 ("target line") and bookmark into register 'a' via C-x r Space a
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(9)
+        po_send_seq(mut s, "C-x r")
+        assert s.snapshot().prefix_hint.is_some()
+        po_send_key(mut s, typo.core.KeyEvent.ch(" "))
+        po_send_key(mut s, typo.core.KeyEvent.ch("a"))
+        assert s.message.contains("Bookmarked 'a'")
+
+        // Select "target" and save to text register 't' via C-x r s t
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections {
+            items: [typo.core.Selection { anchor: 9, head: 15, active: true, sticky_col: 0 }]
+            primary: 0
+        }
+        po_send_seq(mut s, "C-x r s t")
+        assert s.message.contains("Saved 6 bytes to register 't'")
+
+        // Open b.blood, insert register 't' at start via C-x r i t
+        s.open_file("b.blood")?
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(0)
+        po_send_seq(mut s, "C-x r i t")
+        assert po_buf_text(s) == "targetother file content\n"
+
+        // Undo removes register insertion cleanly
+        po_send_key(mut s, typo.core.KeyEvent.ctrl_ch("/"))
+        assert po_buf_text(s) == "other file content\n"
+
+        // Jump to bookmark 'a' via C-x r j + floating hint click!
+        po_send_seq(mut s, "C-x r j")
+        let hint_snap = s.snapshot()
+        if hint_snap.prefix_hint is .Some(h) {
+            assert h.entries.len() == 1
+            assert h.entries[0].chord == "a"
+        } else {
+            assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.PrefixEntryClick { index: 0 })
+        assert s.buffers[s.active_buffer_index()].name.ends_with("a.blood")
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 9
+
+        // M-, jumps right back to b.blood!
+        po_send_key(mut s, typo.core.KeyEvent.meta_ch(","))
+        assert s.buffers[s.active_buffer_index()].name.ends_with("b.blood")
+
+        // C-x r l opens Bookmarks & Registers floating picker with both mark 'a' and text reg 't'
+        po_send_seq(mut s, "C-x r l")
+        let psnap = s.snapshot()
+        if psnap.picker is .Some(ov) {
+            assert ov.total_count == 2
+            assert ov.preview.is_some()
+        } else {
+            assert false
+        }
+        // Filter for bookmark 'a' and press Enter -> jumps to a.blood:2
+        po_send_key(mut s, typo.core.KeyEvent.ch("m"))
+        po_send_key(mut s, typo.core.KeyEvent.ch("a"))
+        po_send_key(mut s, typo.core.KeyEvent.ch("r"))
+        po_send_key(mut s, typo.core.KeyEvent.ch("k"))
+        po_send_key(mut s, typo.core.KeyEvent.plain(.Enter))
+        assert s.buffers[s.active_buffer_index()].name.ends_with("a.blood")
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 9
+    }
+}

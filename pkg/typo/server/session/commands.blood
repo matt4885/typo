@@ -361,6 +361,21 @@ priv fn dispatch_workspace_ui_command(
     } else if name == "macro.call-last" {
         play_last_macro(mut s)
         return .Done
+    } else if name == "register.save-point" {
+        start_pending_op(mut s, .RegisterSavePoint)
+        return .Done
+    } else if name == "register.jump" {
+        start_pending_op(mut s, .RegisterJump)
+        return .Done
+    } else if name == "register.copy-text" {
+        start_pending_op(mut s, .RegisterCopyText)
+        return .Done
+    } else if name == "register.insert-text" {
+        start_pending_op(mut s, .RegisterInsertText)
+        return .Done
+    } else if name == "register.list" {
+        open_registers_picker(mut s)
+        return .Done
     } else if name == "window.split-horizontal" {
         let _ = s.layout.split_active(.Horizontal)
         sync_pane_dimensions(mut s)
@@ -812,6 +827,21 @@ priv fn dispatch_edit_and_selection_command(
         s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
         s.message = "Selected whole buffer"
         return .CursorMoved
+    } else if name == "select.inside" {
+        start_pending_op(mut s, .SelectInside)
+        return .Done
+    } else if name == "select.around" {
+        start_pending_op(mut s, .SelectAround)
+        return .Done
+    } else if name == "surround.add" {
+        start_pending_op(mut s, .SurroundAdd)
+        return .Done
+    } else if name == "surround.delete" {
+        start_pending_op(mut s, .SurroundDelete)
+        return .Done
+    } else if name == "surround.replace" {
+        start_pending_op(mut s, .SurroundReplaceFrom)
+        return .Done
     }
     .NotHandled
 }
@@ -953,6 +983,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
             && s.ui.search.is_none()
             && s.ui.query_replace.is_none()
             && s.ui.jump.is_none()
+            && s.ui.pending_op.is_none()
             && s.pending_keys.is_empty()
             && key == typo.core.KeyEvent.ch("e")
         {
@@ -1001,6 +1032,10 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     }
     if s.ui.jump.is_some() {
         handle_jump_key(mut s, key)
+        return
+    }
+    if s.ui.pending_op.is_some() {
+        handle_pending_op_key(mut s, key)
         return
     }
 

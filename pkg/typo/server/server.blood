@@ -84,6 +84,7 @@ priv struct ClientUiState {
     prompt: Option<PromptState>
     query_replace: Option<QueryReplaceState>
     jump: Option<JumpState>
+    pending_op: Option<PendingOp>
     macro_recording: bool
     macro_buffer: Vec<typo.core.KeyEvent>
     last_macro: Vec<typo.core.KeyEvent>
@@ -113,6 +114,7 @@ priv fn ClientUiState.new() -> ClientUiState {
         prompt: .None
         query_replace: .None
         jump: .None
+        pending_op: .None
         macro_recording: false
         macro_buffer: []
         last_macro: []
@@ -145,6 +147,8 @@ pub struct Session {
     pub buffers: Vec<typo.core.Buffer>
     pub layout: typo.core.PaneLayout
     pub kill_ring: typo.core.KillRing
+    pub registers_pos: std.OrderedMap<u32, BookmarkEntry>
+    pub registers_text: std.OrderedMap<u32, str>
     pub keymap: typo.core.KeymapTrie
     pub extensions: typo.std.ExtensionRegistry
     pub pending_keys: Vec<typo.core.KeyEvent>
@@ -230,6 +234,8 @@ pub fn Session.new_with_config_and_extensions(
         buffers: move buffers
         layout: typo.core.PaneLayout.single(scratch_id)
         kill_ring: typo.core.KillRing.new()
+        registers_pos: std.OrderedMap.new<u32, BookmarkEntry>()
+        registers_text: std.OrderedMap.new<u32, str>()
         keymap: move km
         extensions: move extensions
         pending_keys: []
@@ -332,6 +338,7 @@ priv fn dismiss_transient_modes(mut s: Session) {
     s.ui.ext_overlay = .None
     s.ui.prompt = .None
     s.ui.jump = .None
+    s.ui.pending_op = .None
     s.ui.confirm_exit_pending = false
     s.ui.confirm_kill_pending = false
     s.ui.confirm_overwrite_pending = false

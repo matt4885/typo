@@ -1448,6 +1448,8 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
             }
             _ => .None
         }
+    } else if s.ui.pending_op is .Some(op) {
+        .Some(build_pending_op_hint(s, op))
     } else {
         .None
     }

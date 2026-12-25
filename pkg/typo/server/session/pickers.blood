@@ -705,6 +705,12 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             PickerTarget.CodeAction(aidx) => {
                 apply_code_action_at(mut s, aidx)
             }
+            PickerTarget.Bookmark(reg_ch) => {
+                apply_register_jump(mut s, reg_ch)
+            }
+            PickerTarget.RegisterText(reg_ch) => {
+                apply_register_insert_text(mut s, reg_ch)
+            }
             PickerTarget.Theme(th) => {
                 s.config.theme = th.clone()
                 log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")

@@ -103,6 +103,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 s.ui.prompt = .None
                 s.ui.search = .None
                 s.ui.jump = .None
+                s.ui.pending_op = .None
                 s.ui.confirm_exit_pending = false
                 s.ui.confirm_kill_pending = false
                 s.message = ""
@@ -118,6 +119,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 s.pending_keys.clear()
                 s.ui.search = .None
                 s.ui.jump = .None
+                s.ui.pending_op = .None
                 s.ui.confirm_exit_pending = false
                 s.ui.confirm_kill_pending = false
                 s.message = ""
@@ -128,6 +130,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text, mods, clicks, auto_scroll } => {
             s.ui.completion = .None
             s.ui.jump = .None
+            s.ui.pending_op = .None
             if s.ui.picker.is_none() && s.ui.prompt.is_none() {
                 s.ui.search = .None
                 s.ui.confirm_exit_pending = false
@@ -303,6 +306,13 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 }
                 if chosen_chord is .Some(chord_str) {
                     if typo.core.parse_chord(chord_str) is .Some(chord_ev) {
+                        handle_key(mut s, chord_ev)
+                    }
+                }
+            } else if s.ui.pending_op is .Some(op) {
+                let ov = build_pending_op_hint(s, op)
+                if index < ov.entries.len() {
+                    if typo.core.parse_chord(ov.entries[index].chord) is .Some(chord_ev) {
                         handle_key(mut s, chord_ev)
                     }
                 }

@@ -133,6 +133,20 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "selection.toggle-mark", title: "Set / toggle mark", doc: "Activate or deactivate region selection", category: "Selection" })
     out.push(CommandInfo { name: "selection.swap-point-mark", title: "Swap point & mark", doc: "Exchange anchor and head on all cursors", category: "Selection" })
     out.push(CommandInfo { name: "selection.select-all", title: "Select whole buffer", doc: "Select all text in the active buffer", category: "Selection" })
+    out.push(CommandInfo { name: "select.inside", title: "Select inside text object", doc: "Select inside word (w/W), paragraph (p), function (f), brackets, quotes, or nearest pair (m) (C-c m i)", category: "Selection" })
+    out.push(CommandInfo { name: "select.around", title: "Select around text object", doc: "Select around word (w/W), paragraph (p), function (f), brackets, quotes, or nearest pair (m) (C-c m a)", category: "Selection" })
+
+    // Surround
+    out.push(CommandInfo { name: "surround.add", title: "Surround add delimiter", doc: "Wrap active selection(s) (or word under cursor) in matching delimiter pair (C-c m s)", category: "Edit" })
+    out.push(CommandInfo { name: "surround.delete", title: "Surround delete delimiter", doc: "Delete nearest enclosing delimiter pair around cursor(s); use m for nearest auto pair (C-c m d)", category: "Edit" })
+    out.push(CommandInfo { name: "surround.replace", title: "Surround replace delimiter", doc: "Replace nearest enclosing delimiter pair with a new pair across cursor(s) (C-c m r)", category: "Edit" })
+
+    // Bookmarks & Named Registers
+    out.push(CommandInfo { name: "register.save-point", title: "Save point to register / bookmark", doc: "Bookmark current buffer/file position into a single-key register (C-x r Space / C-x r m)", category: "Registers" })
+    out.push(CommandInfo { name: "register.jump", title: "Jump to register / bookmark", doc: "Jump to a bookmarked buffer/file position (pushes onto M-, jump-back stack) (C-x r j)", category: "Registers" })
+    out.push(CommandInfo { name: "register.copy-text", title: "Copy region to register", doc: "Store active selection(s) or current line into a named text register (C-x r s)", category: "Registers" })
+    out.push(CommandInfo { name: "register.insert-text", title: "Insert text from register", doc: "Insert a named text register at cursor(s) as one undoable edit (C-x r i)", category: "Registers" })
+    out.push(CommandInfo { name: "register.list", title: "Bookmarks & registers picker", doc: "Browse all saved bookmarks and named text registers with live preview (C-x r l)", category: "Registers" })
 
     // AST / Tree-sitter Structural Navigation & Text Objects
     out.push(CommandInfo { name: "ast.expand-selection", title: "Expand selection to AST node", doc: "Expand selection to the enclosing AST / Tree-sitter syntax node (C-c e)", category: "AST" })
