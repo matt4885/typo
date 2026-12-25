@@ -264,3 +264,196 @@ inline_diagnostics = "all"
         assert msg.contains("cursor-line")
     }
 }
+
+test "Live settings via C-c t toggles, M-x set.* commands with current-value preview, Settings picker, and daemon fingerprint" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 28 })
+
+        // 1. C-c t l cycles line_numbers: Absolute -> Relative -> None -> Absolute
+        assert s.config.line_numbers == .Absolute
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        assert s.config.line_numbers == .Relative
+        assert s.message == "Line numbers: relative"
+
+        // 2. M-x preview for set.line-numbers shows live current value
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.line-numbers")
+        if s.snapshot().picker is .Some(p) {
+            assert p.matched_count >= 1
+            assert p.rows[0].detail == "set.line-numbers"
+            assert p.rows[0].badge == "C-c t l"
+            if p.preview is .Some(pv) {
+                let joined = ""
+                for ln in pv.lines {
+                    for sp in ln.spans {
+                        joined.push(sp.text)
+                    }
+                    joined.push("\n")
+                }
+                assert joined.contains("Current: relative")
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.line_numbers == .None
+
+        // 3. C-c t g / a / Tab toggle git_gutter, auto_complete, and use_tabs live
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("g")))
+        assert !s.config.git_gutter
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("a")))
+        assert !s.config.auto_complete
+
+        let fp_before_tabs = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert s.config.use_tabs
+        assert s.shared_fingerprint() != fp_before_tabs
+
+        // 4. Daemon shared_fingerprint updates when toggling cursorline, indent_guides, ruler, inline_diagnostics, and tab_width
+        let fp1 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("c")))
+        assert !s.config.cursorline
+        assert s.shared_fingerprint() != fp1
+
+        let fp2 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("r")))
+        assert s.config.ruler_column == 80
+        assert s.shared_fingerprint() != fp2
+
+        // 5. Numeric prompt setting via M-x set.tab-width (with validation + live update)
+        let fp3 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.tab-width")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        // Clear pre-filled "4" via C-u and enter invalid "99"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "99")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.tab_width == 4
+        assert s.message.contains("between 1 and 16")
+
+        // Now set tab_width = 2
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.tab-width")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "2")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.tab_width == 2
+        assert s.shared_fingerprint() != fp3
+
+        // 6. Unified Settings picker (C-x .) lists all 21 [editor] settings, toggles live in-place, and prompts numeric settings
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
+        if s.snapshot().picker is .Some(sp) {
+            assert sp.total_count == 21
+        } else {
+            assert false
+        }
+        // Filter to persistent_undo and press Enter -> toggles off while keeping Settings picker open with refreshed badge!
+        polish_type_ascii(mut s, "persistent_undo")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.persistent_undo
+        if s.snapshot().picker is .Some(sp2) {
+            assert sp2.matched_count >= 1
+            assert sp2.rows[0].detail == "persistent_undo"
+            assert sp2.rows[0].badge == "[off]"
+        } else {
+            assert false
+        }
+        // Clear filter, pick fill_column -> closes picker and opens prompt pre-filled with "80"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "fill_column")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.snapshot().picker.is_none()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "100")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.fill_column == 100
+    }
+}
+
+test "file.save-as (C-x C-w), legacy [keys] aliases, and low-level motion commands validate cleanly" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("orig.txt", "hello world\n")?
+
+        // Legacy aliases + low-level motion commands + minor-mode toggles all pass config validation!
+        let toml_text = r#"
+[keys]
+"C-c z" = "view.toggle-soft-wrap"
+"C-c q" = "cursor.word-forward"
+"C-c w" = "compile"
+"C-c x" = "mode.auto-trim"
+"#
+        let cfg = parse_config_toml(toml_text)?
+        assert validate_config_semantics(cfg).is_none()
+
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("orig.txt")?
+
+        // Legacy alias bound to C-c z toggles soft_wrap!
+        assert !s.config.soft_wrap
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("z")))
+        assert s.config.soft_wrap
+
+        // Low-level motion command bound to C-c q moves word forward!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("q")))
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 5
+
+        // C-x C-w (file.save-as) writes buffer to a new path on disk
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("w")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "copy.txt")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert std.sys.Fs.read_text("copy.txt")? == "hello world\n"
+        assert s.buffers[s.active_buffer_index()].name == "copy.txt"
+
+        // C-x C-w saving over a DIFFERENT existing file does not trip a bogus stale-disk warning
+        std.sys.write_text("existing_other.txt", "different content and length\n")?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("w")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "existing_other.txt")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert std.sys.Fs.read_text("existing_other.txt")? == "hello world\n"
+        assert s.buffers[s.active_buffer_index()].name == "existing_other.txt"
+
+        // C-x C-w to a non-existent directory fails cleanly and preserves the buffer's original name/path
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("w")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "missing_dir/fail.txt")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].name == "existing_other.txt"
+        assert s.buffers[s.active_buffer_index()].path == .Some("existing_other.txt")
+
+        // C-x C-w on read-only *messages* refuses to open SaveAs and never renames *messages*
+        let msg_bid = s.buffers[1].id
+        assert s.buffers[1].name == "*messages*"
+        let _ = s.step(typo.proto.ClientEvent.SelectTab(msg_bid))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("w")))
+        assert s.message.contains("read-only")
+        assert s.buffers[s.active_buffer_index()].name == "*messages*"
+    }
+}

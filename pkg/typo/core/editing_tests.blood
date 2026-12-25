@@ -116,22 +116,72 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(cxp.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Project"
-            assert hints.len() == 8
+            assert hints.len() == 13
             assert hints[0].chord == "f"
         }
         _ => assert false
     }
 
-    // Reverse lookup for M-x annotations
+    // Nested C-c t Toggles & Settings submenu
+    let cct: Vec<KeyEvent> = []
+    cct.push(KeyEvent.ctrl_ch("c"))
+    cct.push(KeyEvent.ch("t"))
+    match km.resolve(cct.view_of()) {
+        KeyLookup.Prefix { title, hints } => {
+            assert title == "Toggles & Settings"
+            assert hints.len() == 13
+        }
+        _ => assert false
+    }
+
+    // M-g hides duplicate M-g / M-n / M-p aliases from the hint popup while still resolving them
+    let mg_only: Vec<KeyEvent> = []
+    mg_only.push(KeyEvent.meta_ch("g"))
+    match km.resolve(mg_only.view_of()) {
+        KeyLookup.Prefix { title, hints } => {
+            assert title == "Goto (M-g)"
+            assert hints.len() == 13
+            for h in hints {
+                assert h.chord != "M-g"
+                assert h.chord != "M-n"
+                assert h.chord != "M-p"
+            }
+        }
+        _ => assert false
+    }
+    let mg_mg: Vec<KeyEvent> = []
+    mg_mg.push(KeyEvent.meta_ch("g"))
+    mg_mg.push(KeyEvent.meta_ch("g"))
+    match km.resolve(mg_mg.view_of()) {
+        KeyLookup.Command { name, title: _ } => assert name == "goto.line"
+        _ => assert false
+    }
+
+    // Reverse lookup for M-x annotations (canonical shortest chord + legacy alias compatibility)
     assert km.binding_for_command("project.find-file") == .Some("C-x p f")
+    assert km.binding_for_command("compile.run") == .Some("C-x p c")
     assert km.binding_for_command("compile") == .Some("C-x p c")
     assert km.binding_for_command("compile.in-dir") == .Some("C-x p d")
     assert km.binding_for_command("compile.recompile") == .Some("C-x p r")
+    assert km.binding_for_command("term.open") == .Some("C-x p t")
     assert km.binding_for_command("term") == .Some("C-x p t")
     assert km.binding_for_command("term.toggle-mode") == .Some("C-x p m")
     assert km.binding_for_command("compile.next-error") == .Some("C-x `")
+    assert km.binding_for_command("compile.prev-error") == .Some("M-g E")
     assert km.binding_for_command("compile.kill") == .Some("C-c k")
     assert km.binding_for_command("file.save") == .Some("C-x C-s")
+    assert km.binding_for_command("file.save-as") == .Some("C-x C-w")
+    assert km.binding_for_command("config.settings") == .Some("C-x .")
+    assert km.binding_for_command("set.soft-wrap") == .Some("C-c t w")
+    assert km.binding_for_command("view.toggle-soft-wrap") == .Some("C-c t w")
+    assert km.binding_for_command("set.line-numbers") == .Some("C-c t l")
+    assert km.binding_for_command("set.theme") == .Some("C-x t")
+    assert km.binding_for_command("editor.theme") == .Some("C-x t")
+    assert km.binding_for_command("edit.undo") == .Some("C-/")
+    assert km.binding_for_command("lsp.definition") == .Some("M-.")
+    assert km.binding_for_command("goto.word") == .Some("M-j")
+    assert km.binding_for_command("buffer.switch") == .Some("C-x b")
+    assert km.binding_for_command("cursor.char-forward") == .Some("C-f")
     assert km.binding_for_command("cursor.sentence-backward") == .Some("M-a")
     assert km.binding_for_command("cursor.sentence-forward") == .Some("M-e")
 
@@ -634,4 +684,49 @@ test "property: paragraph motion always makes strict progress and preserves char
         let bwd_ok = bwd <= len && r.is_char_boundary(bwd) && (off == 0 || bwd < off)
         fwd_ok && bwd_ok
     }
+}
+
+priv fn collect_bound_command_names(map: std.OrderedMap<KeyEvent, KeyBinding>, mut out: Vec<str>) {
+    map.for_each { _, v =>
+        match v {
+            KeyBinding.Command { name, title: _, hidden: _ } => {
+                out.push(name.clone())
+            }
+            KeyBinding.Prefix { title: _, children } => {
+                collect_bound_command_names(children, mut out)
+            }
+        }
+    }
+}
+
+test "every command bound in default_emacs_keymap is registered in builtin_commands and aliases resolve cleanly" {
+    let cmds = builtin_commands()
+    let names: Vec<str> = []
+    for c in cmds {
+        assert !names.contains(c.name)
+        names.push(c.name.clone())
+    }
+
+    let km = default_emacs_keymap()
+    let bound: Vec<str> = []
+    collect_bound_command_names(km.root, mut bound)
+    assert bound.len() > 80
+    for b in bound {
+        assert names.contains(b)
+    }
+
+    // Legacy aliases resolve to canonical normalized command IDs
+    assert resolve_command_alias("compile") == "compile.run"
+    assert resolve_command_alias("term") == "term.open"
+    assert resolve_command_alias("select.inside") == "selection.inside"
+    assert resolve_command_alias("select.around") == "selection.around"
+    assert resolve_command_alias("goto.word-add-cursor") == "cursor.jump-add"
+    assert resolve_command_alias("editor.theme") == "set.theme"
+    assert resolve_command_alias("view.toggle-soft-wrap") == "set.soft-wrap"
+    assert resolve_command_alias("view.toggle-cursorline") == "set.cursorline"
+    assert resolve_command_alias("view.toggle-indent-guides") == "set.indent-guides"
+    assert resolve_command_alias("view.toggle-ruler") == "set.ruler"
+    assert resolve_command_alias("view.cycle-inline-diagnostics") == "set.inline-diagnostics"
+    assert resolve_command_alias("edit.toggle-auto-pairs") == "set.auto-pairs"
+    assert resolve_command_alias("file.save") == "file.save"
 }

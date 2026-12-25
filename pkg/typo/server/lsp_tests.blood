@@ -604,3 +604,183 @@ test "Debounced LSP didChange & Git diff defers during rapid typing and flushes 
         }
     }
 }
+
+test "LSP commands immediately report unconfigured or disabled languages instead of sticking on Requesting" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("notes.md", "# Title\nhello world\n")?
+        std.sys.write_text("lib.rs", "fn main() {}\n")?
+
+        let session = Session.new()
+        session.open_file("notes.md")?
+        assert session.drain_lsp_outbox().is_empty()
+
+        // C-c h (hover)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("h")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // C-c c (complete)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("c")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // C-c a (code actions)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("a")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // C-c f (format)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("f")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // C-c r (rename) does not open prompt when no LSP is configured
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("r")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.snapshot().prompt.is_none()
+
+        // M-. (definition)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch(".")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // M-g r (references)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("r")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // M-g s (document symbols)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("s")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // M-g w (workspace symbols) refuses when no active workspace LSP and current lang has no LSP
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("w")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.snapshot().prompt.is_none()
+
+        // C-c l (restart)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        assert session.message == "No LSP configured for markdown"
+        assert session.drain_lsp_outbox().is_empty()
+
+        // M-g w still works from a markdown buffer when a workspace LSP (e.g. blood) is active
+        let _ = session.apply_lsp_event(LspEvent.Ready { lang: "blood", server_name: "blood-lsp" })
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("w")))
+        assert session.snapshot().prompt.is_some()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // Explicitly disabled language in config.toml is treated as unconfigured
+        let cfg = parse_config_toml("[lsp.rust]\nenabled = false\n")?
+        let s_disabled = Session.new_with_config(move cfg)
+        s_disabled.open_file("lib.rs")?
+        let _ = s_disabled.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s_disabled.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("c")))
+        assert s_disabled.message == "No LSP configured for rust"
+        assert s_disabled.drain_lsp_outbox().is_empty()
+    }
+}
+
+test "LSP supervisor reports RequestError for unavailable servers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let to_lsp = std.sync.Channel.new<LspSupervisorCmd>(16)
+        defer std.sync.Channel.release(move to_lsp)
+        let from_lsp = std.sync.Channel.new<LspEvent>(32)
+        defer std.sync.Channel.release(move from_lsp)
+        let from_tx = from_lsp.sink()
+        defer std.sync.Sink.release(move from_tx)
+
+        scope {
+            let actor = fork {
+                let tx = from_tx.share()
+                defer std.sync.Sink.release(move tx)
+                run_lsp_supervisor(to_lsp, tx) {}
+            }
+            defer std.tasks.Task.join_ok(move actor)
+
+            // First EnsureStarted for missing binary emits Exited and records failure reason
+            let _ = to_lsp.send(LspSupervisorCmd.EnsureStarted {
+                lang: "rust"
+                program: "definitely-nonexistent-typo-lsp-binary"
+                args: []
+                workspace_abs: "."
+            })
+            match from_lsp.recv()? {
+                LspEvent.Exited { lang, reason } => {
+                    assert lang == "rust"
+                    assert reason.contains("Failed to spawn")
+                }
+                _ => assert false
+            }
+
+            // Background sync + pull diagnostics stay silent; interactive request emits RequestError
+            let _ = to_lsp.send(LspSupervisorCmd.EnsureStarted {
+                lang: "rust"
+                program: "definitely-nonexistent-typo-lsp-binary"
+                args: []
+                workspace_abs: "."
+            })
+            let _ = to_lsp.send(LspSupervisorCmd.Send {
+                lang: "rust"
+                msg: LspOutgoing.RawJson("{}")
+            })
+            let _ = to_lsp.send(LspSupervisorCmd.Send {
+                lang: "rust"
+                msg: LspOutgoing.PullDiagnostics { uri: "file:///tmp/lib.rs" }
+            })
+            let _ = to_lsp.send(LspSupervisorCmd.Send {
+                lang: "rust"
+                msg: LspOutgoing.RequestCompletion { uri: "file:///tmp/lib.rs", line: 0, col_u16: 0 }
+            })
+            match from_lsp.recv()? {
+                LspEvent.RequestError { lang, message } => {
+                    assert lang == "rust"
+                    assert message.contains("Failed to spawn")
+                    assert message.contains("C-c l")
+                }
+                _ => assert false
+            }
+
+            let _ = to_lsp.send(LspSupervisorCmd.Shutdown)
+        }
+    }
+}
+
+test "Session suppresses RequestError for silent auto-complete but clears Requesting on manual C-c c" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("app.rs", "foo\n")?
+        let session = Session.new()
+        session.open_file("app.rs")?
+        let _ = session.drain_lsp_outbox()
+
+        // Type '.' after `foo` -> silent auto-completion queued; RequestError must NOT overwrite status message
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
+        let _ = session.drain_lsp_outbox()
+        assert !session.apply_lsp_event(LspEvent.RequestError {
+            lang: "rust"
+            message: "Failed to spawn rust-analyzer (C-c l to retry)"
+        })
+        assert session.message == ""
+
+        // Manual C-c c -> sets "Requesting completions...", then RequestError replaces it cleanly
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("c")))
+        assert session.message == "Requesting completions..."
+        assert session.apply_lsp_event(LspEvent.RequestError {
+            lang: "rust"
+            message: "Failed to spawn rust-analyzer (C-c l to retry)"
+        })
+        assert session.message.contains("Failed to spawn rust-analyzer")
+    }
+}

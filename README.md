@@ -49,21 +49,23 @@ blood build typo.main --release -o ./typo
 | `M-x` | Floating fuzzy command palette (with live keybinding badges & docs) |
 | `C-x` | Global prefix (2-column discoverable popup) |
 | `C-x C-f` / `C-x p f` / `C-x b` | Path file finder / `.gitignore`-aware project files / buffer switcher |
+| `C-x C-s` / `C-x C-w` / `C-x s` | Save buffer / Save buffer as... / Save all buffers |
 | `M-s g` / `M-s o` | Async parallel project grep / buffer Occur line filter |
-| `C-s` / `C-r` / `M-%` / `C-M-%` | Smart-case I-search & interactive literal/regex query-replace |
-| `M-s n` / `M-s m` / `M-s l` | Add cursor at next match / select regex matches / cursors per line |
-| `C-/` / `C-M-/` | Persistent Zstd undo / redo |
+| `C-s` / `C-r` / `M-%` (`M-s r`) / `C-M-%` (`M-s R`) | Smart-case I-search & interactive literal/regex query-replace |
+| `M-s n` / `M-s m` / `M-s l` / `M-s j` | Add cursor at next match / select regex matches / cursors per line / jump add cursor |
+| `C-/` / `M-_` (`C-M-/`) | Persistent Zstd undo / redo |
 | `M-;` / `M-q` / `M-^` / `M-]` | Comment DWIM / fill paragraph / join line / jump matching bracket |
 | `M-l` / `M-u` / `M-c` / `C-t` / `C-o` | Downcase / upcase / capitalize / transpose chars / open line |
 | `C-x (` / `C-x )` / `C-x e` | Record / stop / replay keyboard macro (press `e` to repeat) |
 | `C-x 2` / `3` / `0` / `1` / `o` | Horizontal split / vertical split / close / only / other pane |
-| `C-x p c` / `d` / `r` / `C-x \`` | `M-x compile` / compile in dir / recompile / next error (`C-c k` kills) |
-| `C-x p t` / `C-x p m` | Open integrated PTY terminal (`M-x term`) / toggle char & copy mode |
+| `C-x p c` / `d` / `r` / `k` / `e` / `s` | Compile / compile in dir / recompile / kill / errors picker / show `*compilation*` |
+| `C-x p t` / `T` / `m` / `K` | Open terminal / new terminal / toggle char & copy mode / kill terminal |
 | `C-x v s` / `d` / `l` / `m` / `]` / `[` | Git changed files / diff / commit log / 3-way merge / next & prev hunk |
 | `C-c c` / `h` / `d` / `a` / `f` / `r` / `l` | LSP complete / hover / diagnostics / code actions / format / rename / restart |
-| `M-.` / `M-,` / `M-g s` / `M-g w` / `M-g r` | Goto definition / jump back / doc symbols / workspace symbols / references |
+| `C-c t` (`w` `l` `c` `i` `r` `d` `p` `g` `a` `Tab` `t` `,` `R`) | Live Toggles & Settings submenu (wrap, line numbers, cursorline, guides, ruler, inline diags, auto-pairs, git gutter, auto-complete, tabs/spaces, theme, settings picker, reload) |
+| `M-.` / `M-,` / `M-g s` / `M-g w` / `M-g r` / `M-g e` / `E` | Goto definition / jump back / doc symbols / workspace symbols / references / next & prev compile error |
 | `C-c e` / `C-c E` / `C-M-h` / `C-M-a/e/n/p` | AST expand/shrink selection, select function, definition/sibling jumps |
-| `C-x t` / `C-x w` / `C-x ,` | Live Theme Picker (223 themes) / toggle soft wrap / open `config.toml` |
+| `C-x t` / `C-x .` / `C-x ,` | Live Theme Picker (223 themes) / Live Settings Picker / open `config.toml` |
 | `C-g` | Cancel popup, prompt, or macro / collapse multi-cursors |
 
 ---

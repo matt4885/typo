@@ -233,14 +233,14 @@ crash_recovery = true
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
 # shell = "/bin/bash"
-# Jump label alphabet used by `M-j` / `M-g j` (goto.word) and `M-s j` (goto.word-add-cursor):
+# Jump label alphabet used by `M-j` / `M-g j` (goto.word) and `M-s j` (cursor.jump-add):
 # Characters near the start are assigned to words closest to the cursor.
 # jump_label_alphabet = "jfkdlsaurieowpqnvmcxzghbty"
 
 [keys]
 # Override or add Emacs-style chords and prefix sequences to any command in M-x:
 # "C-c s" = "file.save"
-# "C-c t" = "editor.theme"
+# "C-c T" = "set.theme"
 # "C-c g" = "project.grep"
 
 # Optional custom language servers (Blood uses `blood lsp` automatically):
@@ -660,8 +660,12 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         cmd_names.push(c.name.clone())
     }
     for ov in config.key_overrides {
-        if !cmd_names.contains(ov.command) {
-            return match suggest_closest(ov.command, cmd_names, 3) {
+        if ov.command.starts_with("mode.") {
+            continue
+        }
+        let resolved = typo.core.resolve_command_alias(ov.command)
+        if !cmd_names.contains(resolved) {
+            return match suggest_closest(resolved, cmd_names, 3) {
                 .Some(hint) => .Some("Unknown key command '${ov.command}' — did you mean '${hint}'?")
                 .None => .Some("Unknown key command '${ov.command}' in [keys]")
             }
@@ -723,14 +727,15 @@ pub fn apply_key_overrides(mut km: typo.core.KeymapTrie, config: EditorConfig) {
     let cmds = typo.core.builtin_commands()
     for ov in config.key_overrides {
         if typo.core.parse_chord_sequence(ov.sequence) is .Some(seq) {
+            let resolved = typo.core.resolve_command_alias(ov.command)
             let title = for c in cmds {
-                if c.name == ov.command {
+                if c.name == resolved {
                     break c.title.clone()
                 }
             } else {
-                ov.command.clone()
+                resolved.clone()
             }
-            km.bind_sequence(seq.view_of(), ov.command.clone(), move title)
+            km.bind_sequence(seq.view_of(), move resolved, move title)
         }
     }
 }

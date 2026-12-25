@@ -11,6 +11,6 @@ git_gutter = true
 
 [keys]
 "C-c s" = "file.save"
-"C-c t" = "editor.theme"
+"C-c T" = "set.theme"
 "C-c g" = "project.grep"
 "C-c v" = "git.status"

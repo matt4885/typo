@@ -552,6 +552,14 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             true
         }
         LspEvent.RequestError { lang, message } => {
+            let req = std.mem.take(mut s.ui.pending_comp_req)
+            let is_auto_comp = match req {
+                .Some(r) => r.is_auto
+                .None => false
+            }
+            if is_auto_comp {
+                return false
+            }
             log_message(mut s, "LSP (${lang}): ${message}")
             s.rev = typo.core.Revision.next(s.rev)
             true
@@ -560,6 +568,7 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             if s.lsp_active_lang == lang {
                 s.lsp_active_lang = ""
             }
+            s.ui.pending_comp_req = .None
             log_message(mut s, "LSP (${lang}) stopped: ${reason}")
             s.rev = typo.core.Revision.next(s.rev)
             true

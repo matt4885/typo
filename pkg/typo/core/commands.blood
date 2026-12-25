@@ -7,29 +7,63 @@ pub struct CommandInfo {
     pub category: str
 }
 
+/// Resolve legacy command IDs to their canonical normalized names so user `[keys]` configs
+/// and extensions continue working seamlessly after command taxonomy cleanup.
+pub fn resolve_command_alias(name: str) -> str {
+    if name == "compile" {
+        "compile.run"
+    } else if name == "term" {
+        "term.open"
+    } else if name == "select.inside" {
+        "selection.inside"
+    } else if name == "select.around" {
+        "selection.around"
+    } else if name == "goto.word-add-cursor" {
+        "cursor.jump-add"
+    } else if name == "editor.theme" {
+        "set.theme"
+    } else if name == "view.toggle-soft-wrap" {
+        "set.soft-wrap"
+    } else if name == "view.toggle-cursorline" {
+        "set.cursorline"
+    } else if name == "view.toggle-indent-guides" {
+        "set.indent-guides"
+    } else if name == "view.toggle-ruler" {
+        "set.ruler"
+    } else if name == "view.cycle-inline-diagnostics" {
+        "set.inline-diagnostics"
+    } else if name == "edit.toggle-auto-pairs" {
+        "set.auto-pairs"
+    } else {
+        name.clone()
+    }
+}
+
 pub fn builtin_commands() -> Vec<CommandInfo> {
     let out: Vec<CommandInfo> = []
+
     // File & Project
     out.push(CommandInfo { name: "file.find", title: "Find file", doc: "Browse or create a file by path with live preview", category: "File" })
     out.push(CommandInfo { name: "file.save", title: "Save buffer", doc: "Write the current buffer to disk", category: "File" })
+    out.push(CommandInfo { name: "file.save-as", title: "Save buffer as...", doc: "Write the current buffer to a new file path", category: "File" })
     out.push(CommandInfo { name: "file.save-all", title: "Save all buffers", doc: "Write every modified file buffer to disk", category: "File" })
     out.push(CommandInfo { name: "project.find-file", title: "Find project file", doc: "Fuzzy-find any file in the workspace with preview", category: "Project" })
     out.push(CommandInfo { name: "project.grep", title: "Project grep", doc: "Search across workspace files with live preview", category: "Project" })
 
     // Compilation & CLI Commands
-    out.push(CommandInfo { name: "compile", title: "Compile (run command)", doc: "Run any CLI/shell command in the workspace and stream live output into *compilation* (C-x p c)", category: "Compile" })
-    out.push(CommandInfo { name: "compile.in-dir", title: "Compile in directory", doc: "Choose a working directory and run any CLI/shell command in *compilation* (C-x p d)", category: "Compile" })
-    out.push(CommandInfo { name: "compile.recompile", title: "Recompile", doc: "Re-run the last compile command in the same directory (C-x p r)", category: "Compile" })
-    out.push(CommandInfo { name: "compile.kill", title: "Kill compilation", doc: "Stop the currently running compilation process (C-c k)", category: "Compile" })
-    out.push(CommandInfo { name: "compile.next-error", title: "Next compilation error", doc: "Jump to the next file:line location parsed from *compilation* (C-x `)", category: "Compile" })
+    out.push(CommandInfo { name: "compile.run", title: "Compile (run command)", doc: "Run any CLI/shell command in the workspace and stream live output into *compilation*", category: "Compile" })
+    out.push(CommandInfo { name: "compile.in-dir", title: "Compile in directory", doc: "Choose a working directory and run any CLI/shell command in *compilation*", category: "Compile" })
+    out.push(CommandInfo { name: "compile.recompile", title: "Recompile", doc: "Re-run the last compile command in the same directory", category: "Compile" })
+    out.push(CommandInfo { name: "compile.kill", title: "Kill compilation", doc: "Stop the currently running compilation process", category: "Compile" })
+    out.push(CommandInfo { name: "compile.next-error", title: "Next compilation error", doc: "Jump to the next file:line location parsed from *compilation*", category: "Compile" })
     out.push(CommandInfo { name: "compile.prev-error", title: "Previous compilation error", doc: "Jump to the previous file:line location parsed from *compilation*", category: "Compile" })
     out.push(CommandInfo { name: "compile.errors", title: "Compilation errors picker", doc: "Fuzzy-browse all parsed error/warning locations in *compilation* with live preview", category: "Compile" })
     out.push(CommandInfo { name: "compile.show", title: "Show *compilation* buffer", doc: "Display or switch to the *compilation* output buffer", category: "Compile" })
 
     // Integrated Terminal (PTY + VT)
-    out.push(CommandInfo { name: "term", title: "Open terminal", doc: "Open or focus an integrated interactive PTY terminal pane (C-x p t)", category: "Terminal" })
+    out.push(CommandInfo { name: "term.open", title: "Open terminal", doc: "Open or focus an integrated interactive PTY terminal pane", category: "Terminal" })
     out.push(CommandInfo { name: "term.new", title: "New terminal", doc: "Spawn a new independent interactive PTY terminal pane", category: "Terminal" })
-    out.push(CommandInfo { name: "term.toggle-mode", title: "Toggle terminal char/line mode", doc: "Switch terminal between live interactive char mode and Emacs copy/search line mode (C-x p m)", category: "Terminal" })
+    out.push(CommandInfo { name: "term.toggle-mode", title: "Toggle terminal char/line mode", doc: "Switch terminal between live interactive char mode and Emacs copy/search line mode", category: "Terminal" })
     out.push(CommandInfo { name: "term.kill", title: "Kill terminal process", doc: "Terminate the active integrated terminal's shell process", category: "Terminal" })
 
     // Version Control (Git)
@@ -44,7 +78,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "buffer.switch", title: "Switch buffer", doc: "Fuzzy-switch open buffers with live preview", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.set-language", title: "Set language", doc: "Override syntax highlighting & language mode for the current buffer", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.revert", title: "Revert buffer", doc: "Reload the active buffer from disk, discarding unsaved edits", category: "Buffer" })
-    out.push(CommandInfo { name: "buffer.merge-external", title: "Merge external changes", doc: "3-way merge unsaved buffer edits with changes written on disk (C-x v m)", category: "Buffer" })
+    out.push(CommandInfo { name: "buffer.merge-external", title: "Merge external changes", doc: "3-way merge unsaved buffer edits with changes written on disk", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.recover", title: "Recover buffer snapshot", doc: "Restore unsaved crash-recovery snapshot for the active buffer", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.discard-recovery", title: "Discard recovery snapshot", doc: "Delete any saved crash-recovery snapshot for the active buffer", category: "Buffer" })
     out.push(CommandInfo { name: "buffer.kill", title: "Kill buffer", doc: "Close the current buffer", category: "Buffer" })
@@ -59,24 +93,24 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     // Search & Multi-Cursor
     out.push(CommandInfo { name: "search.forward", title: "Incremental search forward", doc: "Search forward interactively in the current buffer", category: "Search" })
     out.push(CommandInfo { name: "search.backward", title: "Incremental search backward", doc: "Search backward interactively in the current buffer", category: "Search" })
-    out.push(CommandInfo { name: "search.query-replace", title: "Query replace", doc: "Interactively search and replace text in region or from point (M-%)", category: "Search" })
-    out.push(CommandInfo { name: "search.query-replace-regex", title: "Query replace regexp", doc: "Interactively search and replace regex matches in region or from point (C-M-%)", category: "Search" })
+    out.push(CommandInfo { name: "search.query-replace", title: "Query replace", doc: "Interactively search and replace literal text in region or from point", category: "Search" })
+    out.push(CommandInfo { name: "search.query-replace-regex", title: "Query replace regexp", doc: "Interactively search and replace regex matches in region or from point", category: "Search" })
     out.push(CommandInfo { name: "search.occur", title: "Occur (buffer lines)", doc: "Fuzzy-filter lines in the current buffer with preview", category: "Search" })
     out.push(CommandInfo { name: "cursor.add-next-match", title: "Add cursor at next match", doc: "Spawn a new cursor on the next occurrence of word/selection", category: "Cursor" })
     out.push(CommandInfo { name: "cursor.select-regex", title: "Select regex matches", doc: "Spawn cursors on every regex match inside active region", category: "Cursor" })
     out.push(CommandInfo { name: "cursor.split-lines", title: "Split region into line cursors", doc: "Place one cursor on each line covered by active region", category: "Cursor" })
-    out.push(CommandInfo { name: "goto.word-add-cursor", title: "Jump to word (add cursor)", doc: "Display inline jump labels over visible words in the active pane and add a cursor at the chosen word (M-s j)", category: "Cursor" })
+    out.push(CommandInfo { name: "cursor.jump-add", title: "Jump to word (add cursor)", doc: "Display inline jump labels over visible words in the active pane and add a cursor at the chosen word", category: "Cursor" })
 
-    // Goto & Motion
-    out.push(CommandInfo { name: "goto.word", title: "Jump to word", doc: "Display inline jump labels over visible words across all split panes and jump to the chosen word (M-j / M-g j)", category: "Goto" })
+    // Goto & LSP
+    out.push(CommandInfo { name: "goto.word", title: "Jump to word", doc: "Display inline jump labels over visible words across all split panes and jump to the chosen word", category: "Goto" })
     out.push(CommandInfo { name: "goto.line", title: "Goto line", doc: "Jump cursor to a 1-based line number", category: "Goto" })
     out.push(CommandInfo { name: "lsp.hover", title: "Hover documentation", doc: "Show LSP type signature and docs under cursor", category: "LSP" })
-    out.push(CommandInfo { name: "lsp.complete", title: "LSP completion", doc: "Open floating LSP completion popup with doc preview (C-c c / M-/)", category: "LSP" })
-    out.push(CommandInfo { name: "lsp.rename", title: "Rename symbol", doc: "Rename symbol under cursor across workspace files via LSP (C-c r)", category: "LSP" })
-    out.push(CommandInfo { name: "lsp.code-actions", title: "Code actions", doc: "Browse and apply LSP quickfixes and refactors at cursor (C-c a)", category: "LSP" })
-    out.push(CommandInfo { name: "lsp.format", title: "Format buffer", doc: "Format the active buffer using the LSP formatter (C-c f)", category: "LSP" })
-    out.push(CommandInfo { name: "lsp.definition", title: "Goto definition", doc: "Jump to symbol definition via LSP (M-. / M-g d)", category: "LSP" })
-    out.push(CommandInfo { name: "lsp.jump-back", title: "Jump back", doc: "Return to previous location before goto definition/symbol (M-, / M-g b)", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.complete", title: "LSP completion", doc: "Open floating LSP completion popup with doc preview", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.rename", title: "Rename symbol", doc: "Rename symbol under cursor across workspace files via LSP", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.code-actions", title: "Code actions", doc: "Browse and apply LSP quickfixes and refactors at cursor", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.format", title: "Format buffer", doc: "Format the active buffer using the LSP formatter", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.definition", title: "Goto definition", doc: "Jump to symbol definition via LSP", category: "LSP" })
+    out.push(CommandInfo { name: "lsp.jump-back", title: "Jump back", doc: "Return to previous location before goto definition/symbol", category: "LSP" })
     out.push(CommandInfo { name: "lsp.references", title: "Find references", doc: "Browse all LSP references to symbol under cursor with preview", category: "LSP" })
     out.push(CommandInfo { name: "lsp.document-symbols", title: "Document symbols", doc: "Fuzzy-jump to any symbol in the current buffer with preview", category: "LSP" })
     out.push(CommandInfo { name: "lsp.workspace-symbols", title: "Workspace symbols", doc: "Search symbols across the entire workspace via LSP", category: "LSP" })
@@ -84,19 +118,36 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "lsp.next-diagnostic", title: "Next diagnostic", doc: "Jump to the next LSP diagnostic in the current buffer", category: "LSP" })
     out.push(CommandInfo { name: "lsp.prev-diagnostic", title: "Previous diagnostic", doc: "Jump to the previous LSP diagnostic in the current buffer", category: "LSP" })
     out.push(CommandInfo { name: "lsp.restart", title: "Restart LSP server", doc: "Restart the language server for the active workspace", category: "LSP" })
+
+    // Motion & View
+    out.push(CommandInfo { name: "cursor.char-forward", title: "Forward character", doc: "Move cursor forward by one grapheme", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.char-backward", title: "Backward character", doc: "Move cursor backward by one grapheme", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.line-down", title: "Next line", doc: "Move cursor down one line, preserving sticky column", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.line-up", title: "Previous line", doc: "Move cursor up one line, preserving sticky column", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.line-start", title: "Start of line", doc: "Move cursor to the beginning of the current line", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.line-end", title: "End of line", doc: "Move cursor to the end of the current line", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.word-forward", title: "Forward word", doc: "Move cursor forward to the end of the next word", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.word-backward", title: "Backward word", doc: "Move cursor backward to the start of the previous word", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.page-down", title: "Page down", doc: "Move cursor down by one viewport page", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.page-up", title: "Page up", doc: "Move cursor up by one viewport page", category: "Motion" })
     out.push(CommandInfo { name: "cursor.sentence-backward", title: "Backward sentence", doc: "Move backward to the start of the current or previous sentence", category: "Motion" })
     out.push(CommandInfo { name: "cursor.sentence-forward", title: "Forward sentence", doc: "Move forward to the end of the current or next sentence", category: "Motion" })
     out.push(CommandInfo { name: "cursor.paragraph-backward", title: "Backward paragraph", doc: "Move backward to the previous paragraph boundary", category: "Motion" })
     out.push(CommandInfo { name: "cursor.paragraph-forward", title: "Forward paragraph", doc: "Move forward to the next paragraph boundary", category: "Motion" })
     out.push(CommandInfo { name: "cursor.back-to-indentation", title: "Back to indentation", doc: "Move cursor to the first non-whitespace character on the current line", category: "Motion" })
-    out.push(CommandInfo { name: "cursor.match-bracket", title: "Jump to matching bracket", doc: "Jump cursor between matching (), [], or {} delimiters (M-])", category: "Motion" })
+    out.push(CommandInfo { name: "cursor.match-bracket", title: "Jump to matching bracket", doc: "Jump cursor between matching (), [], or {} delimiters", category: "Motion" })
     out.push(CommandInfo { name: "cursor.window-line-cycle", title: "Move to window line", doc: "Cycle cursor between center, top, and bottom of the viewport without scrolling", category: "Motion" })
     out.push(CommandInfo { name: "cursor.buffer-start", title: "Start of buffer", doc: "Jump to the beginning of the buffer", category: "Motion" })
     out.push(CommandInfo { name: "cursor.buffer-end", title: "End of buffer", doc: "Jump to the end of the buffer", category: "Motion" })
     out.push(CommandInfo { name: "view.recenter", title: "Recenter viewport", doc: "Cycle cursor line between center, top, and bottom", category: "View" })
-    out.push(CommandInfo { name: "view.toggle-soft-wrap", title: "Toggle soft line wrap", doc: "Toggle soft wrapping of long lines at the pane width", category: "View" })
 
     // Editing & Kill Ring
+    out.push(CommandInfo { name: "edit.newline", title: "Insert newline (auto-indent)", doc: "Insert a newline with smart indentation (or jump to error in *compilation*)", category: "Edit" })
+    out.push(CommandInfo { name: "edit.tab", title: "Insert tab / indent", doc: "Insert tab/spaces at cursor or indent multi-line selection", category: "Edit" })
+    out.push(CommandInfo { name: "edit.delete-backward", title: "Delete backward", doc: "Delete grapheme (or empty auto-pair) before cursor", category: "Edit" })
+    out.push(CommandInfo { name: "edit.delete-forward", title: "Delete forward", doc: "Delete grapheme under/after cursor", category: "Edit" })
+    out.push(CommandInfo { name: "edit.kill-word-forward", title: "Kill word forward", doc: "Kill from point to the end of the next word into the kill ring", category: "Edit" })
+    out.push(CommandInfo { name: "edit.kill-word-backward", title: "Kill word backward", doc: "Kill from point to the start of the previous word into the kill ring", category: "Edit" })
     out.push(CommandInfo { name: "edit.undo", title: "Undo", doc: "Step backward in the buffer undo tree", category: "Edit" })
     out.push(CommandInfo { name: "edit.redo", title: "Redo", doc: "Step forward along the active undo branch", category: "Edit" })
     out.push(CommandInfo { name: "edit.kill-line", title: "Kill line", doc: "Kill from point to end of line", category: "Edit" })
@@ -104,62 +155,80 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "edit.copy-region", title: "Copy region", doc: "Copy active region into the kill ring", category: "Edit" })
     out.push(CommandInfo { name: "edit.yank", title: "Yank", doc: "Paste the latest entry from the kill ring", category: "Edit" })
     out.push(CommandInfo { name: "edit.yank-picker", title: "Kill ring picker", doc: "Browse and preview the kill ring before yanking", category: "Edit" })
-    out.push(CommandInfo { name: "edit.comment-dwim", title: "Comment / uncomment (DWIM)", doc: "Toggle language-aware line or region comments (M-;)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.fill-paragraph", title: "Fill paragraph", doc: "Reflow current paragraph or comment block to fill_column (M-q)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.join-line", title: "Join line (delete-indentation)", doc: "Join the current line onto the previous line with single-space normalization (M-^)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.downcase-word", title: "Downcase word / region", doc: "Convert active region or word at point to lowercase (M-l)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.upcase-word", title: "Upcase word / region", doc: "Convert active region or word at point to uppercase (M-u)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.capitalize-word", title: "Capitalize word / region", doc: "Capitalize active region or word at point (M-c)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.transpose-chars", title: "Transpose characters", doc: "Swap the two graphemes around point (C-t)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.open-line", title: "Open line", doc: "Insert a newline after point without moving the cursor (C-o)", category: "Edit" })
+    out.push(CommandInfo { name: "edit.comment-dwim", title: "Comment / uncomment (DWIM)", doc: "Toggle language-aware line or region comments", category: "Edit" })
+    out.push(CommandInfo { name: "edit.fill-paragraph", title: "Fill paragraph", doc: "Reflow current paragraph or comment block to fill_column", category: "Edit" })
+    out.push(CommandInfo { name: "edit.join-line", title: "Join line (delete-indentation)", doc: "Join the current line onto the previous line with single-space normalization", category: "Edit" })
+    out.push(CommandInfo { name: "edit.downcase-word", title: "Downcase word / region", doc: "Convert active region or word at point to lowercase", category: "Edit" })
+    out.push(CommandInfo { name: "edit.upcase-word", title: "Upcase word / region", doc: "Convert active region or word at point to uppercase", category: "Edit" })
+    out.push(CommandInfo { name: "edit.capitalize-word", title: "Capitalize word / region", doc: "Capitalize active region or word at point", category: "Edit" })
+    out.push(CommandInfo { name: "edit.transpose-chars", title: "Transpose characters", doc: "Swap the two graphemes around point", category: "Edit" })
+    out.push(CommandInfo { name: "edit.open-line", title: "Open line", doc: "Insert a newline after point without moving the cursor", category: "Edit" })
     out.push(CommandInfo { name: "edit.duplicate-line", title: "Duplicate line / region", doc: "Duplicate the active region or current line(s) below", category: "Edit" })
     out.push(CommandInfo { name: "edit.sort-lines", title: "Sort lines", doc: "Sort lines lexicographically in the active region (or whole buffer)", category: "Edit" })
     out.push(CommandInfo { name: "edit.reverse-lines", title: "Reverse lines", doc: "Reverse line order in the active region (or whole buffer)", category: "Edit" })
     out.push(CommandInfo { name: "edit.delete-duplicate-lines", title: "Delete duplicate lines", doc: "Remove duplicate lines in the active region (or buffer), preserving first occurrence", category: "Edit" })
     out.push(CommandInfo { name: "edit.delete-trailing-whitespace", title: "Delete trailing whitespace", doc: "Strip trailing spaces and tabs in the active region (or whole buffer)", category: "Edit" })
     out.push(CommandInfo { name: "edit.align-regexp", title: "Align regexp", doc: "Align lines vertically at the first match of a regex/delimiter", category: "Edit" })
-    out.push(CommandInfo { name: "edit.indent-region", title: "Indent lines / region", doc: "Shift selected lines or current line right by one indent level (C-c > / Tab)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.dedent-region", title: "Dedent lines / region", doc: "Shift selected lines or current line left by one indent level (C-c <)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.shell-pipe", title: "Shell command on region (pipe)", doc: "Pipe each selection (or current line) through a shell command and replace in place (M-|)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.shell-insert", title: "Insert shell command output", doc: "Run a shell command and insert its stdout at cursor(s) (M-!)", category: "Edit" })
-    out.push(CommandInfo { name: "edit.toggle-auto-pairs", title: "Toggle auto-pairs", doc: "Enable or disable smart auto-closing brackets and quotes for this session", category: "Edit" })
-    out.push(CommandInfo { name: "view.toggle-cursorline", title: "Toggle cursorline highlight", doc: "Enable or disable subtle background highlight on the active cursor line", category: "View" })
-    out.push(CommandInfo { name: "view.toggle-indent-guides", title: "Toggle indent guides", doc: "Enable or disable subtle vertical indentation guide bars", category: "View" })
-    out.push(CommandInfo { name: "view.toggle-ruler", title: "Toggle column ruler", doc: "Toggle vertical column ruler at fill_column (default 80)", category: "View" })
-    out.push(CommandInfo { name: "view.cycle-inline-diagnostics", title: "Cycle inline diagnostics", doc: "Cycle inline end-of-line LSP diagnostics between cursor-line, all, and none", category: "View" })
-    out.push(CommandInfo { name: "macro.start", title: "Start keyboard macro", doc: "Begin recording keystrokes into a keyboard macro (C-x ()", category: "Macro" })
-    out.push(CommandInfo { name: "macro.stop", title: "End keyboard macro", doc: "Stop recording the active keyboard macro (C-x ))", category: "Macro" })
-    out.push(CommandInfo { name: "macro.call-last", title: "Call last keyboard macro", doc: "Replay the last recorded keyboard macro; press e to repeat (C-x e)", category: "Macro" })
+    out.push(CommandInfo { name: "edit.indent-region", title: "Indent lines / region", doc: "Shift selected lines or current line right by one indent level", category: "Edit" })
+    out.push(CommandInfo { name: "edit.dedent-region", title: "Dedent lines / region", doc: "Shift selected lines or current line left by one indent level", category: "Edit" })
+    out.push(CommandInfo { name: "edit.shell-pipe", title: "Shell command on region (pipe)", doc: "Pipe each selection (or current line) through a shell command and replace in place", category: "Edit" })
+    out.push(CommandInfo { name: "edit.shell-insert", title: "Insert shell command output", doc: "Run a shell command and insert its stdout at cursor(s)", category: "Edit" })
+
+    // Live Settings (session-only; edit C-x , config.toml to persist)
+    out.push(CommandInfo { name: "config.settings", title: "Settings (live session editor)", doc: "Browse and adjust all [editor] settings interactively for this session", category: "Settings" })
+    out.push(CommandInfo { name: "set.theme", title: "Select color theme", doc: "Preview and switch editor color themes for this session", category: "Settings" })
+    out.push(CommandInfo { name: "set.soft-wrap", title: "Toggle soft line wrap", doc: "Toggle soft wrapping of long lines at the pane width for this session", category: "Settings" })
+    out.push(CommandInfo { name: "set.line-numbers", title: "Cycle line numbers", doc: "Cycle line number gutter between absolute, relative, and none for this session", category: "Settings" })
+    out.push(CommandInfo { name: "set.cursorline", title: "Toggle cursorline highlight", doc: "Enable or disable subtle background highlight on the active cursor line", category: "Settings" })
+    out.push(CommandInfo { name: "set.indent-guides", title: "Toggle indent guides", doc: "Enable or disable subtle vertical indentation guide bars", category: "Settings" })
+    out.push(CommandInfo { name: "set.ruler", title: "Toggle column ruler", doc: "Toggle vertical column ruler at fill_column (or 80)", category: "Settings" })
+    out.push(CommandInfo { name: "set.ruler-column", title: "Set column ruler", doc: "Set vertical column ruler position (0 disables, 1-300)", category: "Settings" })
+    out.push(CommandInfo { name: "set.inline-diagnostics", title: "Cycle inline diagnostics", doc: "Cycle inline end-of-line LSP diagnostics between cursor-line, all, and none", category: "Settings" })
+    out.push(CommandInfo { name: "set.git-gutter", title: "Toggle Git gutter", doc: "Show or hide Git added/modified/deleted gutter markers", category: "Settings" })
+    out.push(CommandInfo { name: "set.auto-pairs", title: "Toggle auto-pairs", doc: "Enable or disable smart auto-closing brackets and quotes for this session", category: "Settings" })
+    out.push(CommandInfo { name: "set.auto-complete", title: "Toggle LSP auto-complete", doc: "Enable or disable automatic LSP completion popups while typing", category: "Settings" })
+    out.push(CommandInfo { name: "set.auto-complete-min-chars", title: "Set auto-complete min chars", doc: "Set minimum identifier characters before auto-triggering LSP completion (0-16)", category: "Settings" })
+    out.push(CommandInfo { name: "set.use-tabs", title: "Toggle tabs vs spaces", doc: "Switch between literal tab characters and spaces for indentation", category: "Settings" })
+    out.push(CommandInfo { name: "set.tab-width", title: "Set tab width", doc: "Set indentation and tab stop width (1-16 columns)", category: "Settings" })
+    out.push(CommandInfo { name: "set.fill-column", title: "Set fill column", doc: "Set paragraph reflow column width used by fill-paragraph (20-240)", category: "Settings" })
+    out.push(CommandInfo { name: "set.scrolloff", title: "Set scrolloff margin", doc: "Set minimum context lines kept above and below the cursor (0-20)", category: "Settings" })
+    out.push(CommandInfo { name: "set.scroll-lines", title: "Set mouse scroll lines", doc: "Set lines scrolled per mouse wheel tick (1-20)", category: "Settings" })
+
+    // Macros
+    out.push(CommandInfo { name: "macro.start", title: "Start keyboard macro", doc: "Begin recording keystrokes into a keyboard macro", category: "Macro" })
+    out.push(CommandInfo { name: "macro.stop", title: "End keyboard macro", doc: "Stop recording the active keyboard macro", category: "Macro" })
+    out.push(CommandInfo { name: "macro.call-last", title: "Call last keyboard macro", doc: "Replay the last recorded keyboard macro; press e to repeat", category: "Macro" })
+
+    // Selection & Text Objects
     out.push(CommandInfo { name: "selection.toggle-mark", title: "Set / toggle mark", doc: "Activate or deactivate region selection", category: "Selection" })
     out.push(CommandInfo { name: "selection.swap-point-mark", title: "Swap point & mark", doc: "Exchange anchor and head on all cursors", category: "Selection" })
     out.push(CommandInfo { name: "selection.select-all", title: "Select whole buffer", doc: "Select all text in the active buffer", category: "Selection" })
-    out.push(CommandInfo { name: "select.inside", title: "Select inside text object", doc: "Select inside word (w/W), paragraph (p), function (f), brackets, quotes, or nearest pair (m) (C-c m i)", category: "Selection" })
-    out.push(CommandInfo { name: "select.around", title: "Select around text object", doc: "Select around word (w/W), paragraph (p), function (f), brackets, quotes, or nearest pair (m) (C-c m a)", category: "Selection" })
+    out.push(CommandInfo { name: "selection.inside", title: "Select inside text object", doc: "Select inside word (w/W), paragraph (p), function (f), brackets, quotes, or nearest pair (m)", category: "Selection" })
+    out.push(CommandInfo { name: "selection.around", title: "Select around text object", doc: "Select around word (w/W), paragraph (p), function (f), brackets, quotes, or nearest pair (m)", category: "Selection" })
 
     // Surround
-    out.push(CommandInfo { name: "surround.add", title: "Surround add delimiter", doc: "Wrap active selection(s) (or word under cursor) in matching delimiter pair (C-c m s)", category: "Edit" })
-    out.push(CommandInfo { name: "surround.delete", title: "Surround delete delimiter", doc: "Delete nearest enclosing delimiter pair around cursor(s); use m for nearest auto pair (C-c m d)", category: "Edit" })
-    out.push(CommandInfo { name: "surround.replace", title: "Surround replace delimiter", doc: "Replace nearest enclosing delimiter pair with a new pair across cursor(s) (C-c m r)", category: "Edit" })
+    out.push(CommandInfo { name: "surround.add", title: "Surround add delimiter", doc: "Wrap active selection(s) (or word under cursor) in matching delimiter pair", category: "Edit" })
+    out.push(CommandInfo { name: "surround.delete", title: "Surround delete delimiter", doc: "Delete nearest enclosing delimiter pair around cursor(s); use m for nearest auto pair", category: "Edit" })
+    out.push(CommandInfo { name: "surround.replace", title: "Surround replace delimiter", doc: "Replace nearest enclosing delimiter pair with a new pair across cursor(s)", category: "Edit" })
 
     // Bookmarks & Named Registers
-    out.push(CommandInfo { name: "register.save-point", title: "Save point to register / bookmark", doc: "Bookmark current buffer/file position into a single-key register (C-x r Space / C-x r m)", category: "Registers" })
-    out.push(CommandInfo { name: "register.jump", title: "Jump to register / bookmark", doc: "Jump to a bookmarked buffer/file position (pushes onto M-, jump-back stack) (C-x r j)", category: "Registers" })
-    out.push(CommandInfo { name: "register.copy-text", title: "Copy region to register", doc: "Store active selection(s) or current line into a named text register (C-x r s)", category: "Registers" })
-    out.push(CommandInfo { name: "register.insert-text", title: "Insert text from register", doc: "Insert a named text register at cursor(s) as one undoable edit (C-x r i)", category: "Registers" })
-    out.push(CommandInfo { name: "register.list", title: "Bookmarks & registers picker", doc: "Browse all saved bookmarks and named text registers with live preview (C-x r l)", category: "Registers" })
+    out.push(CommandInfo { name: "register.save-point", title: "Save point to register / bookmark", doc: "Bookmark current buffer/file position into a single-key register", category: "Registers" })
+    out.push(CommandInfo { name: "register.jump", title: "Jump to register / bookmark", doc: "Jump to a bookmarked buffer/file position (pushes onto jump-back stack)", category: "Registers" })
+    out.push(CommandInfo { name: "register.copy-text", title: "Copy region to register", doc: "Store active selection(s) or current line into a named text register", category: "Registers" })
+    out.push(CommandInfo { name: "register.insert-text", title: "Insert text from register", doc: "Insert a named text register at cursor(s) as one undoable edit", category: "Registers" })
+    out.push(CommandInfo { name: "register.list", title: "Bookmarks & registers picker", doc: "Browse all saved bookmarks and named text registers with live preview", category: "Registers" })
 
     // AST / Tree-sitter Structural Navigation & Text Objects
-    out.push(CommandInfo { name: "ast.expand-selection", title: "Expand selection to AST node", doc: "Expand selection to the enclosing AST / Tree-sitter syntax node (C-c e)", category: "AST" })
-    out.push(CommandInfo { name: "ast.shrink-selection", title: "Shrink AST selection", doc: "Shrink selection back to the previous or child AST syntax node (C-c E)", category: "AST" })
-    out.push(CommandInfo { name: "ast.select-function", title: "Select enclosing function/struct", doc: "Select the enclosing function, struct, enum, class, or block AST node (C-M-h)", category: "AST" })
-    out.push(CommandInfo { name: "ast.next-definition", title: "Next function/struct (AST)", doc: "Jump to the next function, struct, enum, trait, impl, or class definition (C-M-e)", category: "AST" })
-    out.push(CommandInfo { name: "ast.prev-definition", title: "Previous function/struct (AST)", doc: "Jump to the previous function, struct, enum, trait, impl, or class definition (C-M-a)", category: "AST" })
-    out.push(CommandInfo { name: "ast.next-sibling", title: "Next AST sibling", doc: "Move or select the next sibling AST syntax node (C-M-n)", category: "AST" })
-    out.push(CommandInfo { name: "ast.prev-sibling", title: "Previous AST sibling", doc: "Move or select the previous sibling AST syntax node (C-M-p)", category: "AST" })
+    out.push(CommandInfo { name: "ast.expand-selection", title: "Expand selection to AST node", doc: "Expand selection to the enclosing AST / Tree-sitter syntax node", category: "AST" })
+    out.push(CommandInfo { name: "ast.shrink-selection", title: "Shrink AST selection", doc: "Shrink selection back to the previous or child AST syntax node", category: "AST" })
+    out.push(CommandInfo { name: "ast.select-function", title: "Select enclosing function/struct", doc: "Select the enclosing function, struct, enum, class, or block AST node", category: "AST" })
+    out.push(CommandInfo { name: "ast.next-definition", title: "Next function/struct (AST)", doc: "Jump to the next function, struct, enum, trait, impl, or class definition", category: "AST" })
+    out.push(CommandInfo { name: "ast.prev-definition", title: "Previous function/struct (AST)", doc: "Jump to the previous function, struct, enum, trait, impl, or class definition", category: "AST" })
+    out.push(CommandInfo { name: "ast.next-sibling", title: "Next AST sibling", doc: "Move or select the next sibling AST syntax node", category: "AST" })
+    out.push(CommandInfo { name: "ast.prev-sibling", title: "Previous AST sibling", doc: "Move or select the previous sibling AST syntax node", category: "AST" })
 
-    // Editor
+    // Editor & Config
     out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })
-    out.push(CommandInfo { name: "editor.theme", title: "Select color theme", doc: "Preview and switch editor color themes for this session", category: "Editor" })
     out.push(CommandInfo { name: "config.open", title: "Open config", doc: "Open ~/.config/typo/config.toml (creates default template if missing)", category: "Config" })
     out.push(CommandInfo { name: "config.reload", title: "Reload config", doc: "Reload user and project TOML configuration live", category: "Config" })
     out.push(CommandInfo { name: "editor.quit-action", title: "Cancel / quit mode", doc: "Dismiss popups/pickers or collapse multi-cursors", category: "Editor" })

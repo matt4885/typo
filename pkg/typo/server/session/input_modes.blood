@@ -443,24 +443,53 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     if raw_target.is_empty() {
                         s.message = "Save cancelled"
                     } else {
-                        let norm = normalize_file_path(raw_target)
                         let bidx = s.active_buffer_index()
-                        s.buffers[bidx].name = norm.clone()
-                        s.buffers[bidx].path = .Some(move norm)
-                        let _ = s.save_buffer_at(bidx)
+                        if s.buffers[bidx].read_only {
+                            log_message(mut s, "Buffer ${s.buffers[bidx].name} is read-only")
+                        } else {
+                            let norm = normalize_file_path(raw_target)
+                            let bid = s.buffers[bidx].id
+                            let old_name = s.buffers[bidx].name.clone()
+                            let old_path: Option<str> = match s.buffers[bidx].path {
+                                .Some(p) => .Some(p.clone())
+                                .None => .None
+                            }
+                            let path_changed = match old_path {
+                                .Some(op) => op != norm
+                                .None => true
+                            }
+                            let prev_meta: Option<(u64, i64)> = if path_changed {
+                                let _ = s.external_warned_meta.remove(bid.raw)
+                                s.git_ctx.evict_buffer(bid.raw)
+                                s.disk_meta.remove(bid.raw)
+                            } else {
+                                .None
+                            }
+                            s.buffers[bidx].name = norm.clone()
+                            s.buffers[bidx].path = .Some(move norm)
+                            let saved = s.save_buffer_at(bidx)
+                            if !saved {
+                                s.buffers[bidx].name = move old_name
+                                s.buffers[bidx].path = move old_path
+                                if prev_meta is .Some(m) {
+                                    s.disk_meta.insert(bid.raw, m)
+                                }
+                            }
+                        }
                     }
                 }
                 PromptKind.WorkspaceSymbol => {
-                    let lang = if !s.lsp_active_lang.is_empty() {
-                        s.lsp_active_lang.clone()
+                    let lang = workspace_symbol_lsp_lang(s)
+                    if s.config.lsp_for_lang(lang).is_none() {
+                        s.message = "No LSP configured for ${lang}"
                     } else {
-                        buffer_language(s.buffers[s.active_buffer_index()]).mode_name
+                        s.ui.pending_comp_req = .None
+                        s.lsp_outbox.push(LspDocSync.RequestWorkspaceSymbols {
+                            lang: move lang
+                            query: pr.input.trim()
+                        })
+                        s.message = "Searching workspace symbols..."
                     }
-                    s.lsp_outbox.push(LspDocSync.RequestWorkspaceSymbols {
-                        lang: move lang
-                        query: pr.input.trim()
-                    })
-                    s.message = "Searching workspace symbols..."
                 }
                 PromptKind.RenameSymbol => {
                     let new_name = pr.input.trim()
@@ -469,21 +498,19 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     } else {
                         let pidx = s.layout.active_index()
                         let bidx = s.active_buffer_index()
-                        if s.buffers[bidx].path is .Some(p) {
+                        if require_buffer_lsp(mut s, bidx, "Rename requires a file buffer") is .Some((lang, p)) {
                             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-                            let lang = buffer_language(s.buffers[bidx]).mode_name
                             let head = s.layout.panes[pidx].selections.primary_sel().head
                             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+                            s.ui.pending_comp_req = .None
                             s.lsp_outbox.push(LspDocSync.RequestRename {
                                 lang: move lang
-                                path: p.clone()
+                                path: move p
                                 line: u16_pos.line
                                 col_u16: u16_pos.col
                                 new_name: new_name.clone()
                             })
                             s.message = "Renaming to '${new_name}'..."
-                        } else {
-                            s.message = "Rename requires a file buffer"
                         }
                     }
                 }
@@ -525,6 +552,9 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 }
                 PromptKind.ShellInsert => {
                     queue_shell_pipe(mut s, pr.input, true)
+                }
+                PromptKind.SetSetting => {
+                    apply_setting_prompt_value(mut s, pr.setting_key, pr.input)
                 }
             }
         }

@@ -213,7 +213,7 @@ pub struct PrefixHintEntry {
 }
 
 pub enum KeyBinding {
-    Command { name: str, title: str }
+    Command { name: str, title: str, hidden: bool = false }
     Prefix { title: str, children: std.OrderedMap<KeyEvent, KeyBinding> }
 }
 
@@ -232,7 +232,11 @@ pub fn KeymapTrie.new() -> KeymapTrie {
 }
 
 pub fn KeymapTrie.bind(mut km: KeymapTrie, key: KeyEvent, move name: str, move title: str) {
-    km.root.insert(key, KeyBinding.Command { name: move name, title: move title })
+    km.root.insert(key, KeyBinding.Command { name: move name, title: move title, hidden: false })
+}
+
+pub fn KeymapTrie.bind_hidden(mut km: KeymapTrie, key: KeyEvent, move name: str, move title: str) {
+    km.root.insert(key, KeyBinding.Command { name: move name, title: move title, hidden: true })
 }
 
 pub fn KeymapTrie.bind_prefix(
@@ -256,7 +260,7 @@ priv fn bind_in_map(
     }
     let key = trail[idx]
     if idx + 1 == trail.len() {
-        map.insert(key, KeyBinding.Command { name: move name, title: move title })
+        map.insert(key, KeyBinding.Command { name: move name, title: move title, hidden: false })
         return
     }
     let existing = map.remove(key)
@@ -282,12 +286,14 @@ priv fn collect_hints(children: std.OrderedMap<KeyEvent, KeyBinding>) -> Vec<Pre
     let hints: Vec<PrefixHintEntry> = []
     children.for_each { k, v =>
         match v {
-            KeyBinding.Command { name: _, title } => {
-                hints.push(PrefixHintEntry {
-                    chord: k.format_label()
-                    title: title.clone()
-                    is_prefix: false
-                })
+            KeyBinding.Command { name: _, title, hidden } => {
+                if !hidden {
+                    hints.push(PrefixHintEntry {
+                        chord: k.format_label()
+                        title: title.clone()
+                        is_prefix: false
+                    })
+                }
             }
             KeyBinding.Prefix { title, children: _ } => {
                 hints.push(PrefixHintEntry {
@@ -316,7 +322,7 @@ priv fn resolve_in(
         .Some(binding) => {
             if idx + 1 == trail.len() {
                 match binding {
-                    KeyBinding.Command { name, title } => {
+                    KeyBinding.Command { name, title, hidden: _ } => {
                         .Command { name: name.clone(), title: title.clone() }
                     }
                     KeyBinding.Prefix { title, children } => {
@@ -326,7 +332,7 @@ priv fn resolve_in(
             } else {
                 match binding {
                     KeyBinding.Prefix { title: _, children } => resolve_in(children, trail, idx + 1)
-                    KeyBinding.Command { name: _, title: _ } => .Unbound
+                    KeyBinding.Command { name: _, title: _, hidden: _ } => .Unbound
                 }
             }
         }
@@ -337,41 +343,60 @@ pub fn KeymapTrie.resolve(km: KeymapTrie, trail: [KeyEvent]) -> KeyLookup {
     resolve_in(km.root, trail, 0)
 }
 
-priv fn find_binding_in(
+priv fn binding_rank(depth: u64, hidden: bool, ev: KeyEvent) -> u64 {
+    let hidden_pen: u64 = if hidden { 10000 } else { 0 }
+    let depth_pen: u64 = depth * 100
+    let key_pen: u64 = if depth == 1 {
+        match ev.code {
+            KeyCode.Left | KeyCode.Right | KeyCode.Up | KeyCode.Down
+            | KeyCode.Home | KeyCode.End | KeyCode.PageUp | KeyCode.PageDown => 30
+            _ => 0
+        }
+    } else {
+        0
+    }
+    hidden_pen + depth_pen + key_pen
+}
+
+priv fn find_best_binding_in(
     map: std.OrderedMap<KeyEvent, KeyBinding>,
     prefix_str: str,
-    target_cmd: str,
-    mut out: Option<str>,
+    depth: u64,
+    target_canonical: str,
+    mut best_label: Option<str>,
+    mut best_rank: u64,
 ) {
-    if out.is_some() {
-        return
-    }
     map.for_each { k, v =>
-        if out.is_none() {
-            let label = if prefix_str.is_empty() {
-                k.format_label()
-            } else {
-                "${prefix_str} ${k.format_label()}"
-            }
-            match v {
-                KeyBinding.Command { name, title: _ } => {
-                    if name == target_cmd {
-                        out = .Some(move label)
+        let label = if prefix_str.is_empty() {
+            k.format_label()
+        } else {
+            "${prefix_str} ${k.format_label()}"
+        }
+        match v {
+            KeyBinding.Command { name, title: _, hidden } => {
+                if resolve_command_alias(name) == target_canonical {
+                    let rank = binding_rank(depth, hidden, k)
+                    if best_label.is_none() || rank < best_rank {
+                        best_rank = rank
+                        best_label = .Some(move label)
                     }
                 }
-                KeyBinding.Prefix { title: _, children } => {
-                    find_binding_in(children, label, target_cmd, mut out)
-                }
+            }
+            KeyBinding.Prefix { title: _, children } => {
+                find_best_binding_in(children, label, depth + 1, target_canonical, mut best_label, mut best_rank)
             }
         }
     }
 }
 
-/// Find the primary key sequence bound to `command_name` (used to annotate `M-x`).
+/// Find the primary (shortest, non-hidden, canonical) key sequence bound to `command_name`
+/// (resolving legacy command aliases; used to annotate `M-x`).
 pub fn KeymapTrie.binding_for_command(km: KeymapTrie, command_name: str) -> Option<str> {
-    let out: Option<str> = .None
-    find_binding_in(km.root, "", command_name, mut out)
-    out
+    let target_canonical = resolve_command_alias(command_name)
+    let best_label: Option<str> = .None
+    let best_rank: u64 = 1000000
+    find_best_binding_in(km.root, "", 1, target_canonical, mut best_label, mut best_rank)
+    best_label
 }
 
 /// Pure Emacs default keymap with Helix-discoverable prefixes and nested submenus.
@@ -437,9 +462,10 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.ctrl_ch("y"), "edit.yank", "Yank")
     km.bind(KeyEvent.meta_ch("y"), "edit.yank-picker", "Kill ring picker")
     km.bind(KeyEvent.ctrl_ch("/"), "edit.undo", "Undo")
-    km.bind(KeyEvent.ctrl_ch("_"), "edit.undo", "Undo")
+    km.bind_hidden(KeyEvent.ctrl_ch("_"), "edit.undo", "Undo")
     km.bind(KeyEvent.ctrl_meta_ch("/"), "edit.redo", "Redo")
-    km.bind(KeyEvent.ctrl_meta_ch("_"), "edit.redo", "Redo")
+    km.bind(KeyEvent.meta_ch("_"), "edit.redo", "Redo")
+    km.bind_hidden(KeyEvent.ctrl_meta_ch("_"), "edit.redo", "Redo")
     km.bind(KeyEvent.meta_ch(";"), "edit.comment-dwim", "Comment / uncomment")
     km.bind(KeyEvent.meta_ch("q"), "edit.fill-paragraph", "Fill paragraph")
     km.bind(KeyEvent.meta_ch("^"), "edit.join-line", "Join line")
@@ -458,21 +484,26 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.meta_ch("."), "lsp.definition", "Goto definition")
     km.bind(KeyEvent.meta_ch(","), "lsp.jump-back", "Jump back")
     km.bind(KeyEvent.meta_ch("/"), "lsp.complete", "Complete at point")
-    km.bind(KeyEvent { code: .Tab, mods: KeyMods { meta: true } }, "lsp.complete", "Complete at point")
+    km.bind_hidden(KeyEvent { code: .Tab, mods: KeyMods { meta: true } }, "lsp.complete", "Complete at point")
     km.bind(KeyEvent.ctrl_ch("s"), "search.forward", "Search forward")
     km.bind(KeyEvent.ctrl_ch("r"), "search.backward", "Search backward")
     km.bind(KeyEvent.ctrl_ch("g"), "editor.quit-action", "Cancel / quit mode")
 
-    // Nested C-x p project submenu
+    // Nested C-x p Project, Compile & Terminal submenu
     let cxp = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cxp.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "project.find-file", title: "Find project file" })
     cxp.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "project.grep", title: "Project grep" })
     cxp.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
-    cxp.insert(KeyEvent.ch("c"), KeyBinding.Command { name: "compile", title: "Compile" })
+    cxp.insert(KeyEvent.ch("c"), KeyBinding.Command { name: "compile.run", title: "Compile" })
     cxp.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "compile.in-dir", title: "Compile in dir" })
     cxp.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "compile.recompile", title: "Recompile" })
-    cxp.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "term", title: "Terminal" })
+    cxp.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
+    cxp.insert(KeyEvent.ch("e"), KeyBinding.Command { name: "compile.errors", title: "Compile errors" })
+    cxp.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "compile.show", title: "Show *compilation*" })
+    cxp.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "term.open", title: "Terminal" })
+    cxp.insert(KeyEvent.ch("T"), KeyBinding.Command { name: "term.new", title: "New terminal" })
     cxp.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "term.toggle-mode", title: "Term char/line mode" })
+    cxp.insert(KeyEvent.ch("K"), KeyBinding.Command { name: "term.kill", title: "Kill terminal" })
 
     // Nested C-x v Git submenu
     let cxv = std.OrderedMap.new<KeyEvent, KeyBinding>()
@@ -487,7 +518,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     // Nested C-x r Registers & Bookmarks submenu
     let cxr = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cxr.insert(KeyEvent.ch(" "), KeyBinding.Command { name: "register.save-point", title: "Bookmark point" })
-    cxr.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "register.save-point", title: "Bookmark point" })
+    cxr.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "register.save-point", title: "Bookmark point", hidden: true })
     cxr.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "register.jump", title: "Jump to bookmark" })
     cxr.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "register.copy-text", title: "Copy region to reg" })
     cxr.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "register.insert-text", title: "Insert text reg" })
@@ -497,6 +528,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cx.insert(KeyEvent.ctrl_ch("f"), KeyBinding.Command { name: "file.find", title: "Find file" })
     cx.insert(KeyEvent.ctrl_ch("s"), KeyBinding.Command { name: "file.save", title: "Save buffer" })
+    cx.insert(KeyEvent.ctrl_ch("w"), KeyBinding.Command { name: "file.save-as", title: "Save buffer as..." })
     cx.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "file.save-all", title: "Save all buffers" })
     cx.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
     cx.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "buffer.kill", title: "Kill buffer" })
@@ -508,11 +540,12 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ch("p"), KeyBinding.Prefix { title: "Project", children: move cxp })
     cx.insert(KeyEvent.ch("r"), KeyBinding.Prefix { title: "Registers", children: move cxr })
     cx.insert(KeyEvent.ch("v"), KeyBinding.Prefix { title: "Git", children: move cxv })
-    cx.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "editor.theme", title: "Select theme" })
-    cx.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "view.toggle-soft-wrap", title: "Toggle soft wrap" })
+    cx.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "set.theme", title: "Select theme" })
+    cx.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "set.soft-wrap", title: "Toggle soft wrap", hidden: true })
     cx.insert(KeyEvent.ch(","), KeyBinding.Command { name: "config.open", title: "Open config" })
+    cx.insert(KeyEvent.ch("."), KeyBinding.Command { name: "config.settings", title: "Settings picker" })
     cx.insert(KeyEvent.ctrl_ch("x"), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
-    cx.insert(KeyEvent.ch("u"), KeyBinding.Command { name: "edit.undo", title: "Undo" })
+    cx.insert(KeyEvent.ch("u"), KeyBinding.Command { name: "edit.undo", title: "Undo", hidden: true })
     cx.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
     cx.insert(KeyEvent.ch("`"), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
     cx.insert(KeyEvent.ch("("), KeyBinding.Command { name: "macro.start", title: "Start macro" })
@@ -525,10 +558,12 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     let ms = std.OrderedMap.new<KeyEvent, KeyBinding>()
     ms.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "project.grep", title: "Project grep" })
     ms.insert(KeyEvent.ch("o"), KeyBinding.Command { name: "search.occur", title: "Occur (buffer lines)" })
+    ms.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "search.query-replace", title: "Query replace" })
+    ms.insert(KeyEvent.ch("R"), KeyBinding.Command { name: "search.query-replace-regex", title: "Query replace regex" })
     ms.insert(KeyEvent.ch("n"), KeyBinding.Command { name: "cursor.add-next-match", title: "Add cursor next match" })
     ms.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "cursor.select-regex", title: "Select regex matches" })
     ms.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "cursor.split-lines", title: "Split region into lines" })
-    ms.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "goto.word-add-cursor", title: "Jump add cursor" })
+    ms.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "cursor.jump-add", title: "Jump add cursor" })
     km.bind_prefix(KeyEvent.meta_ch("s"), "Search & Cursors (M-s)", move ms)
 
     // M-g goto prefix
@@ -542,11 +577,13 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     mg.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "lsp.workspace-symbols", title: "Workspace symbols" })
     mg.insert(KeyEvent.ch("n"), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
     mg.insert(KeyEvent.ch("p"), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
+    mg.insert(KeyEvent.ch("e"), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
+    mg.insert(KeyEvent.ch("E"), KeyBinding.Command { name: "compile.prev-error", title: "Prev compile error" })
     mg.insert(KeyEvent.ch("<"), KeyBinding.Command { name: "cursor.buffer-start", title: "Start of buffer" })
     mg.insert(KeyEvent.ch(">"), KeyBinding.Command { name: "cursor.buffer-end", title: "End of buffer" })
-    mg.insert(KeyEvent.meta_ch("g"), KeyBinding.Command { name: "goto.line", title: "Goto line" })
-    mg.insert(KeyEvent.meta_ch("n"), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic" })
-    mg.insert(KeyEvent.meta_ch("p"), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic" })
+    mg.insert(KeyEvent.meta_ch("g"), KeyBinding.Command { name: "goto.line", title: "Goto line", hidden: true })
+    mg.insert(KeyEvent.meta_ch("n"), KeyBinding.Command { name: "lsp.next-diagnostic", title: "Next diagnostic", hidden: true })
+    mg.insert(KeyEvent.meta_ch("p"), KeyBinding.Command { name: "lsp.prev-diagnostic", title: "Prev diagnostic", hidden: true })
     km.bind_prefix(KeyEvent.meta_ch("g"), "Goto (M-g)", move mg)
 
     // Nested C-c m Match / Surround / Text-Object submenu (mirrors Helix `m`)
@@ -554,23 +591,42 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     ccm.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "surround.add", title: "Surround add" })
     ccm.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "surround.delete", title: "Surround delete" })
     ccm.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "surround.replace", title: "Surround replace" })
-    ccm.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "select.inside", title: "Select inside" })
-    ccm.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "select.around", title: "Select around" })
+    ccm.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "selection.inside", title: "Select inside" })
+    ccm.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "selection.around", title: "Select around" })
     ccm.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "cursor.match-bracket", title: "Matching bracket" })
 
-    // C-c mode-local & LSP prefix
+    // Nested C-c t Live Toggles & Settings submenu
+    let cct = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cct.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "set.soft-wrap", title: "Soft line wrap" })
+    cct.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "set.line-numbers", title: "Line numbers" })
+    cct.insert(KeyEvent.ch("c"), KeyBinding.Command { name: "set.cursorline", title: "Cursorline" })
+    cct.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "set.indent-guides", title: "Indent guides" })
+    cct.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "set.ruler", title: "Column ruler" })
+    cct.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "set.inline-diagnostics", title: "Inline diagnostics" })
+    cct.insert(KeyEvent.ch("p"), KeyBinding.Command { name: "set.auto-pairs", title: "Auto-pairs" })
+    cct.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "set.git-gutter", title: "Git gutter" })
+    cct.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "set.auto-complete", title: "Auto-complete" })
+    cct.insert(KeyEvent.plain(.Tab), KeyBinding.Command { name: "set.use-tabs", title: "Tabs vs spaces" })
+    cct.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "set.theme", title: "Color theme" })
+    cct.insert(KeyEvent.ch(","), KeyBinding.Command { name: "config.settings", title: "All settings..." })
+    cct.insert(KeyEvent.ch("R"), KeyBinding.Command { name: "config.reload", title: "Reload config" })
+
+    // C-c mode-local, LSP & Toggles prefix
     let cc = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cc.insert(KeyEvent.ch("a"), KeyBinding.Command { name: "lsp.code-actions", title: "Code actions" })
     cc.insert(KeyEvent.ch("c"), KeyBinding.Command { name: "lsp.complete", title: "Complete at point" })
     cc.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "lsp.diagnostics", title: "Diagnostics picker" })
+    cc.insert(KeyEvent.ch("D"), KeyBinding.Command { name: "edit.duplicate-line", title: "Duplicate line" })
     cc.insert(KeyEvent.ch("e"), KeyBinding.Command { name: "ast.expand-selection", title: "Expand AST selection" })
     cc.insert(KeyEvent.ch("E"), KeyBinding.Command { name: "ast.shrink-selection", title: "Shrink AST selection" })
     cc.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "lsp.format", title: "Format buffer" })
     cc.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "lsp.hover", title: "Hover docs" })
     cc.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "compile.kill", title: "Kill compilation" })
     cc.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "lsp.restart", title: "Restart LSP" })
+    cc.insert(KeyEvent.ch("L"), KeyBinding.Command { name: "buffer.set-language", title: "Set language" })
     cc.insert(KeyEvent.ch("m"), KeyBinding.Prefix { title: "Match / Surround", children: move ccm })
     cc.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "lsp.rename", title: "Rename symbol" })
+    cc.insert(KeyEvent.ch("t"), KeyBinding.Prefix { title: "Toggles & Settings", children: move cct })
     cc.insert(KeyEvent.ch(">"), KeyBinding.Command { name: "edit.indent-region", title: "Indent lines" })
     cc.insert(KeyEvent.ch("<"), KeyBinding.Command { name: "edit.dedent-region", title: "Dedent lines" })
     km.bind_prefix(KeyEvent.ctrl_ch("c"), "LSP & Code (C-c)", move cc)

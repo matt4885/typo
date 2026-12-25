@@ -50,6 +50,30 @@ priv enum CmdDispatch {
     BufferMutated
 }
 
+priv fn require_buffer_lsp(mut s: Session, bidx: u64, no_file_msg: str) -> Option<(str, str)> {
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = no_file_msg.clone()
+            return .None
+        }
+    }
+    let lang = buffer_language(s.buffers[bidx]).mode_name
+    if s.config.lsp_for_lang(lang).is_none() {
+        s.message = "No LSP configured for ${lang}"
+        return .None
+    }
+    .Some((move lang, move path))
+}
+
+priv fn workspace_symbol_lsp_lang(s: Session) -> str {
+    if !s.lsp_active_lang.is_empty() && s.config.lsp_for_lang(s.lsp_active_lang).is_some() {
+        s.lsp_active_lang.clone()
+    } else {
+        buffer_language(s.buffers[s.active_buffer_index()]).mode_name
+    }
+}
+
 priv fn dispatch_lsp_command(
     mut s: Session,
     name: str,
@@ -58,20 +82,17 @@ priv fn dispatch_lsp_command(
     sels: typo.core.Selections,
 ) -> CmdDispatch needs { std.sys.Fs } {
     if name == "lsp.hover" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "Hover requires a saved/file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
-            s.lsp_outbox.push(LspDocSync.RequestHover { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestHover { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Requesting hover..."
-        } else {
-            s.message = "Hover requires a saved/file buffer"
         }
         return .Done
     } else if name == "lsp.complete" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "Completion requires a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
             let head = sels.primary_sel().head
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
             let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
@@ -81,35 +102,31 @@ priv fn dispatch_lsp_command(
                 prefix_start_byte: pstart
                 is_auto: false
             })
-            s.lsp_outbox.push(LspDocSync.RequestCompletion { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.lsp_outbox.push(LspDocSync.RequestCompletion { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Requesting completions..."
-        } else {
-            s.message = "Completion requires a file buffer"
         }
         return .Done
     } else if name == "lsp.rename" {
-        if s.buffers[bidx].path.is_some() {
+        if require_buffer_lsp(mut s, bidx, "Rename requires a file buffer").is_some() {
             let cur_word = word_under_cursor(s.buffers[bidx].rope, sels.primary_sel().head)
             let cur_len = cur_word.len()
             let label = if cur_word.is_empty() { "Rename symbol to: " } else { "Rename '${cur_word}' to: " }
             s.ui.prompt = .Some(PromptState { kind: .RenameSymbol, label: move label, input: move cur_word, cursor: cur_len })
-        } else {
-            s.message = "Rename requires a file buffer"
         }
         return .Done
     } else if name == "lsp.code-actions" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "Code actions require a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
             let prim = sels.primary_sel()
             let lo = if prim.active { prim.start() } else { prim.head }
             let hi = if prim.active { prim.end() } else { prim.head }
             let start_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(lo) ?? typo.core.TextPos { line: 0, col: 0 }
             let end_u16 = s.buffers[bidx].rope.byte_to_utf16_pos(hi) ?? start_u16
             let diags = diagnostics_overlapping_lines(s, p, start_u16.line, end_u16.line)
+            s.ui.pending_comp_req = .None
             s.lsp_outbox.push(LspDocSync.RequestCodeActions {
                 lang: move lang
-                path: p.clone()
+                path: move p
                 start_line: start_u16.line
                 start_col_u16: start_u16.col
                 end_line: end_u16.line
@@ -117,18 +134,16 @@ priv fn dispatch_lsp_command(
                 diagnostics: move diags
             })
             s.message = "Requesting code actions..."
-        } else {
-            s.message = "Code actions require a file buffer"
         }
         return .Done
     } else if name == "lsp.format" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "Format requires a file buffer") is .Some((lang, p)) {
             if s.buffers[bidx].read_only {
                 s.message = "Buffer is read-only"
                 return .Done
             }
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
+            s.ui.pending_comp_req = .None
             s.lsp_outbox.push(LspDocSync.RequestFormatting {
                 lang: move lang
                 path: p.clone()
@@ -136,46 +151,43 @@ priv fn dispatch_lsp_command(
                 insert_spaces: !s.config.use_tabs
             })
             s.message = "Formatting ${p}..."
-        } else {
-            s.message = "Format requires a file buffer"
         }
         return .Done
     } else if name == "lsp.definition" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "Goto definition requires a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
-            s.lsp_outbox.push(LspDocSync.RequestDefinition { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestDefinition { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Finding definition..."
-        } else {
-            s.message = "Goto definition requires a file buffer"
         }
         return .Done
     } else if name == "lsp.jump-back" {
         jump_back(mut s)
         return .Done
     } else if name == "lsp.references" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "References require a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
             let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
-            s.lsp_outbox.push(LspDocSync.RequestReferences { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestReferences { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Finding references..."
-        } else {
-            s.message = "References require a file buffer"
         }
         return .Done
     } else if name == "lsp.document-symbols" {
-        if s.buffers[bidx].path is .Some(p) {
+        if require_buffer_lsp(mut s, bidx, "Document symbols require a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
-            let lang = buffer_language(s.buffers[bidx]).mode_name
-            s.lsp_outbox.push(LspDocSync.RequestDocumentSymbols { lang: move lang, path: p.clone() })
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestDocumentSymbols { lang: move lang, path: move p })
             s.message = "Loading document symbols..."
-        } else {
-            s.message = "Document symbols require a file buffer"
         }
         return .Done
     } else if name == "lsp.workspace-symbols" {
+        let lang = workspace_symbol_lsp_lang(s)
+        if s.config.lsp_for_lang(lang).is_none() {
+            s.message = "No LSP configured for ${lang}"
+            return .Done
+        }
         s.ui.prompt = .Some(PromptState { kind: .WorkspaceSymbol, label: "Workspace symbol: ", input: "" })
         return .Done
     } else if name == "lsp.diagnostics" {
@@ -189,6 +201,10 @@ priv fn dispatch_lsp_command(
         return .Done
     } else if name == "lsp.restart" {
         let lang = buffer_language(s.buffers[bidx]).mode_name
+        if s.config.lsp_for_lang(lang).is_none() {
+            s.message = "No LSP configured for ${lang}"
+            return .Done
+        }
         s.lsp_outbox.push(LspDocSync.RestartRequested { lang: lang.clone() })
         s.message = "Requested LSP start/restart (${lang})"
         return .Done
@@ -224,7 +240,7 @@ priv fn dispatch_git_compile_term_command(mut s: Session, name: str) -> CmdDispa
             "Refreshed Git (${s.git_ctx.branch})"
         }
         return .Done
-    } else if name == "compile" {
+    } else if name == "compile.run" {
         open_compile_prompt(mut s, s.workspace_root.clone())
         return .Done
     } else if name == "compile.in-dir" {
@@ -248,7 +264,7 @@ priv fn dispatch_git_compile_term_command(mut s: Session, name: str) -> CmdDispa
     } else if name == "compile.show" {
         show_compilation_buffer(mut s)
         return .Done
-    } else if name == "term" {
+    } else if name == "term.open" {
         open_or_focus_terminal(mut s, false)
         return .Done
     } else if name == "term.new" {
@@ -274,9 +290,6 @@ priv fn dispatch_workspace_ui_command(
     if name == "editor.command-palette" {
         open_command_palette(mut s)
         return .Done
-    } else if name == "editor.theme" {
-        open_theme_picker(mut s)
-        return .Done
     } else if name == "config.open" {
         open_user_config_file(mut s)
         return .Done
@@ -287,7 +300,7 @@ priv fn dispatch_workspace_ui_command(
     } else if name == "goto.word" {
         start_jump_mode(mut s, false)
         return .Done
-    } else if name == "goto.word-add-cursor" {
+    } else if name == "cursor.jump-add" {
         start_jump_mode(mut s, true)
         return .Done
     } else if name == "goto.line" {
@@ -431,53 +444,6 @@ priv fn dispatch_view_and_motion_command(
         return .Done
     } else if name == "view.recenter" {
         recenter_viewport(mut s)
-        return .Done
-    } else if name == "view.toggle-soft-wrap" {
-        s.config.soft_wrap = !s.config.soft_wrap
-        if s.config.soft_wrap {
-            let pi: u64 = 0
-            while pi < s.layout.panes.len() {
-                s.layout.panes[pi].scroll_col = 0
-                pi = pi + 1
-            }
-            s.message = "Soft wrap enabled"
-        } else {
-            s.message = "Soft wrap disabled"
-        }
-        ensure_cursor_visible(mut s)
-        return .Done
-    } else if name == "view.toggle-cursorline" {
-        s.config.cursorline = !s.config.cursorline
-        s.message = if s.config.cursorline { "Cursorline enabled" } else { "Cursorline disabled" }
-        return .Done
-    } else if name == "view.toggle-indent-guides" {
-        s.config.indent_guides = !s.config.indent_guides
-        s.message = if s.config.indent_guides { "Indent guides enabled" } else { "Indent guides disabled" }
-        return .Done
-    } else if name == "view.toggle-ruler" {
-        if s.config.ruler_column > 0 {
-            s.config.ruler_column = 0
-            s.message = "Column ruler disabled"
-        } else {
-            s.config.ruler_column = if s.config.fill_column > 0 { s.config.fill_column } else { 80 }
-            s.message = "Column ruler enabled at column ${s.config.ruler_column}"
-        }
-        return .Done
-    } else if name == "view.cycle-inline-diagnostics" {
-        match s.config.inline_diagnostics {
-            typo.proto.InlineDiagnosticsMode.CursorLine => {
-                s.config.inline_diagnostics = .All
-                s.message = "Inline diagnostics: all"
-            }
-            typo.proto.InlineDiagnosticsMode.All => {
-                s.config.inline_diagnostics = .None
-                s.message = "Inline diagnostics: none"
-            }
-            typo.proto.InlineDiagnosticsMode.None => {
-                s.config.inline_diagnostics = .CursorLine
-                s.message = "Inline diagnostics: cursor-line"
-            }
-        }
         return .Done
     } else if name == "cursor.char-forward" {
         s.layout.panes[pidx].selections = typo.core.move_char_forward(sels, s.buffers[bidx].rope)
@@ -716,10 +682,6 @@ priv fn dispatch_edit_and_selection_command(
     } else if name == "edit.yank-picker" {
         open_kill_ring_picker(mut s)
         return .Done
-    } else if name == "edit.toggle-auto-pairs" {
-        s.config.auto_pairs = !s.config.auto_pairs
-        s.message = if s.config.auto_pairs { "Auto-pairs enabled" } else { "Auto-pairs disabled" }
-        return .Done
     } else if name == "edit.shell-pipe" {
         open_shell_pipe_prompt(mut s, false)
         return .Done
@@ -827,10 +789,10 @@ priv fn dispatch_edit_and_selection_command(
         s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
         s.message = "Selected whole buffer"
         return .CursorMoved
-    } else if name == "select.inside" {
+    } else if name == "selection.inside" {
         start_pending_op(mut s, .SelectInside)
         return .Done
-    } else if name == "select.around" {
+    } else if name == "selection.around" {
         start_pending_op(mut s, .SelectAround)
         return .Done
     } else if name == "surround.add" {
@@ -855,6 +817,19 @@ priv fn dispatch_lifecycle_command(
         let _ = s.flush_debounced_sync()
         s.save_file()
         return .CursorMoved
+    } else if name == "file.save-as" {
+        let bidx = s.active_buffer_index()
+        if s.buffers[bidx].read_only {
+            log_message(mut s, "Buffer ${s.buffers[bidx].name} is read-only")
+            return .Done
+        }
+        let init = match s.buffers[bidx].path {
+            .Some(p) => p.clone()
+            .None => ""
+        }
+        let cur = init.len()
+        s.ui.prompt = .Some(PromptState { kind: .SaveAs, label: "Save as: ", input: move init, cursor: cur })
+        return .Done
     } else if name == "file.save-all" {
         let _ = s.flush_debounced_sync()
         s.save_all_files()
@@ -896,7 +871,8 @@ priv fn dispatch_lifecycle_command(
     .NotHandled
 }
 
-priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
+priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
+    let name = typo.core.resolve_command_alias(raw_name)
     if name != "editor.exit" {
         s.ui.confirm_exit_pending = false
     }
@@ -927,14 +903,25 @@ priv fn run_command(mut s: Session, name: str) needs { std.sys.Fs } {
         || name == "ast.shrink-selection"
         || name == "ast.select-function"
         || name == "editor.command-palette"
+        || name == "config.settings"
+        || name == "set.theme"
         || name == "view.recenter"
-        || name == "view.toggle-soft-wrap"
+        || name == "set.soft-wrap"
+        || name == "set.line-numbers"
+        || name == "set.cursorline"
+        || name == "set.indent-guides"
+        || name == "set.ruler"
+        || name == "set.inline-diagnostics"
+        || name == "set.git-gutter"
     if !preserve_ast_stack {
         clear_pane_ast_stack(mut s, active_pid)
     }
 
     let sels = s.layout.panes[pidx].selections.clone_sels()
-    let outcome = dispatch_lsp_command(mut s, name, bidx, active_bid, sels)
+    let outcome = dispatch_settings_command(mut s, name)
+    if outcome == .NotHandled {
+        outcome = dispatch_lsp_command(mut s, name, bidx, active_bid, sels)
+    }
     if outcome == .NotHandled {
         outcome = dispatch_git_compile_term_command(mut s, name)
     }

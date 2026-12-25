@@ -23,6 +23,7 @@ priv enum PromptKind {
     QueryReplaceReplacement
     ShellPipe
     ShellInsert
+    SetSetting
 }
 
 @derive(Copy, Eq)
@@ -49,6 +50,7 @@ priv struct PromptState {
     draft: str = ""
     qr_pattern: str = ""
     qr_regex: bool = false
+    setting_key: str = ""
 }
 
 priv struct SavedView {
@@ -398,7 +400,22 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         typo.proto.LineNumbers.Absolute => 521
         typo.proto.LineNumbers.Relative => 1031
     }
-    acc = acc + ln_tag + (if s.config.git_gutter { 2053 } else { 0 }) + (if s.config.soft_wrap { 4099 } else { 0 }) + (if s.compile_running { 8191 } else { 0 })
+    let id_tag: u64 = match s.config.inline_diagnostics {
+        typo.proto.InlineDiagnosticsMode.None => 0
+        typo.proto.InlineDiagnosticsMode.CursorLine => 16381
+        typo.proto.InlineDiagnosticsMode.All => 32749
+    }
+    acc = acc
+        + ln_tag
+        + id_tag
+        + (if s.config.git_gutter { 2053 } else { 0 })
+        + (if s.config.soft_wrap { 4099 } else { 0 })
+        + (if s.compile_running { 8191 } else { 0 })
+        + (if s.config.cursorline { 65521 } else { 0 })
+        + (if s.config.indent_guides { 131071 } else { 0 })
+        + (if s.config.use_tabs { 262139 } else { 0 })
+        + s.config.ruler_column * 353
+        + s.config.tab_width * 409
     for t in s.terminals {
         acc = acc + t.term_id * 17 + t.vt.generation() * 43 + (if t.running { 7 } else { 0 }) + (if t.line_mode { 29 } else { 0 })
     }

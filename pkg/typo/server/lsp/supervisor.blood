@@ -298,11 +298,49 @@ priv fn find_lsp_slot_idx(slots: Vec<LiveLspSlot>, lang: str) -> Option<u64> {
     .None
 }
 
+priv fn is_interactive_lsp_outgoing(msg: LspOutgoing) -> bool {
+    match msg {
+        LspOutgoing.RawJson(_)
+        | LspOutgoing.PullDiagnostics { .. }
+        | LspOutgoing.RequestCompletionResolve { .. }
+        | LspOutgoing.Shutdown => false
+        LspOutgoing.RequestHover { .. }
+        | LspOutgoing.RequestDefinition { .. }
+        | LspOutgoing.RequestReferences { .. }
+        | LspOutgoing.RequestDocumentSymbols { .. }
+        | LspOutgoing.RequestWorkspaceSymbols { .. }
+        | LspOutgoing.RequestCompletion { .. }
+        | LspOutgoing.RequestRename { .. }
+        | LspOutgoing.RequestCodeActions { .. }
+        | LspOutgoing.RequestFormatting { .. }
+        | LspOutgoing.RequestExecuteCommand { .. } => true
+    }
+}
+
+priv fn notify_unavailable_lsp_send(
+    move lang: str,
+    msg: LspOutgoing,
+    failed_langs: Map<str, str>,
+    events_tx: std.sync.Sink<LspEvent>,
+    on_wake: || -> (),
+) {
+    if !is_interactive_lsp_outgoing(msg) {
+        return
+    }
+    let reason = match failed_langs.get_view(lang) {
+        .Some(r) => "${r} (C-c l to retry)"
+        .None => "LSP server not running (C-c l to retry)"
+    }
+    let _ = events_tx.try_send(LspEvent.RequestError { lang: move lang, message: move reason })
+    on_wake()
+}
+
 priv fn spawn_lsp_slot(
     lang: str,
     program: str,
     move args: Vec<str>,
     workspace_abs: str,
+    mut failed_langs: Map<str, str>,
     events_tx: std.sync.Sink<LspEvent>,
     on_wake: || -> (),
 ) -> Option<LiveLspSlot> needs { std.sys.Process } {
@@ -324,7 +362,9 @@ priv fn spawn_lsp_slot(
     let child = match move child_opt {
         .Some(c) => c
         .None => {
-            let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "Failed to spawn ${program}" })
+            let reason = "Failed to spawn ${program}"
+            failed_langs.insert(lang.clone(), reason.clone())
+            let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: move reason })
             on_wake()
             return .None
         }
@@ -333,7 +373,9 @@ priv fn spawn_lsp_slot(
     let init_json = build_initialize_json(1, root_uri)
     if !write_lsp_framed(mut child, init_json) {
         std.sys.IoChild.abort(move child)
-        let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: "Failed writing initialize" })
+        let reason = "Failed writing initialize"
+        failed_langs.insert(lang.clone(), reason.clone())
+        let _ = events_tx.try_send(LspEvent.Exited { lang: lang.clone(), reason: move reason })
         on_wake()
         return .None
     }
@@ -538,7 +580,7 @@ pub fn run_lsp_supervisor(
 ) needs { std.sys.Process } {
     let slots: Vec<LiveLspSlot> = []
     defer abort_all_lsp_slots(move slots)
-    let failed_langs = Set.new<str>()
+    let failed_langs = Map.new<str, str>()
     let shutdown = false
 
     loop {
@@ -552,21 +594,21 @@ pub fn run_lsp_supervisor(
             match move first {
                 LspSupervisorCmd.Shutdown => break
                 LspSupervisorCmd.EnsureStarted { lang, program, args, workspace_abs } => {
-                    if !failed_langs.contains(lang) {
-                        match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
-                            .Some(slot) => slots.push(move slot)
-                            .None => { let _ = failed_langs.insert(move lang) }
+                    if failed_langs.get_view(lang).is_none() {
+                        if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
+                            slots.push(move slot)
                         }
                     }
                 }
                 LspSupervisorCmd.Restart { lang, program, args, workspace_abs } => {
                     let _ = failed_langs.remove(lang)
-                    match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
-                        .Some(slot) => slots.push(move slot)
-                        .None => { let _ = failed_langs.insert(move lang) }
+                    if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
+                        slots.push(move slot)
                     }
                 }
-                LspSupervisorCmd.Send { .. } => {}
+                LspSupervisorCmd.Send { lang, msg } => {
+                    notify_unavailable_lsp_send(move lang, msg, failed_langs, events_tx, on_wake)
+                }
             }
             continue
         }
@@ -580,11 +622,10 @@ pub fn run_lsp_supervisor(
                     break
                 }
                 .Ok(LspSupervisorCmd.EnsureStarted { lang, program, args, workspace_abs }) => {
-                    if find_lsp_slot_idx(slots, lang).is_none() && !failed_langs.contains(lang) {
+                    if find_lsp_slot_idx(slots, lang).is_none() && failed_langs.get_view(lang).is_none() {
                         had_activity = true
-                        match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
-                            .Some(slot) => slots.push(move slot)
-                            .None => { let _ = failed_langs.insert(move lang) }
+                        if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
+                            slots.push(move slot)
                         }
                     }
                 }
@@ -597,9 +638,8 @@ pub fn run_lsp_supervisor(
                             abort_lsp_slot(move old_slot)
                         }
                     }
-                    match spawn_lsp_slot(lang.clone(), program, move args, workspace_abs, events_tx, on_wake) {
-                        .Some(slot) => slots.push(move slot)
-                        .None => { let _ = failed_langs.insert(move lang) }
+                    if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
+                        slots.push(move slot)
                     }
                 }
                 .Ok(LspSupervisorCmd.Send { lang, msg }) => {
@@ -632,6 +672,8 @@ pub fn run_lsp_supervisor(
                         } else {
                             slots[si].pending_outbound.push(move msg)
                         }
+                    } else {
+                        notify_unavailable_lsp_send(move lang, msg, failed_langs, events_tx, on_wake)
                     }
                 }
                 .Err(std.sync.TryRecvError.Empty) => break

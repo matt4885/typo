@@ -1,0 +1,687 @@
+namespace typo.server
+
+priv fn format_line_numbers_mode(mode: typo.proto.LineNumbers) -> str {
+    match mode {
+        typo.proto.LineNumbers.Absolute => "absolute"
+        typo.proto.LineNumbers.Relative => "relative"
+        typo.proto.LineNumbers.None => "none"
+    }
+}
+
+priv fn format_inline_diagnostics_mode(mode: typo.proto.InlineDiagnosticsMode) -> str {
+    match mode {
+        typo.proto.InlineDiagnosticsMode.CursorLine => "cursor-line"
+        typo.proto.InlineDiagnosticsMode.All => "all"
+        typo.proto.InlineDiagnosticsMode.None => "none"
+    }
+}
+
+priv fn format_on_off(enabled: bool) -> str {
+    if enabled { "on" } else { "off" }
+}
+
+/// Return the live session value for any `set.*` command (shown in `M-x` preview).
+priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<str> {
+    if cmd_name == "set.theme" {
+        .Some(cfg.theme.clone())
+    } else if cmd_name == "set.soft-wrap" {
+        .Some(format_on_off(cfg.soft_wrap))
+    } else if cmd_name == "set.line-numbers" {
+        .Some(format_line_numbers_mode(cfg.line_numbers))
+    } else if cmd_name == "set.cursorline" {
+        .Some(format_on_off(cfg.cursorline))
+    } else if cmd_name == "set.indent-guides" {
+        .Some(format_on_off(cfg.indent_guides))
+    } else if cmd_name == "set.ruler" || cmd_name == "set.ruler-column" {
+        if cfg.ruler_column == 0 {
+            .Some("off")
+        } else {
+            .Some("col ${cfg.ruler_column}")
+        }
+    } else if cmd_name == "set.inline-diagnostics" {
+        .Some(format_inline_diagnostics_mode(cfg.inline_diagnostics))
+    } else if cmd_name == "set.git-gutter" {
+        .Some(format_on_off(cfg.git_gutter))
+    } else if cmd_name == "set.auto-pairs" {
+        .Some(format_on_off(cfg.auto_pairs))
+    } else if cmd_name == "set.auto-complete" {
+        .Some(format_on_off(cfg.auto_complete))
+    } else if cmd_name == "set.auto-complete-min-chars" {
+        .Some("${cfg.auto_complete_min_chars}")
+    } else if cmd_name == "set.use-tabs" {
+        .Some(if cfg.use_tabs { "tabs" } else { "spaces" })
+    } else if cmd_name == "set.tab-width" {
+        .Some("${cfg.tab_width}")
+    } else if cmd_name == "set.fill-column" {
+        .Some("${cfg.fill_column}")
+    } else if cmd_name == "set.scrolloff" {
+        .Some("${cfg.scrolloff}")
+    } else if cmd_name == "set.scroll-lines" {
+        .Some("${cfg.scroll_lines}")
+    } else {
+        .None
+    }
+}
+
+priv struct SettingEntrySpec {
+    title: str
+    toml_key: str
+    category: str
+    current: str
+    default_val: str
+    values: str
+    action: str
+    doc: str
+}
+
+priv fn push_setting_candidate(mut out: Vec<PickerCandidate>, spec: SettingEntrySpec) {
+    let preview = "${spec.title} ([editor].${spec.toml_key})\nCategory: ${spec.category}\nCurrent: ${spec.current}\nDefault: ${spec.default_val}\nValues: ${spec.values}\nAction: ${spec.action}\nScope: Session only (edit C-x , config.toml to persist)\n\n${spec.doc}"
+    out.push(PickerCandidate {
+        label: spec.title.clone()
+        detail: spec.toml_key.clone()
+        badge: "[${spec.current}]"
+        search_text: "${spec.title} ${spec.toml_key} ${spec.category} ${spec.doc}"
+        target: PickerTarget.Setting(spec.toml_key.clone())
+        preview_text: .Some(move preview)
+    })
+}
+
+priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
+    let out: Vec<PickerCandidate> = []
+
+    // Appearance & View
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Color theme"
+        toml_key: "theme"
+        category: "Appearance"
+        current: cfg.theme.clone()
+        default_val: "tokyo-night"
+        values: "223 built-in themes"
+        action: "Press Ret to open live Theme Picker"
+        doc: "Editor color palette with Oklab surface tinting and WCAG AA contrast derivation."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Line numbers"
+        toml_key: "line_numbers"
+        category: "Appearance"
+        current: format_line_numbers_mode(cfg.line_numbers)
+        default_val: "absolute"
+        values: "absolute | relative | none"
+        action: "Press Ret to cycle"
+        doc: "Controls gutter line numbers: absolute, hybrid relative, or hidden."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Soft line wrap"
+        toml_key: "soft_wrap"
+        category: "Appearance"
+        current: format_on_off(cfg.soft_wrap)
+        default_val: "off"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Wrap long lines visually at the pane width instead of scrolling horizontally."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Cursorline highlight"
+        toml_key: "cursorline"
+        category: "Appearance"
+        current: format_on_off(cfg.cursorline)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Subtle background highlight on the active cursor line."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Indent guides"
+        toml_key: "indent_guides"
+        category: "Appearance"
+        current: format_on_off(cfg.indent_guides)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Render subtle vertical indentation guide bars every tab_width columns."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Column ruler"
+        toml_key: "ruler_column"
+        category: "Appearance"
+        current: if cfg.ruler_column == 0 { "off" } else { "${cfg.ruler_column}" }
+        default_val: "0 (off)"
+        values: "0 (off) or 1..300"
+        action: "Press Ret to enter column number"
+        doc: "Optional vertical column guide bar (set to 0 to disable)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Git gutter"
+        toml_key: "git_gutter"
+        category: "Appearance"
+        current: format_on_off(cfg.git_gutter)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Show live Git added/modified/deleted indicators beside line numbers."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Inline LSP diagnostics"
+        toml_key: "inline_diagnostics"
+        category: "Diagnostics"
+        current: format_inline_diagnostics_mode(cfg.inline_diagnostics)
+        default_val: "cursor-line"
+        values: "cursor-line | all | none"
+        action: "Press Ret to cycle"
+        doc: "Display single-line LSP error/warning annotations at the end of lines."
+    })
+
+    // Editing & Indentation
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Tab width"
+        toml_key: "tab_width"
+        category: "Editing"
+        current: "${cfg.tab_width}"
+        default_val: "4"
+        values: "1..16"
+        action: "Press Ret to enter tab width"
+        doc: "Number of columns per tab stop and indentation level."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Use tabs (vs spaces)"
+        toml_key: "use_tabs"
+        category: "Editing"
+        current: if cfg.use_tabs { "tabs" } else { "spaces" }
+        default_val: "spaces (false)"
+        values: "tabs (true) | spaces (false)"
+        action: "Press Ret to toggle"
+        doc: "Insert literal tab characters instead of spaces when pressing Tab or indenting."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Fill column"
+        toml_key: "fill_column"
+        category: "Editing"
+        current: "${cfg.fill_column}"
+        default_val: "80"
+        values: "20..240"
+        action: "Press Ret to enter fill column"
+        doc: "Target wrap width used by M-q (edit.fill-paragraph) and ruler toggle default."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Auto-pairs"
+        toml_key: "auto_pairs"
+        category: "Editing"
+        current: format_on_off(cfg.auto_pairs)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Smart auto-closing brackets and quotes with skip-over and paired backspace."
+    })
+
+    // LSP Completion
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "LSP auto-complete"
+        toml_key: "auto_complete"
+        category: "LSP"
+        current: format_on_off(cfg.auto_complete)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Automatically trigger floating LSP completion popup while typing."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Auto-complete min chars"
+        toml_key: "auto_complete_min_chars"
+        category: "LSP"
+        current: "${cfg.auto_complete_min_chars}"
+        default_val: "2"
+        values: "0..16 (0 = trigger chars only)"
+        action: "Press Ret to enter min chars"
+        doc: "Minimum identifier characters before auto-triggering LSP completions."
+    })
+
+    // Scrolling & Navigation
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Scrolloff margin"
+        toml_key: "scrolloff"
+        category: "Navigation"
+        current: "${cfg.scrolloff}"
+        default_val: "3"
+        values: "0..20"
+        action: "Press Ret to enter scrolloff"
+        doc: "Minimum context lines kept visible above and below the cursor when scrolling."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Mouse scroll lines"
+        toml_key: "scroll_lines"
+        category: "Navigation"
+        current: "${cfg.scroll_lines}"
+        default_val: "3"
+        values: "1..20"
+        action: "Press Ret to enter scroll lines"
+        doc: "Number of lines scrolled per mouse wheel tick in editor and terminal panes."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Jump label alphabet"
+        toml_key: "jump_label_alphabet"
+        category: "Navigation"
+        current: cfg.jump_label_alphabet.clone()
+        default_val: typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone()
+        values: "non-empty ASCII/UTF-8 character list"
+        action: "Press Ret to edit alphabet"
+        doc: "Label characters used by M-j (goto.word) and M-s j (cursor.jump-add), ordered closest-first."
+    })
+
+    // Tools & Persistence
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Default compile command"
+        toml_key: "compile_command"
+        category: "Tools"
+        current: if cfg.compile_command.is_empty() { "auto-detect" } else { cfg.compile_command.clone() }
+        default_val: "auto-detect"
+        values: "command string (empty = auto-detect)"
+        action: "Press Ret to edit compile command"
+        doc: "Default command pre-filled by compile.run (C-x p c)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Terminal shell"
+        toml_key: "shell"
+        category: "Tools"
+        current: if cfg.shell.is_empty() { "auto ($$SHELL)" } else { cfg.shell.clone() }
+        default_val: "auto ($$SHELL or /bin/sh)"
+        values: "path to shell (empty = default)"
+        action: "Press Ret to edit shell path"
+        doc: "Shell executable launched by new integrated PTY terminals (C-x p t)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Persistent undo"
+        toml_key: "persistent_undo"
+        category: "Persistence"
+        current: format_on_off(cfg.persistent_undo)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Persist Zstd-compressed undo trees under XDG state directory on file save."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Crash recovery snapshots"
+        toml_key: "crash_recovery"
+        category: "Persistence"
+        current: format_on_off(cfg.crash_recovery)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Automatically write dirty-buffer recovery snapshots on idle debounce flush."
+    })
+
+    out
+}
+
+priv fn open_settings_picker(mut s: Session) {
+    cancel_active_picker_search(mut s, false)
+    let cands = build_settings_candidates(s.config)
+    let p = PickerState {
+        kind: .Settings
+        title: "Settings (C-x .) — Ret to toggle/edit (session only)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+}
+
+priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sys.Fs } {
+    if key == "soft_wrap" {
+        s.config.soft_wrap = !s.config.soft_wrap
+        if s.config.soft_wrap {
+            let pi: u64 = 0
+            while pi < s.layout.panes.len() {
+                s.layout.panes[pi].scroll_col = 0
+                pi = pi + 1
+            }
+            s.message = "Soft wrap enabled"
+        } else {
+            s.message = "Soft wrap disabled"
+        }
+        ensure_cursor_visible(mut s)
+        return true
+    } else if key == "line_numbers" {
+        match s.config.line_numbers {
+            typo.proto.LineNumbers.Absolute => {
+                s.config.line_numbers = .Relative
+                s.message = "Line numbers: relative"
+            }
+            typo.proto.LineNumbers.Relative => {
+                s.config.line_numbers = .None
+                s.message = "Line numbers: none"
+            }
+            typo.proto.LineNumbers.None => {
+                s.config.line_numbers = .Absolute
+                s.message = "Line numbers: absolute"
+            }
+        }
+        ensure_cursor_visible(mut s)
+        return true
+    } else if key == "cursorline" {
+        s.config.cursorline = !s.config.cursorline
+        s.message = if s.config.cursorline { "Cursorline enabled" } else { "Cursorline disabled" }
+        return true
+    } else if key == "indent_guides" {
+        s.config.indent_guides = !s.config.indent_guides
+        s.message = if s.config.indent_guides { "Indent guides enabled" } else { "Indent guides disabled" }
+        return true
+    } else if key == "ruler" {
+        if s.config.ruler_column > 0 {
+            s.config.ruler_column = 0
+            s.message = "Column ruler disabled"
+        } else {
+            s.config.ruler_column = if s.config.fill_column > 0 { s.config.fill_column } else { 80 }
+            s.message = "Column ruler enabled at column ${s.config.ruler_column}"
+        }
+        return true
+    } else if key == "inline_diagnostics" {
+        match s.config.inline_diagnostics {
+            typo.proto.InlineDiagnosticsMode.CursorLine => {
+                s.config.inline_diagnostics = .All
+                s.message = "Inline diagnostics: all"
+            }
+            typo.proto.InlineDiagnosticsMode.All => {
+                s.config.inline_diagnostics = .None
+                s.message = "Inline diagnostics: none"
+            }
+            typo.proto.InlineDiagnosticsMode.None => {
+                s.config.inline_diagnostics = .CursorLine
+                s.message = "Inline diagnostics: cursor-line"
+            }
+        }
+        return true
+    } else if key == "git_gutter" {
+        s.config.git_gutter = !s.config.git_gutter
+        if s.config.git_gutter {
+            refresh_visible_git_diffs(mut s)
+            s.message = "Git gutter enabled"
+        } else {
+            s.message = "Git gutter disabled"
+        }
+        return true
+    } else if key == "auto_pairs" {
+        s.config.auto_pairs = !s.config.auto_pairs
+        s.message = if s.config.auto_pairs { "Auto-pairs enabled" } else { "Auto-pairs disabled" }
+        return true
+    } else if key == "auto_complete" {
+        s.config.auto_complete = !s.config.auto_complete
+        if !s.config.auto_complete {
+            s.ui.completion = .None
+            s.message = "LSP auto-complete disabled"
+        } else {
+            s.message = "LSP auto-complete enabled"
+        }
+        return true
+    } else if key == "use_tabs" {
+        s.config.use_tabs = !s.config.use_tabs
+        s.message = if s.config.use_tabs { "Indentation: tabs" } else { "Indentation: spaces (${s.config.tab_width})" }
+        return true
+    } else if key == "persistent_undo" {
+        s.config.persistent_undo = !s.config.persistent_undo
+        s.message = if s.config.persistent_undo { "Persistent undo enabled" } else { "Persistent undo disabled" }
+        return true
+    } else if key == "crash_recovery" {
+        s.config.crash_recovery = !s.config.crash_recovery
+        s.message = if s.config.crash_recovery { "Crash recovery enabled" } else { "Crash recovery disabled" }
+        return true
+    }
+    false
+}
+
+priv fn open_setting_prompt(mut s: Session, key: str) {
+    let (label, init): (str, str) = if key == "tab_width" {
+        ("Tab width (1-16): ", "${s.config.tab_width}")
+    } else if key == "fill_column" {
+        ("Fill column (20-240): ", "${s.config.fill_column}")
+    } else if key == "ruler_column" {
+        ("Column ruler (0 disables, 1-300): ", "${s.config.ruler_column}")
+    } else if key == "scrolloff" {
+        ("Scrolloff margin (0-20): ", "${s.config.scrolloff}")
+    } else if key == "scroll_lines" {
+        ("Mouse scroll lines (1-20): ", "${s.config.scroll_lines}")
+    } else if key == "auto_complete_min_chars" {
+        ("Auto-complete min chars (0-16): ", "${s.config.auto_complete_min_chars}")
+    } else if key == "compile_command" {
+        ("Default compile command (empty = auto): ", s.config.compile_command.clone())
+    } else if key == "shell" {
+        ("Terminal shell (empty = $$SHELL): ", s.config.shell.clone())
+    } else if key == "jump_label_alphabet" {
+        ("Jump label alphabet (empty = default): ", s.config.jump_label_alphabet.clone())
+    } else {
+        return
+    }
+    let cur = init.len()
+    s.ui.prompt = .Some(PromptState {
+        kind: .SetSetting
+        label: move label
+        input: move init
+        cursor: cur
+        setting_key: key.clone()
+    })
+}
+
+priv fn parse_setting_u64(raw: str) -> Option<u64> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    try {
+        .Some(std.num.parse_u64(trimmed)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+}
+
+priv fn apply_setting_prompt_value(mut s: Session, key: str, raw: str) {
+    if key == "tab_width" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v >= 1 && v <= 16 {
+                    s.config.tab_width = v
+                    ensure_cursor_visible(mut s)
+                    s.message = "Tab width: ${v} (session only)"
+                } else {
+                    s.message = "Tab width must be between 1 and 16"
+                }
+            }
+            .None => s.message = "Invalid tab width: ${raw}"
+        }
+    } else if key == "fill_column" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v >= 20 && v <= 240 {
+                    s.config.fill_column = v
+                    s.message = "Fill column: ${v} (session only)"
+                } else {
+                    s.message = "Fill column must be between 20 and 240"
+                }
+            }
+            .None => s.message = "Invalid fill column: ${raw}"
+        }
+    } else if key == "ruler_column" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v <= 300 {
+                    s.config.ruler_column = v
+                    s.message = if v == 0 {
+                        "Column ruler disabled (session only)"
+                    } else {
+                        "Column ruler: ${v} (session only)"
+                    }
+                } else {
+                    s.message = "Column ruler must be between 0 and 300"
+                }
+            }
+            .None => s.message = "Invalid column ruler: ${raw}"
+        }
+    } else if key == "scrolloff" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v <= 20 {
+                    s.config.scrolloff = v
+                    ensure_cursor_visible(mut s)
+                    s.message = "Scrolloff: ${v} (session only)"
+                } else {
+                    s.message = "Scrolloff must be between 0 and 20"
+                }
+            }
+            .None => s.message = "Invalid scrolloff: ${raw}"
+        }
+    } else if key == "scroll_lines" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v >= 1 && v <= 20 {
+                    s.config.scroll_lines = v
+                    s.message = "Mouse scroll lines: ${v} (session only)"
+                } else {
+                    s.message = "Scroll lines must be between 1 and 20"
+                }
+            }
+            .None => s.message = "Invalid scroll lines: ${raw}"
+        }
+    } else if key == "auto_complete_min_chars" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v <= 16 {
+                    s.config.auto_complete_min_chars = v
+                    s.message = "Auto-complete min chars: ${v} (session only)"
+                } else {
+                    s.message = "Auto-complete min chars must be between 0 and 16"
+                }
+            }
+            .None => s.message = "Invalid auto-complete min chars: ${raw}"
+        }
+    } else if key == "compile_command" {
+        let trimmed = raw.trim()
+        s.config.compile_command = trimmed.clone()
+        s.message = if trimmed.is_empty() {
+            "Compile command reset to auto-detect (session only)"
+        } else {
+            "Compile command: ${trimmed} (session only)"
+        }
+    } else if key == "shell" {
+        let trimmed = raw.trim()
+        s.config.shell = trimmed.clone()
+        s.message = if trimmed.is_empty() {
+            "Terminal shell reset to $$SHELL (session only)"
+        } else {
+            "Terminal shell: ${trimmed} (session only)"
+        }
+    } else if key == "jump_label_alphabet" {
+        let trimmed = raw.trim()
+        if trimmed.is_empty() {
+            s.config.jump_label_alphabet = typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone()
+            s.message = "Jump label alphabet reset to default (session only)"
+        } else {
+            s.config.jump_label_alphabet = trimmed.clone()
+            s.message = "Jump label alphabet updated (session only)"
+        }
+    }
+}
+
+priv fn apply_settings_picker_action(
+    mut s: Session,
+    key: str,
+    move p: PickerState,
+) needs { std.sys.Fs } {
+    if key == "theme" {
+        open_theme_picker(mut s)
+        return
+    }
+    if toggle_or_cycle_setting(mut s, key) {
+        // Keep the Settings picker open with refreshed live badges & previews,
+        // keeping the highlight anchored to the toggled setting!
+        let prev_sel = p.selected
+        let prev_scroll = p.scroll_offset
+        p.candidates = build_settings_candidates(s.config)
+        p.refilter()
+        if !p.filtered.is_empty() {
+            let max_idx = p.filtered.len() - 1
+            let found_sel: Option<u64> = for fi: u64 in 0..p.filtered.len() {
+                let cidx = p.filtered[fi].index
+                if p.candidates[cidx].detail == key {
+                    break .Some(fi)
+                }
+            } else {
+                .None
+            }
+            p.selected = match found_sel {
+                .Some(idx) => idx
+                .None => if prev_sel > max_idx { max_idx } else { prev_sel }
+            }
+            let vis = picker_visible_rows(s.rows)
+            let vis_safe = if vis == 0 { 1 } else { vis }
+            let sc = if prev_scroll > p.selected { p.selected } else { prev_scroll }
+            p.scroll_offset = if p.selected >= sc + vis_safe {
+                p.selected + 1 - vis_safe
+            } else {
+                sc
+            }
+        }
+        s.ui.picker = .Some(move p)
+        return
+    }
+    open_setting_prompt(mut s, key)
+}
+
+priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch needs { std.sys.Fs } {
+    if name == "config.settings" {
+        open_settings_picker(mut s)
+        return .Done
+    } else if name == "set.theme" {
+        open_theme_picker(mut s)
+        return .Done
+    } else if name == "set.soft-wrap" {
+        let _ = toggle_or_cycle_setting(mut s, "soft_wrap")
+        return .Done
+    } else if name == "set.line-numbers" {
+        let _ = toggle_or_cycle_setting(mut s, "line_numbers")
+        return .Done
+    } else if name == "set.cursorline" {
+        let _ = toggle_or_cycle_setting(mut s, "cursorline")
+        return .Done
+    } else if name == "set.indent-guides" {
+        let _ = toggle_or_cycle_setting(mut s, "indent_guides")
+        return .Done
+    } else if name == "set.ruler" {
+        let _ = toggle_or_cycle_setting(mut s, "ruler")
+        return .Done
+    } else if name == "set.ruler-column" {
+        open_setting_prompt(mut s, "ruler_column")
+        return .Done
+    } else if name == "set.inline-diagnostics" {
+        let _ = toggle_or_cycle_setting(mut s, "inline_diagnostics")
+        return .Done
+    } else if name == "set.git-gutter" {
+        let _ = toggle_or_cycle_setting(mut s, "git_gutter")
+        return .Done
+    } else if name == "set.auto-pairs" {
+        let _ = toggle_or_cycle_setting(mut s, "auto_pairs")
+        return .Done
+    } else if name == "set.auto-complete" {
+        let _ = toggle_or_cycle_setting(mut s, "auto_complete")
+        return .Done
+    } else if name == "set.auto-complete-min-chars" {
+        open_setting_prompt(mut s, "auto_complete_min_chars")
+        return .Done
+    } else if name == "set.use-tabs" {
+        let _ = toggle_or_cycle_setting(mut s, "use_tabs")
+        return .Done
+    } else if name == "set.tab-width" {
+        open_setting_prompt(mut s, "tab_width")
+        return .Done
+    } else if name == "set.fill-column" {
+        open_setting_prompt(mut s, "fill_column")
+        return .Done
+    } else if name == "set.scrolloff" {
+        open_setting_prompt(mut s, "scrolloff")
+        return .Done
+    } else if name == "set.scroll-lines" {
+        open_setting_prompt(mut s, "scroll_lines")
+        return .Done
+    }
+    .NotHandled
+}

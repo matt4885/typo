@@ -68,6 +68,7 @@ pub enum PickerKind {
     Symbols
     CodeActions
     Registers
+    Settings
     Extension
 }
 
@@ -81,6 +82,7 @@ pub enum PickerTarget {
     CodeAction(u64)
     RegisterText(u32)
     Bookmark(u32)
+    Setting(str)
     Extension(str)
     ReadOnlyPreview
 }

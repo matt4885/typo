@@ -173,7 +173,11 @@ priv fn open_command_palette(mut s: Session) {
     let cands: Vec<PickerCandidate> = []
     for c in cmds {
         let badge = s.keymap.binding_for_command(c.name) ?? ""
-        let preview = "${c.title} (${c.name})\nCategory: ${c.category}\nKeybinding: ${if badge.is_empty() { "(unbound)" } else { badge }}\n\n${c.doc}"
+        let cur_line = match setting_value_for_command(s.config, c.name) {
+            .Some(v) => "\nCurrent: ${v} (session only — C-x , to persist)"
+            .None => ""
+        }
+        let preview = "${c.title} (${c.name})\nCategory: ${c.category}\nKeybinding: ${if badge.is_empty() { "(unbound)" } else { badge }}${cur_line}\n\n${c.doc}"
         cands.push(PickerCandidate {
             label: c.title.clone()
             detail: c.name.clone()
@@ -710,6 +714,10 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             }
             PickerTarget.RegisterText(reg_ch) => {
                 apply_register_insert_text(mut s, reg_ch)
+            }
+            PickerTarget.Setting(setting_key) => {
+                let key_owned = setting_key.clone()
+                apply_settings_picker_action(mut s, key_owned, move p)
             }
             PickerTarget.Theme(th) => {
                 s.config.theme = th.clone()

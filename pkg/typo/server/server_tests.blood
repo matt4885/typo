@@ -1432,7 +1432,7 @@ test "buffer.merge-external via M-x inserts Zdiff3 conflict markers, reports cou
     }
 }
 
-test "soft_wrap config parsing, template docs, and live view.toggle-soft-wrap command (M-x & C-x w)" {
+test "soft_wrap config parsing, template docs, and live set.soft-wrap command (M-x, C-c t w, & C-x w)" {
     provide { std.sys.MemFs } {
         assert !EditorConfig.default_config().soft_wrap
         assert default_config_template().contains("soft_wrap = false")
@@ -1443,13 +1443,13 @@ test "soft_wrap config parsing, template docs, and live view.toggle-soft-wrap co
         let session = Session.new()
         assert !session.config.soft_wrap
 
-        // Discover & invoke via M-x -> shows C-x w badge and enables soft wrap
+        // Discover & invoke via M-x -> shows C-c t w badge and enables soft wrap
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta(120)))
         type_chars(mut session, "soft line wrap")
         if session.snapshot().picker is .Some(p) {
             assert p.matched_count >= 1
-            assert p.rows[0].detail == "view.toggle-soft-wrap"
-            assert p.rows[0].badge == "C-x w"
+            assert p.rows[0].detail == "set.soft-wrap"
+            assert p.rows[0].badge == "C-c t w"
         } else {
             assert false
         }
@@ -1457,7 +1457,7 @@ test "soft_wrap config parsing, template docs, and live view.toggle-soft-wrap co
         assert session.config.soft_wrap
         assert session.message == "Soft wrap enabled"
 
-        // Press C-x w -> toggles soft wrap back off
+        // Press C-x w (convenience alias) -> toggles soft wrap back off
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(120)))
         let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(119)))
         assert !session.config.soft_wrap
