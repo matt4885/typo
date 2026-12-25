@@ -47,7 +47,8 @@ Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.23+`) 
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
 export PATH="$HOME/.blood/bin:$PATH"
 
-# Type-check & run the full test suite
+# Fetch locked dependencies, type-check & run the full test suite
+blood pkg fetch
 blood check && blood test
 
 # Build an optimized native release binary

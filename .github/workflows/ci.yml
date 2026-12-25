@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Blood toolchain
         env:
@@ -46,6 +46,9 @@ jobs:
         run: |
           blood --version
           clang --version
+
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
 
       - name: Check workspace
         run: blood check

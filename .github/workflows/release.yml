@@ -30,7 +30,7 @@ jobs:
 
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
 
@@ -47,6 +47,9 @@ jobs:
         run: |
           blood --version
           clang --version
+
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
 
       - name: Check & test
         run: |
@@ -73,7 +76,7 @@ jobs:
           tar -C dist -czf "dist/${STAGE_NAME}.tar.gz" "${STAGE_NAME}"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: typo-${{ matrix.platform }}
           path: dist/*.tar.gz
@@ -88,7 +91,7 @@ jobs:
 
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
