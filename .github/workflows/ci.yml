@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+          - name: macOS ARM64
+            os: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood toolchain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain
+        run: |
+          blood --version
+          clang --version
+
+      - name: Check workspace
+        run: blood check
+
+      - name: Lint workspace
+        run: blood lint typo.core typo.proto typo.std typo.server typo.tui typo custom_typo custom_typo.plugins
+
+      - name: Run tests
+        run: blood test
+
+      - name: Build release binary
+        run: blood build typo.main --release -o ./typo
+
+      - name: Smoke test binary
+        run: |
+          ./typo --version
+          ./typo --health

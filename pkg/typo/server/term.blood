@@ -80,7 +80,7 @@ priv fn default_pty_env() -> pty.EnvPolicy {
     let pairs: Vec<(str, str)> = []
     pairs.push(("TERM", "xterm-256color"))
     pairs.push(("COLORTERM", "truecolor"))
-    pty.EnvPolicy.Overlay(move pairs)
+    pty.EnvPolicy.Overlay { set: move pairs }
 }
 
 /// Long-lived background actor that manages all active PTY child processes for integrated

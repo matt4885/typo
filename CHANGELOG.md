@@ -5,6 +5,9 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **GitHub Actions CI & Multi-Platform Release Workflows** (`.github/workflows/ci.yml`, `.github/workflows/release.yml`):
+  - Added CI workflow running `blood check`, workspace `blood lint`, `blood test`, release build, and `--version`/`--health` smoke checks on `push`/`pull_request` to `main` across Linux x86_64 (`ubuntu-24.04`), Linux ARM64 (`ubuntu-24.04-arm`), and macOS ARM64 (`macos-15`).
+  - Added release-published (`gh release create` / GitHub Releases UI) & manual `workflow_dispatch` Release workflow that packages `typo-<tag>-<platform>.tar.gz` archives + `SHA256SUMS.txt` and attaches them to the GitHub Release.
 - **Live Session Settings in `M-x`, Unified `Settings` Picker (`C-x .`), & Ergonomic Command/Keymap Overhaul** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/session/settings.blood`, `pkg/typo/server/config.blood`):
   - **Unified `Settings` Floating Picker (`config.settings`, `C-x .` / `C-c t ,`)**: browses all 21 `[editor]` settings with live `[value]` badges, defaults, valid ranges, and descriptions; pressing `Ret` toggles/cycles booleans and enums live in-place, opens the Theme Picker for `theme`, or opens a pre-filled validated `SetSetting` prompt for numeric/string settings (session-only; edit `C-x ,` `config.toml` to persist).
   - **Full `set.*` Live Settings Commands in `M-x`**: added `set.line-numbers`, `set.git-gutter`, `set.auto-complete`, `set.auto-complete-min-chars`, `set.use-tabs`, `set.tab-width`, `set.fill-column`, `set.ruler-column`, `set.scrolloff`, and `set.scroll-lines` alongside normalized `set.theme`, `set.soft-wrap`, `set.cursorline`, `set.indent-guides`, `set.ruler`, `set.inline-diagnostics`, and `set.auto-pairs`, with live `Current: <value>` annotations rendered in the `M-x` preview pane.
@@ -26,6 +29,8 @@ All notable changes to Typo are documented in this file.
   - **Bookmarks & Named Registers (`C-x r` submenu)**: classic Emacs registers modernized with floating Helix previews — `C-x r Space`/`m` (bookmark point), `C-x r j` (jump to bookmark, pushing onto `M-,` jump-back stack and showing all saved bookmarks live in the floating hint popup), `C-x r s` (copy region/line to named text register), `C-x r i` (multi-cursor atomic insert from register), and `C-x r l` (floating two-pane **Bookmarks & Registers Picker** with live preview).
 
 ### Changed
+- **Blood `0.0.23` Toolchain & Dependency Upgrade (`package.lock`, `pkg/typo/server/term.blood`)**:
+  - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.22` to `v0.0.23`, and updated `default_pty_env` for `pty.EnvPolicy.Overlay { set: ... }`.
 - **Blood Lint & Dead-Code Cleanup (`typo.core`, `typo.proto`, `typo.std`, `typo.server`, `typo.tui`, `AGENTS.md`)**:
   - Eliminated all workspace `blood lint` findings: added `@derive(Copy)` to `typo.proto.FrameDecode` and replaced real `Clock.sleep` waits in `pkg/typo/server/watcher_tests.blood` with a deterministic watcher-attached readiness callback and `with_timeout` channel receives.
   - Pruned ~500 lines of dead code surfaced by `blood lint --dead`, including the obsolete `pkg/typo/tui/color_derive.blood` wrapper (updating `color_derive_tests.blood` to call `typo.core` directly), the legacy `run_lsp_actor` / `resolve_lsp_program` loop (migrating `lsp_tests.blood` to exercise the live `run_lsp_supervisor`), unused `typo.std` placeholder types, and unused internal helpers in `typo.core` and `typo.server`.

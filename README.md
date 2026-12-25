@@ -17,17 +17,48 @@
 
 ---
 
-## Quick Start
+## Installation
 
-Requires the Blood toolchain (`v0.0.22+`) and Clang 16+.
+### Prebuilt Binaries (Linux & macOS)
+
+Download the archive for your platform from [GitHub Releases](https://github.com/matt4885/typo/releases) (`linux-x86_64`, `linux-arm64`, or `macos-arm64` for macOS 15+ Apple Silicon) — no Blood toolchain required:
 
 ```sh
-# Type-check & run the full test suite (117 tests)
+tar -xzf typo-<version>-<platform>.tar.gz
+cd typo-<version>-<platform>
+./typo --health
+
+# Optional: install onto your PATH
+install -m 755 ./typo ~/.local/bin/typo
+```
+
+> **macOS note:** Because release binaries are unsigned, if macOS blocks the first launch run `xattr -d com.apple.quarantine ./typo`.
+
+### Windows (via WSL2)
+
+`typo` relies on POSIX PTYs and `/bin/sh`, so native Windows is not supported yet. On Windows 10/11, install **WSL2** (e.g. Ubuntu 24.04) with [Windows Terminal](https://aka.ms/terminal), then use either the `linux-x86_64` / `linux-arm64` prebuilt binary or build from source inside WSL2.
+
+### Build from Source
+
+Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.23+`) and Clang 16+ (Linux x86_64/ARM64 or macOS 15+ Apple Silicon):
+
+```sh
+# Install Blood (if not already installed)
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+# Type-check & run the full test suite
 blood check && blood test
 
 # Build an optimized native release binary
 blood build typo.main --release -o ./typo
+```
 
+---
+
+## Quick Start
+
+```sh
 # Run standalone
 ./typo [FILES...]
 
