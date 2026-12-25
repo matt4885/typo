@@ -1004,25 +1004,6 @@ pub fn LineHighlighter.step_line(
     }
 }
 
-/// Look up the `SyntaxTone` covering byte offset `byte_off` inside a sorted `ToneSpan` list
-/// using binary search in O(log M).
-pub fn tone_at_byte(spans: Vec<ToneSpan>, byte_off: u64) -> typo.proto.SyntaxTone {
-    let lo: u64 = 0
-    let hi = spans.len()
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        let sp = spans[mid]
-        if byte_off < sp.start {
-            hi = mid
-        } else if byte_off >= sp.end {
-            lo = mid + 1
-        } else {
-            return sp.tone
-        }
-    }
-    .Plain
-}
-
 /// Amortized O(1) lookup for monotonically non-decreasing `byte_off` queries over sorted `ToneSpan`s.
 pub fn tone_at_byte_cursor(
     spans: Vec<ToneSpan>,

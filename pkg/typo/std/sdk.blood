@@ -1,24 +1,5 @@
 namespace typo.std
 
-pub enum Error {
-    UnknownCommand { name: str }
-    InvalidOperation { reason: str }
-}
-
-@derive(Copy, Eq, Hash)
-pub struct ModeId {
-    pub raw: u64
-}
-
-pub struct CommandMeta {
-    pub id: typo.core.CommandId
-    pub name: str
-    pub title: str
-    pub doc: str
-    pub category: str
-    pub interactive: bool
-}
-
 /// Lifecycle points at which an extension hook may run.
 @derive(Copy, Eq, Hash)
 pub enum HookKind {

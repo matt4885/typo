@@ -240,10 +240,6 @@ pub fn move_line_delta_with_tab(s: Selections, r: Rope, delta: i64, tab_width: u
     Selections.normalize(move out, s.primary)
 }
 
-pub fn move_line_delta(s: Selections, r: Rope, delta: i64) -> Selections {
-    move_line_delta_with_tab(s, r, delta, 4)
-}
-
 pub fn move_buffer_start(s: Selections) -> Selections {
     let out: Vec<Selection> = []
     for sel in s.items {

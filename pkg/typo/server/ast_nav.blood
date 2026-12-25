@@ -85,10 +85,6 @@ pub fn AstContext.evict_buffer(mut ctx: AstContext, buffer_id: u64) {
     let _ = ctx.cache.remove(buffer_id)
 }
 
-pub fn AstContext.clear_cache(mut ctx: AstContext) {
-    ctx.cache = Map.new<u64, CachedAst>()
-}
-
 pub fn AstContext.reset_probed_grammars(mut ctx: AstContext) {
     ctx.probed_disk_langs = Set.new<str>()
     ctx.cache = Map.new<u64, CachedAst>()
@@ -265,8 +261,6 @@ pub fn AstContext.ensure_buffer_tree(
 //  17: _pair_list (hidden)
 //  18: _val_list  (hidden)
 
-priv const BSTB_HDR_VERSION: u64 = 4
-priv const BSTB_HDR_ABI: u64 = 8
 priv const BSTB_HDR_SYMBOLS: u64 = 12
 priv const BSTB_HDR_TOKENS: u64 = 20
 priv const BSTB_HDR_STATES: u64 = 32

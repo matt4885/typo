@@ -247,6 +247,17 @@ pub fn run_watch_actor(
     ev_tx: std.sync.Sink<WatchEvent>,
     on_wake: || -> (),
 ) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    run_watch_actor_with_ready(workspace_root, extra_watch_dir, stop_token, ev_tx, { => () }, on_wake)
+}
+
+priv fn run_watch_actor_with_ready(
+    workspace_root: str,
+    extra_watch_dir: Option<str>,
+    stop_token: std.tasks.CancelToken,
+    ev_tx: std.sync.Sink<WatchEvent>,
+    on_ready: || -> (),
+    on_wake: || -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     if stop_token.is_cancelled() {
         return
     }
@@ -282,6 +293,8 @@ pub fn run_watch_actor(
             let _ = w.attach(extra_dir)
         }
     }
+
+    on_ready()
 
     let raw_batch: Vec<watch.Event> = []
     let overflows: Vec<watch.Overflow> = []

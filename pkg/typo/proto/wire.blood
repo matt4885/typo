@@ -2,6 +2,7 @@ namespace typo.proto
 
 pub const MAX_FRAME_BYTES: u64 = 16777216
 
+@derive(Copy)
 pub enum FrameDecode<T> {
     NeedMore
     Message { msg: T, consumed: u64 }

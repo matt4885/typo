@@ -719,12 +719,6 @@ pub fn load_layered_config(user_path: str, workspace_root: str) -> ConfigLoadRes
     ConfigLoadResult { config: move cfg, loaded_count: loaded_count, warning: move warning }
 }
 
-/// Convenience helper for CLI startup.
-pub fn load_config_from_env() -> EditorConfig needs { std.sys.Fs, std.sys.Env } {
-    let up = user_config_path()
-    load_layered_config(up, ".").config
-}
-
 pub fn apply_key_overrides(mut km: typo.core.KeymapTrie, config: EditorConfig) {
     let cmds = typo.core.builtin_commands()
     for ov in config.key_overrides {

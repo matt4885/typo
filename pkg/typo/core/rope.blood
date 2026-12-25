@@ -157,21 +157,6 @@ priv fn build_from_level(move nodes: Vec<RopeNode>, height: u64) -> BuiltTree {
     BuiltTree { node: move root, height: h }
 }
 
-priv fn collect_leaves(node: RopeNode, mut out: Vec<RopeNode>) {
-    match node {
-        RopeNode.Leaf { text, metrics } => {
-            if metrics.bytes > 0 {
-                out.push(RopeNode.Leaf { text: text.clone(), metrics: metrics })
-            }
-        }
-        RopeNode.Branch { children, metrics: _ } => {
-            for child in children {
-                collect_leaves(child, mut out)
-            }
-        }
-    }
-}
-
 pub struct Rope {
     priv root: RopeNode
     priv height: u64
@@ -201,10 +186,6 @@ pub fn Rope.char_len(r: Rope) -> u64 {
 
 pub fn Rope.line_count(r: Rope) -> u64 {
     node_metrics(r.root).lines + 1
-}
-
-pub fn Rope.utf16_len(r: Rope) -> u64 {
-    node_metrics(r.root).utf16_units
 }
 
 pub fn Rope.is_empty(r: Rope) -> bool {
@@ -568,46 +549,6 @@ pub fn Rope.byte_to_line(r: Rope, offset: u64) -> u64 fails { Error } {
     node_byte_to_line(r.root, offset)
 }
 
-priv fn node_byte_to_char(node: RopeNode, offset: u64) -> u64 {
-    match node {
-        RopeNode.Leaf { text, metrics: _ } => {
-            let chars: u64 = 0
-            let i: u64 = 0
-            while i < offset {
-                if (text.byte(i) & 192u8) != 128u8 {
-                    chars = chars + 1
-                }
-                i = i + 1
-            }
-            chars
-        }
-        RopeNode.Branch { children, metrics: _ } => {
-            let rem = offset
-            let char_acc: u64 = 0
-            for child in children {
-                let m = node_metrics(child)
-                if rem <= m.bytes {
-                    return char_acc + node_byte_to_char(child, rem)
-                }
-                rem = rem - m.bytes
-                char_acc = char_acc + m.chars
-            }
-            char_acc
-        }
-    }
-}
-
-pub fn Rope.byte_to_char(r: Rope, offset: u64) -> u64 fails { Error } {
-    let len = r.byte_len()
-    if offset > len {
-        fail Error.OutOfBounds { index: offset, len: len }
-    }
-    if !r.is_char_boundary(offset) {
-        fail Error.InvalidCharBoundary { offset: offset }
-    }
-    node_byte_to_char(r.root, offset)
-}
-
 priv fn node_byte_to_utf16(node: RopeNode, offset: u64) -> u64 {
     match node {
         RopeNode.Leaf { text, metrics: _ } => {
@@ -689,13 +630,6 @@ priv fn node_utf16_to_byte(node: RopeNode, target_u16: u64) -> u64 {
     }
 }
 
-pub fn Rope.byte_to_pos(r: Rope, offset: u64) -> TextPos fails { Error } {
-    let line = r.byte_to_line(offset)?
-    let line_start = r.line_to_byte(line)?
-    let col = r.byte_to_char(offset)? - r.byte_to_char(line_start)?
-    TextPos { line: line, col: col }
-}
-
 pub fn Rope.byte_to_utf16_pos(r: Rope, offset: u64) -> TextPos fails { Error } {
     let line = r.byte_to_line(offset)?
     let line_start = r.line_to_byte(line)?
@@ -742,52 +676,6 @@ pub fn Rope.line_str(r: Rope, line: u64) -> str fails { Error } {
     let start = r.line_to_byte(line)?
     let end = r.line_end_byte(line)?
     r.slice(start, end)?
-}
-
-priv fn node_char_to_byte(node: RopeNode, target_char: u64) -> u64 {
-    match node {
-        RopeNode.Leaf { text, metrics: _ } => {
-            let chars: u64 = 0
-            let i: u64 = 0
-            let n = text.len()
-            while i < n && chars < target_char {
-                chars = chars + 1
-                i = i + 1
-                while i < n && (text.byte(i) & 192u8) == 128u8 {
-                    i = i + 1
-                }
-            }
-            i
-        }
-        RopeNode.Branch { children, metrics: _ } => {
-            let rem = target_char
-            let byte_acc: u64 = 0
-            for child in children {
-                let m = node_metrics(child)
-                if rem <= m.chars {
-                    return byte_acc + node_char_to_byte(child, rem)
-                }
-                rem = rem - m.chars
-                byte_acc = byte_acc + m.bytes
-            }
-            byte_acc
-        }
-    }
-}
-
-/// Byte offset for a 0-based `(line, char_col)` clamped to the end of `line` in O(log N).
-pub fn Rope.pos_to_byte(r: Rope, pos: TextPos) -> u64 fails { Error } {
-    let lc = r.line_count()
-    if pos.line >= lc {
-        fail Error.OutOfBounds { index: pos.line, len: lc }
-    }
-    let line_start = r.line_to_byte(pos.line)?
-    let line_end = r.line_end_byte(pos.line)?
-    let start_ch = r.byte_to_char(line_start)?
-    let end_ch = r.byte_to_char(line_end)?
-    let max_col = end_ch - start_ch
-    let clamped_col = if pos.col > max_col { max_col } else { pos.col }
-    node_char_to_byte(r.root, start_ch + clamped_col)
 }
 
 /// Return `true` if byte range `[start, end)` inside `node` contains any non-plain-ASCII byte
@@ -1338,15 +1226,4 @@ pub fn Rope.replace_range(mut r: Rope, start: u64, end: u64, text: str) fails { 
 
 pub fn Rope.insert(mut r: Rope, offset: u64, text: str) fails { Error } {
     r.replace_range(offset, offset, text)?
-}
-
-pub fn Rope.delete(mut r: Rope, start: u64, end: u64) fails { Error } {
-    r.replace_range(start, end, "")?
-}
-
-pub fn Rope.clone_rope(r: Rope) -> Rope {
-    let leaves: Vec<RopeNode> = []
-    collect_leaves(r.root, mut leaves)
-    let built = build_from_level(move leaves, 0)
-    Rope { root: move built.node, height: built.height }
 }

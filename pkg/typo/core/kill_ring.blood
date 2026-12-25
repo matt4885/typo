@@ -24,14 +24,6 @@ pub fn KillRing.new() -> KillRing {
     KillRing { entries: [], max_entries: DEFAULT_MAX_KILLS, last_was_kill: false }
 }
 
-pub fn KillRing.len(kr: KillRing) -> u64 {
-    kr.entries.len()
-}
-
-pub fn KillRing.is_empty(kr: KillRing) -> bool {
-    kr.entries.is_empty()
-}
-
 pub fn KillRing.break_chain(mut kr: KillRing) {
     kr.last_was_kill = false
 }

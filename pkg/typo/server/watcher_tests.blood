@@ -324,6 +324,31 @@ test "DaemonHub.apply_watch_event broadcasts auto-reloaded frames to all attache
     }
 }
 
+priv fn recv_ready_timeout(ch: std.sync.Channel<u8>, timeout_ns: i64) -> bool needs { std.tasks.Tasks } {
+    try {
+        with_timeout(std.time.Duration { ns: timeout_ns }) {
+            let _ = ch.recv()?
+            true
+        }
+    } catch {
+        std.tasks.Timeout | std.sync.ChannelClosed => false
+    }
+}
+
+priv fn recv_watch_event_timeout(
+    ch: std.sync.Channel<WatchEvent>,
+    timeout_ns: i64,
+) -> Option<WatchEvent> needs { std.tasks.Tasks } {
+    try {
+        let wev = with_timeout(std.time.Duration { ns: timeout_ns }) {
+            ch.recv()?
+        }
+        .Some(move wev)
+    } catch {
+        std.tasks.Timeout | std.sync.ChannelClosed => .None
+    }
+}
+
 test "end-to-end live watch actor delivers external edits to Session and shuts down cleanly" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("typo-watch-live")?
@@ -347,6 +372,11 @@ test "end-to-end live watch actor delivers external edits to Session and shuts d
         defer std.sync.Channel.release(move init_ch)
         let _ = init_ch.try_send(root.clone())
 
+        let ready_ch = std.sync.Channel.new<u8>(1)
+        defer std.sync.Channel.release(move ready_ch)
+        let ready_tx = ready_ch.sink()
+        defer std.sync.Sink.release(move ready_tx)
+
         let stop_src = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move stop_src)
         let stop_tok = stop_src.token()
@@ -357,15 +387,22 @@ test "end-to-end live watch actor delivers external edits to Session and shuts d
                 let wroot = init_ch.recv() ?? "."
                 let tx = ev_tx.share()
                 defer std.sync.Sink.release(move tx)
-                run_watch_actor(wroot, .None, stop_tok, tx) {
-                    let _ = wake_count.fetch_add(1u64, .Release)
-                }
+                let rtx = ready_tx.share()
+                defer std.sync.Sink.release(move rtx)
+                run_watch_actor_with_ready(
+                    wroot,
+                    .None,
+                    stop_tok,
+                    tx,
+                    { => let _ = rtx.try_send(1u8) },
+                    { => let _ = wake_count.fetch_add(1u64, .Release) },
+                )
             }
             defer std.tasks.Task.join_ok(move watcher_task)
             defer stop_src.cancel()
 
-            // Give the background task a brief moment to attach inotify watches
-            std.sys.Clock.sleep(std.time.Duration { ns: 60000000i64 })
+            // Wait deterministically for the OS watcher to finish attaching before writing
+            assert recv_ready_timeout(ready_ch, 3000000000i64)
 
             // Perform external modification AND create a new file in the watched temp directory
             std.sys.write_text(fpath, "reloaded live via watch!\n")?
@@ -374,18 +411,19 @@ test "end-to-end live watch actor delivers external edits to Session and shuts d
             let reloaded = false
             let deadline_ns = std.sys.Clock.now() + 3000000000u64
             while std.sys.Clock.now() < deadline_ns {
-                let drained: Vec<WatchEvent> = []
-                let _ = ev_ch.drain(mut drained)
-                for wev in move drained {
-                    let _ = session.apply_watch_event(move wev)
+                let rem_ns = (deadline_ns - std.sys.Clock.now()).to_i64()
+                match recv_watch_event_timeout(ev_ch, rem_ns) {
+                    .Some(wev) => {
+                        let _ = session.apply_watch_event(move wev)
+                        if active_buffer_text(session) == "reloaded live via watch!\n"
+                            && session.cached_workspace_files.is_none()
+                        {
+                            reloaded = true
+                            break
+                        }
+                    }
+                    .None => break
                 }
-                if active_buffer_text(session) == "reloaded live via watch!\n"
-                    && session.cached_workspace_files.is_none()
-                {
-                    reloaded = true
-                    break
-                }
-                std.sys.Clock.sleep(std.time.Duration { ns: 20000000i64 })
             }
 
             assert reloaded

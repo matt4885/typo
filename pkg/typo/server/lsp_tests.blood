@@ -63,36 +63,31 @@ test "live blood lsp integration: initialize, live publishDiagnostics, and clean
 
         let cfg = EditorConfig.default_config()
         let spec = cfg.lsp_for_lang("blood") ?? LspServerConfig { lang: "blood", program: "blood", args: [] }
-        let prog = resolve_lsp_program(spec)
+        let home_dir = std.sys.Env.var("HOME") ?? ""
+        let prog = resolve_lsp_program_with_home(spec, home_dir)
         let args = spec.args
 
-        let to_lsp = std.sync.Channel.new<LspOutgoing>(16)
+        let to_lsp = std.sync.Channel.new<LspSupervisorCmd>(16)
         defer std.sync.Channel.release(move to_lsp)
         let from_lsp = std.sync.Channel.new<LspEvent>(32)
         defer std.sync.Channel.release(move from_lsp)
         let from_tx = from_lsp.sink()
         defer std.sync.Sink.release(move from_tx)
 
-        let prog_ch = std.sync.Channel.new<str>(1)
-        defer std.sync.Channel.release(move prog_ch)
-        let _ = prog_ch.try_send(move prog)
-        let args_ch = std.sync.Channel.new<Vec<str>>(1)
-        defer std.sync.Channel.release(move args_ch)
-        let _ = args_ch.try_send(move args)
-        let root_ch = std.sync.Channel.new<str>(1)
-        defer std.sync.Channel.release(move root_ch)
-        let _ = root_ch.try_send(root_dir.clone())
-
         scope {
             let actor = fork {
-                let p = prog_ch.recv() ?? "blood"
-                let a = args_ch.recv() ?? []
-                let r = root_ch.recv() ?? "."
                 let tx = from_tx.share()
                 defer std.sync.Sink.release(move tx)
-                run_lsp_actor("blood", p, move a, r, to_lsp, tx) {}
+                run_lsp_supervisor(to_lsp, tx) {}
             }
             defer std.tasks.Task.join_ok(move actor)
+
+            let _ = to_lsp.send(LspSupervisorCmd.EnsureStarted {
+                lang: "blood"
+                program: move prog
+                args: move args
+                workspace_abs: root_dir.clone()
+            })
 
             let ev = from_lsp.recv()?
             match ev {
@@ -103,7 +98,10 @@ test "live blood lsp integration: initialize, live publishDiagnostics, and clean
             // Send didOpen for main.blood containing an unbound symbol -> receive real Diagnostics!
             let uri = path_to_file_uri(main_path)
             let did_open = build_did_open_json(uri, "blood", 1, bad_src)
-            let _ = to_lsp.send(LspOutgoing.RawJson(move did_open))
+            let _ = to_lsp.send(LspSupervisorCmd.Send {
+                lang: "blood"
+                msg: LspOutgoing.RawJson(move did_open)
+            })
 
             let diag_ev = from_lsp.recv()?
             match diag_ev {
@@ -116,7 +114,7 @@ test "live blood lsp integration: initialize, live publishDiagnostics, and clean
                 _ => assert false
             }
 
-            let _ = to_lsp.send(LspOutgoing.Shutdown)
+            let _ = to_lsp.send(LspSupervisorCmd.Shutdown)
         }
     }
 }
