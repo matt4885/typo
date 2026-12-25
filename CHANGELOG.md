@@ -6,7 +6,7 @@ All notable changes to Typo are documented in this file.
 
 ### Added
 - **GitHub Actions CI & Multi-Platform Release Workflows** (`.github/workflows/ci.yml`, `.github/workflows/release.yml`):
-  - Added CI workflow running `blood check`, workspace `blood lint`, `blood test`, release build, and `--version`/`--health` smoke checks on `push`/`pull_request` to `main` across Linux x86_64 (`ubuntu-24.04`), Linux ARM64 (`ubuntu-24.04-arm`), and macOS ARM64 (`macos-15`).
+  - Added CI workflow running `blood check`, workspace `blood lint`, `blood test`, release build, and `--version`/`--health` smoke checks on `push`/`pull_request` to `main` across Linux x86_64 (`ubuntu-24.04`), Linux ARM64 (`ubuntu-24.04-arm`), and macOS ARM64 (`macos-latest`, targeting macOS 15.0+).
   - Added release-published (`gh release create` / GitHub Releases UI) & manual `workflow_dispatch` Release workflow that packages `typo-<tag>-<platform>.tar.gz` archives + `SHA256SUMS.txt` and attaches them to the GitHub Release.
 - **Live Session Settings in `M-x`, Unified `Settings` Picker (`C-x .`), & Ergonomic Command/Keymap Overhaul** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/session/settings.blood`, `pkg/typo/server/config.blood`):
   - **Unified `Settings` Floating Picker (`config.settings`, `C-x .` / `C-c t ,`)**: browses all 21 `[editor]` settings with live `[value]` badges, defaults, valid ranges, and descriptions; pressing `Ret` toggles/cycles booleans and enums live in-place, opens the Theme Picker for `theme`, or opens a pre-filled validated `SetSetting` prompt for numeric/string settings (session-only; edit `C-x ,` `config.toml` to persist).

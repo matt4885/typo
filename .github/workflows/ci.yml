@@ -27,7 +27,7 @@ jobs:
           - name: Linux ARM64
             os: ubuntu-24.04-arm
           - name: macOS ARM64
-            os: macos-15
+            os: macos-latest
 
     steps:
       - name: Checkout repository
@@ -46,6 +46,9 @@ jobs:
         run: |
           blood --version
           clang --version
+          if [ "$(uname -s)" = "Darwin" ]; then
+            echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+          fi
 
       - name: Fetch locked dependencies
         run: blood pkg fetch
