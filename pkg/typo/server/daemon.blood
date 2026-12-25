@@ -589,12 +589,7 @@ priv enum HubCommand {
     Connected { client_id: u64, out_tx: std.sync.Sink<typo.proto.ServerMsg> }
     Event { client_id: u64, ev: typo.proto.ClientEvent }
     Disconnected { client_id: u64 }
-    PickerResult { ev: PickerSearchEvent }
-    WatchChanged { ev: WatchEvent }
-    CompileResult { ev: CompileEvent }
-    TermResult { ev: TermEvent }
-    LspResult { ev: LspEvent }
-    FlushDebounce
+    Actor(ActorEvent)
 }
 
 priv struct ClientSinkSlot {
@@ -633,12 +628,7 @@ priv fn drop_hub_cmd(move cmd: HubCommand) {
         HubCommand.Connected { client_id: _, out_tx } => std.sync.Sink.release(move out_tx)
         HubCommand.Event { .. }
         | HubCommand.Disconnected { .. }
-        | HubCommand.PickerResult { .. }
-        | HubCommand.WatchChanged { .. }
-        | HubCommand.CompileResult { .. }
-        | HubCommand.TermResult { .. }
-        | HubCommand.LspResult { .. }
-        | HubCommand.FlushDebounce => {}
+        | HubCommand.Actor(_) => {}
     }
 }
 
@@ -954,10 +944,6 @@ pub fn run_tcp_daemon_with_options(
         .None => ""
     }
 
-    let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
-    defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((ws_root.clone(), watch_config_dir_for(opt_user_cfg_path, ws_root)))
-
     // Construct the hub before `scope {}` so non-Portable ExtensionRegistry handlers stay on the
     // main task and no outer owned values are moved inside the scope region.
     let hub = DaemonHub.new(move cfg_res.config, move opt_auth_token)
@@ -965,6 +951,7 @@ pub fn run_tcp_daemon_with_options(
         .Some(ext_reg) => hub.session.set_extensions(move ext_reg)
         .None => {}
     }
+    let user_cfg_for_watch = opt_user_cfg_path.clone()
     hub.session.user_config_path = move opt_user_cfg_path
     hub.session.home_dir = opt_home_dir.clone()
     hub.session.shell_program = move opt_shell_program
@@ -980,10 +967,33 @@ pub fn run_tcp_daemon_with_options(
     hub.session.memory_dir = move mem_dir_str
     let _ = hub.session.load_workspace_memory()
 
-    let watch_cancel = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move watch_cancel)
-    let watch_stop_tok = watch_cancel.token()
+    let blood_lsp = hub.session.config.lsp_for_lang("blood")
+    run_daemon_actor_hub(
+        mut hub,
+        listener_ch,
+        port,
+        ws_abs,
+        user_cfg_for_watch,
+        home,
+        lsp_enabled,
+        move blood_lsp,
+    )
 
+    if !opt_session_path.is_empty() {
+        remove_session_file(opt_session_path)
+    }
+}
+
+priv fn run_daemon_actor_hub(
+    mut hub: DaemonHub,
+    listener_ch: std.sync.Channel<std.os.Fd>,
+    port: u16,
+    ws_abs: str,
+    user_cfg_for_watch: str,
+    home: str,
+    lsp_enabled: bool,
+    move blood_lsp: Option<LspServerConfig>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, pty.PtySys, std.os.Libc, std.tasks.Tasks } {
     let hub_ch = std.sync.Channel.new<HubCommand>(256)
     defer std.sync.Channel.close_drain(move hub_ch) { move item =>
         drop_hub_cmd(move item)
@@ -996,316 +1006,82 @@ pub fn run_tcp_daemon_with_options(
     }
     let accept_hub_tx = hub_ch.sink()
     defer std.sync.Sink.release(move accept_hub_tx)
-    let to_picker_ch = std.sync.Channel.new<PickerSearchReq>(64)
-    defer std.sync.Channel.release(move to_picker_ch)
-    let to_picker_tx = to_picker_ch.sink()
-    defer std.sync.Sink.release(move to_picker_tx)
-    let to_compile_ch = std.sync.Channel.new<CompileReq>(32)
-    defer std.sync.Channel.release(move to_compile_ch)
-    let to_compile_tx = to_compile_ch.sink()
-    defer std.sync.Sink.release(move to_compile_tx)
-    let to_term_ch = std.sync.Channel.new<TermReq>(128)
-    defer std.sync.Channel.release(move to_term_ch)
-    let to_term_tx = to_term_ch.sink()
-    defer std.sync.Sink.release(move to_term_tx)
-    let to_lsp_ch = std.sync.Channel.new<LspSupervisorCmd>(128)
-    defer std.sync.Channel.release(move to_lsp_ch)
-    let to_lsp_tx = to_lsp_ch.sink()
-    defer std.sync.Sink.release(move to_lsp_tx)
-    let debounce_arm_ch = std.sync.Channel.new<u8>(8)
-    defer std.sync.Channel.release(move debounce_arm_ch)
-    let debounce_arm_tx = debounce_arm_ch.sink()
-    defer std.sync.Sink.release(move debounce_arm_tx)
+    let actor_ev_ch = std.sync.Channel.unbounded<ActorEvent>()
+    defer std.sync.Channel.release(move actor_ev_ch)
+    let actor_ev_tx = actor_ev_ch.sink()
+    defer std.sync.Sink.release(move actor_ev_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
 
-    // Pre-warm Blood LSP inside a Blood workspace when enabled (before `scope {}`)
-    if lsp_enabled
-        && ((std.sys.Fs.exists(std.path.join(ws_abs, "workspace.blood")) ?? false)
-            || (std.sys.Fs.exists(std.path.join(ws_abs, "package.blood")) ?? false))
-    {
-        if hub.session.config.lsp_for_lang("blood") is .Some(spec) {
-            let prog = resolve_lsp_program_with_home(spec, home)
-            let _ = to_lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
-                lang: "blood"
-                program: move prog
-                args: move spec.args
-                workspace_abs: ws_abs.clone()
-            })
-        }
-    }
-
-    scope {
-        let picker_task = fork {
-            let picker_ev_ch = std.sync.Channel.unbounded<PickerSearchEvent>()
-            defer std.sync.Channel.release(move picker_ev_ch)
-            let picker_ev_tx = picker_ev_ch.sink()
-            defer std.sync.Sink.release(move picker_ev_tx)
-            let picker_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move picker_hub_tx)
-            run_picker_search_actor(to_picker_ch, picker_ev_tx) {
-                let drained: Vec<PickerSearchEvent> = []
-                let _ = picker_ev_ch.drain(mut drained)
-                for pev in move drained {
-                    match picker_hub_tx.try_send(HubCommand.PickerResult { ev: move pev }) {
+    run_actor_supervisor(ws_abs, user_cfg_for_watch, home, lsp_enabled, move blood_lsp, actor_ev_tx) { sinks =>
+        scope {
+            let actor_relay_task = fork {
+                let relay_hub_tx = accept_hub_tx.share()
+                defer std.sync.Sink.release(move relay_hub_tx)
+                loop {
+                    let aev = try { actor_ev_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+                    match relay_hub_tx.try_send(HubCommand.Actor(move aev)) {
                         .Ok(()) => {}
                         .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
-                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
-                    }
-                }
-            }
-        }
-        defer std.tasks.Task.join_ok(move picker_task)
-
-        let watch_task = fork {
-            let watch_ev_ch = std.sync.Channel.unbounded<WatchEvent>()
-            defer std.sync.Channel.release(move watch_ev_ch)
-            let watch_ev_tx = watch_ev_ch.sink()
-            defer std.sync.Sink.release(move watch_ev_tx)
-            let watch_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move watch_hub_tx)
-            let init_opt: Option<(str, Option<str>)> = try {
-                .Some(watch_init_ch.recv()?)
-            } catch {
-                std.sync.ChannelClosed => .None
-            }
-            if init_opt is .Some(pair) {
-                run_watch_actor(pair.0, pair.1, watch_stop_tok, watch_ev_tx) {
-                    let drained: Vec<WatchEvent> = []
-                    let _ = watch_ev_ch.drain(mut drained)
-                    for wev in move drained {
-                        match watch_hub_tx.try_send(HubCommand.WatchChanged { ev: move wev }) {
-                            .Ok(()) => {}
-                            .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
-                            .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                        .Err(std.sync.SendError.Closed { item }) => {
+                            drop_hub_cmd(move item)
+                            break
                         }
                     }
                 }
             }
-        }
-        defer std.tasks.Task.join_ok(move watch_task)
-        defer watch_cancel.cancel()
+            defer std.tasks.Task.join_ok(move actor_relay_task)
+            defer std.sync.Channel.close(actor_ev_ch)
 
-        let compile_task = fork {
-            let compile_ev_ch = std.sync.Channel.unbounded<CompileEvent>()
-            defer std.sync.Channel.release(move compile_ev_ch)
-            let compile_ev_tx = compile_ev_ch.sink()
-            defer std.sync.Sink.release(move compile_ev_tx)
-            let compile_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move compile_hub_tx)
-            run_compile_actor(to_compile_ch, compile_ev_tx) {
-                let drained: Vec<CompileEvent> = []
-                let _ = compile_ev_ch.drain(mut drained)
-                for cev in move drained {
-                    match compile_hub_tx.try_send(HubCommand.CompileResult { ev: move cev }) {
-                        .Ok(()) => {}
-                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
-                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
-                    }
-                }
+            let net_task = fork {
+                let net_hub_tx = accept_hub_tx.share()
+                defer std.sync.Sink.release(move net_hub_tx)
+                run_tcp_accept_pool(listener_ch, incoming_ch, net_hub_tx, stop_flag)
             }
-        }
-        defer std.tasks.Task.join_ok(move compile_task)
+            defer std.tasks.Task.join_ok(move net_task)
 
-        let term_task = fork {
-            let term_ev_ch = std.sync.Channel.unbounded<TermEvent>()
-            defer std.sync.Channel.release(move term_ev_ch)
-            let term_ev_tx = term_ev_ch.sink()
-            defer std.sync.Sink.release(move term_ev_tx)
-            let term_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move term_hub_tx)
-            run_term_actor(to_term_ch, term_ev_tx) {
-                let drained: Vec<TermEvent> = []
-                let _ = term_ev_ch.drain(mut drained)
-                for tev in move drained {
-                    match term_hub_tx.try_send(HubCommand.TermResult { ev: move tev }) {
-                        .Ok(()) => {}
-                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
-                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+            // Hub loop runs directly on the main scope task so non-Portable ExtensionRegistry handlers
+            // never cross a channel or fork boundary.
+            let client_sinks: Vec<ClientSinkSlot> = []
+            defer release_all_client_sinks(move client_sinks)
+
+            loop {
+                let cmd = try { hub_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+                match move cmd {
+                    HubCommand.Connected { client_id, out_tx } => {
+                        hub.connect_client(client_id)
+                        client_sinks.push(ClientSinkSlot { client_id: client_id, sink: move out_tx })
                     }
-                }
-            }
-        }
-        defer std.tasks.Task.join_ok(move term_task)
-
-        let lsp_task = fork {
-            let lsp_ev_ch = std.sync.Channel.unbounded<LspEvent>()
-            defer std.sync.Channel.release(move lsp_ev_ch)
-            let lsp_ev_tx = lsp_ev_ch.sink()
-            defer std.sync.Sink.release(move lsp_ev_tx)
-            let lsp_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move lsp_hub_tx)
-            run_lsp_supervisor(to_lsp_ch, lsp_ev_tx) {
-                let drained: Vec<LspEvent> = []
-                let _ = lsp_ev_ch.drain(mut drained)
-                for lev in move drained {
-                    match lsp_hub_tx.try_send(HubCommand.LspResult { ev: move lev }) {
-                        .Ok(()) => {}
-                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
-                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
+                    HubCommand.Disconnected { client_id } => {
+                        hub.disconnect_client(client_id)
+                        remove_client_sink(mut client_sinks, client_id)
                     }
-                }
-            }
-        }
-        defer std.tasks.Task.join_ok(move lsp_task)
-
-        let debounce_task = fork {
-            let deb_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move deb_hub_tx)
-            let deb_running = true
-            while deb_running {
-                let sig = try { debounce_arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u8 }
-                if sig == 0u8 {
-                    break
-                }
-                // Wait 150ms of quiet (in 15ms slices so shutdown exits promptly and new edits reset the timer)
-                let quiet_ticks: u64 = 0
-                while quiet_ticks < 10 {
-                    std.sys.Clock.sleep(std.time.Duration { ns: 15000000i64 })
-                    let reset = false
-                    loop {
-                        match debounce_arm_ch.try_recv() {
-                            .Ok(0u8) => {
-                                deb_running = false
-                                break
+                    HubCommand.Actor(aev) => {
+                        let deliveries = hub.apply_actor_event(move aev)
+                        sinks.forward_all_outboxes(mut hub.session)
+                        deliver_to_client_sinks(mut client_sinks, move deliveries)
+                    }
+                    HubCommand.Event { client_id, ev } => {
+                        let deliveries = hub.handle_event(client_id, move ev)
+                        sinks.forward_all_outboxes(mut hub.session)
+                        deliver_to_client_sinks(mut client_sinks, move deliveries)
+                        if hub.stopped {
+                            let _ = hub.session.flush_workspace_memory()
+                            let _ = hub.session.write_recovery_snapshots()
+                            stop_flag.store(true, .Release)
+                            let wake_opt: Option<std.os.Fd> = try {
+                                .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)
+                            } catch {
+                                std.sys.IoError { .. } => .None
                             }
-                            .Ok(_) => {
-                                reset = true
+                            match move wake_opt {
+                                .Some(wfd) => std.sys.Net.close_quiet(move wfd)
+                                .None => {}
                             }
-                            .Err(std.sync.TryRecvError.Empty) => break
-                            .Err(std.sync.TryRecvError.Closed) => {
-                                deb_running = false
-                                break
-                            }
+                            break
                         }
-                    }
-                    if !deb_running {
-                        break
-                    }
-                    if reset {
-                        quiet_ticks = 0
-                    } else {
-                        quiet_ticks = quiet_ticks + 1
-                    }
-                }
-                if deb_running {
-                    match deb_hub_tx.try_send(HubCommand.FlushDebounce) {
-                        .Ok(()) => {}
-                        .Err(std.sync.SendError.Full { item }) => drop_hub_cmd(move item)
-                        .Err(std.sync.SendError.Closed { item }) => drop_hub_cmd(move item)
                     }
                 }
             }
         }
-        defer std.tasks.Task.join_ok(move debounce_task)
-
-        let net_task = fork {
-            let net_hub_tx = accept_hub_tx.share()
-            defer std.sync.Sink.release(move net_hub_tx)
-            run_tcp_accept_pool(listener_ch, incoming_ch, net_hub_tx, stop_flag)
-        }
-        defer std.tasks.Task.join_ok(move net_task)
-
-        // Hub loop runs directly on the main scope task so non-Portable ExtensionRegistry handlers
-        // never cross a channel or fork boundary.
-        let client_sinks: Vec<ClientSinkSlot> = []
-        defer release_all_client_sinks(move client_sinks)
-
-        loop {
-            let cmd = try { hub_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
-            match move cmd {
-                HubCommand.Connected { client_id, out_tx } => {
-                    hub.connect_client(client_id)
-                    client_sinks.push(ClientSinkSlot { client_id: client_id, sink: move out_tx })
-                }
-                HubCommand.Disconnected { client_id } => {
-                    hub.disconnect_client(client_id)
-                    remove_client_sink(mut client_sinks, client_id)
-                }
-                HubCommand.PickerResult { ev } => {
-                    deliver_to_client_sinks(mut client_sinks, hub.apply_picker_event(move ev))
-                }
-                HubCommand.WatchChanged { ev } => {
-                    let deliveries = hub.apply_watch_event(move ev)
-                    if lsp_enabled {
-                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
-                    }
-                    deliver_to_client_sinks(mut client_sinks, move deliveries)
-                }
-                HubCommand.CompileResult { ev } => {
-                    deliver_to_client_sinks(mut client_sinks, hub.apply_compile_event(move ev))
-                }
-                HubCommand.TermResult { ev } => {
-                    let deliveries = hub.apply_term_event(move ev)
-                    let term_reqs = hub.session.drain_term_outbox()
-                    for treq in move term_reqs {
-                        let _ = to_term_tx.try_send(move treq)
-                    }
-                    deliver_to_client_sinks(mut client_sinks, move deliveries)
-                }
-                HubCommand.LspResult { ev } => {
-                    let deliveries = hub.apply_lsp_event(move ev)
-                    if lsp_enabled {
-                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
-                    }
-                    deliver_to_client_sinks(mut client_sinks, move deliveries)
-                }
-                HubCommand.FlushDebounce => {
-                    let deliveries = hub.flush_debounced_sync()
-                    if lsp_enabled {
-                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
-                    }
-                    deliver_to_client_sinks(mut client_sinks, move deliveries)
-                }
-                HubCommand.Event { client_id, ev } => {
-                    let deliveries = hub.handle_event(client_id, move ev)
-                    if lsp_enabled {
-                        forward_session_lsp_outbox(mut hub.session, ws_abs, home, to_lsp_tx)
-                    } else {
-                        let _ = hub.session.drain_lsp_outbox()
-                    }
-                    let picker_reqs = hub.session.drain_picker_outbox()
-                    for preq in move picker_reqs {
-                        let _ = to_picker_tx.try_send(move preq)
-                    }
-                    let compile_reqs = hub.session.drain_compile_outbox()
-                    for creq in move compile_reqs {
-                        let _ = to_compile_tx.try_send(move creq)
-                    }
-                    let term_reqs = hub.session.drain_term_outbox()
-                    for treq in move term_reqs {
-                        let _ = to_term_tx.try_send(move treq)
-                    }
-                    if hub.session.has_pending_debounce() {
-                        let _ = debounce_arm_tx.try_send(1u8)
-                    }
-                    deliver_to_client_sinks(mut client_sinks, move deliveries)
-                    if hub.stopped {
-                        let _ = hub.session.flush_workspace_memory()
-                        let _ = hub.session.write_recovery_snapshots()
-                        stop_flag.store(true, .Release)
-                        let wake_opt: Option<std.os.Fd> = try {
-                            .Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?)
-                        } catch {
-                            std.sys.IoError { .. } => .None
-                        }
-                        match move wake_opt {
-                            .Some(wfd) => std.sys.Net.close_quiet(move wfd)
-                            .None => {}
-                        }
-                        break
-                    }
-                }
-            }
-        }
-
-        let _ = to_picker_tx.try_send(PickerSearchReq.Shutdown)
-        let _ = to_compile_tx.try_send(CompileReq.Shutdown)
-        let _ = to_term_tx.try_send(TermReq.Shutdown)
-        let _ = to_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
-        let _ = debounce_arm_tx.try_send(0u8)
-    }
-
-    if !opt_session_path.is_empty() {
-        remove_session_file(opt_session_path)
     }
 }

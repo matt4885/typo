@@ -214,13 +214,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
     }
 
     let caps = terminal.caps_from_env()
-    let config = tui.RunConfig {
-        alt_screen: true
-        mouse: true
-        kitty: true
-        probes: true
-        title: "typo (${session_name})"
-    }
+    let config = default_tui_run_config("typo (${session_name})")
     let h = tui.open_host(config)
     if !h.is_tty() {
         let _ = terminal.Host.close(move h)
@@ -228,11 +222,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
     }
 
     let ws = h.size()
-    let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
-    let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
-
-    let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
-    rt.note_host_size(ws)
+    let ui = new_tui_client_state(ws, caps, config, session_name)
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
     let waker = wch.waker()
@@ -241,8 +231,8 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
         try {
             typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Hello {
                 kind: .Tui
-                cols: init_cols.to_u32()
-                rows: init_rows.to_u32()
+                cols: ui.last_cols
+                rows: ui.last_rows
             })?
             for path in initial_files {
                 typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.OpenFile(path.clone()))?
@@ -307,25 +297,16 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
         }
         defer std.tasks.Task.join_ok(move reader_task)
 
-        let hit_map = typo.tui.PaneHitMap.new()
-        let mouse = typo.tui.MouseTracker.new()
-        let scratch: [u8; 4096] = [0; 4096]
-        let events: Vec<terminal.Event> = []
-        let empty_bytes: [u8; 0] = []
-        let last_title = ""
-        let last_bar_cursor = false
         let quit = false
-        let last_cols = init_cols.to_u32()
-        let last_rows = init_rows.to_u32()
 
         while !quit && h.is_tty() {
             // Drain all pending frames from the daemon (keeping the latest)
             loop {
                 match msg_ch.try_recv() {
                     .Ok(typo.proto.ServerMsg.Frame(new_frame)) => {
-                        flush_osc52_clipboard(mut h, new_frame, caps.mux)
+                        tui_flush_clipboard(ui, mut h, new_frame)
                         frame = move new_frame
-                        rt.mark_dirty()
+                        ui.rt.mark_dirty()
                     }
                     .Ok(typo.proto.ServerMsg.Shutdown) => {
                         quit = true
@@ -343,80 +324,39 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
                 break
             }
 
-            if rt.is_dirty() {
-                sync_terminal_chrome(mut rt, frame, session_name, mut last_title, mut last_bar_cursor)
-                let now = h.now()
-                let _ = rt.render(now) { mut v =>
-                    typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
-                }
-                if !rt.flush(mut h) {
-                    status = 1
-                    break
-                }
-            }
-
-            let dl = rt.keys.wait_deadline(0u64)
-            let ready = rt.poll_host(mut h, wch, dl, mut scratch)
-            if ready < 0 {
+            let ok_render = tui_render_if_dirty(mut ui, mut h, mut frame) { _, _, _ => {} }
+            if !ok_render {
                 status = 1
                 break
             }
-            if (ready & terminal.WAIT_RESIZE) != 0 {
-                let cur_ws = h.size()
-                let nc = cur_ws.ws_col.to_u32()
-                let nr = cur_ws.ws_row.to_u32()
-                if nc > 0u32 && nr > 0u32 && (nc != last_cols || nr != last_rows) {
-                    last_cols = nc
-                    last_rows = nr
-                    let _ = shared_fd.with { sock =>
-                        try {
-                            typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Resize { cols: nc, rows: nr })?
-                            true
-                        } catch {
-                            std.sys.IoError { .. } => false
-                        }
+
+            let polled = tui_poll_and_translate(mut ui, mut h, wch, frame)
+            if !polled.ok {
+                status = 1
+                break
+            }
+            if polled.resize is .Some((nc, nr)) {
+                let _ = shared_fd.with { sock =>
+                    try {
+                        typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Resize { cols: nc, rows: nr })?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false
                     }
                 }
             }
-
-            events.clear()
-            let now = h.now()
-            rt.step_bytes(empty_bytes, now, mut events)
-            for ev in events {
-                let picker_scroll = match frame.picker {
-                    .Some(p) => p.scroll_offset
-                    .None => match frame.completion {
-                        .Some(c) => c.scroll_offset
-                        .None => 0u64
+            for cev in move polled.events {
+                let sent_ok = shared_fd.with { sock =>
+                    try {
+                        typo.server.send_client_event_fd(sock, cev)?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false
                     }
                 }
-                let modal_open = frame.picker.is_some() || frame.prompt.is_some()
-                let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
-                    .Some(ix) => match rt.msg_at(ix) {
-                        .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
-                        .None => .None
-                    }
-                    .None => match ev {
-                        terminal.Event.Mouse { .. } => {
-                            mouse.resolve_pane_mouse(ev, hit_map, rt, modal_open, now)
-                        }
-                        _ => typo.tui.translate_event(ev, rt.rx.view_of())
-                    }
-                }
-
-                if client_ev is .Some(cev) {
-                    let sent_ok = shared_fd.with { sock =>
-                        try {
-                            typo.server.send_client_event_fd(sock, cev)?
-                            true
-                        } catch {
-                            std.sys.IoError { .. } => false
-                        }
-                    }
-                    if !sent_ok {
-                        quit = true
-                        break
-                    }
+                if !sent_ok {
+                    quit = true
+                    break
                 }
             }
         }

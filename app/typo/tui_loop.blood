@@ -1,0 +1,186 @@
+namespace typo
+
+/// Shared terminal UI client state used identically by standalone TUI (`typo [FILES]`)
+/// and daemon-attached TUI (`typo attach`).
+priv struct TuiClientState {
+    caps: terminal.Caps
+    rt: tui.Runtime<typo.tui.UiMsg>
+    hit_map: typo.tui.PaneHitMap
+    mouse: typo.tui.MouseTracker
+    scratch: [u8; 4096]
+    events: Vec<terminal.Event>
+    session_tag: str
+    last_title: str
+    last_bar_cursor: bool
+    last_cols: u32
+    last_rows: u32
+}
+
+priv fn default_tui_run_config(title: str) -> tui.RunConfig {
+    tui.RunConfig {
+        alt_screen: true
+        mouse: true
+        kitty: true
+        probes: true
+        title: title.clone()
+    }
+}
+
+priv fn new_tui_client_state(
+    ws: terminal.Winsize,
+    caps: terminal.Caps,
+    config: tui.RunConfig,
+    session_tag: str,
+) -> TuiClientState {
+    let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
+    let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
+    let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
+    rt.note_host_size(ws)
+    TuiClientState {
+        caps: caps
+        rt: move rt
+        hit_map: typo.tui.PaneHitMap.new()
+        mouse: typo.tui.MouseTracker.new()
+        scratch: [0; 4096]
+        events: []
+        session_tag: session_tag.clone()
+        last_title: ""
+        last_bar_cursor: false
+        last_cols: init_cols.to_u32()
+        last_rows: init_rows.to_u32()
+    }
+}
+
+priv fn tui_sync_chrome(mut ui: TuiClientState, frame: typo.proto.ViewFrame) {
+    let dirty_mark = if frame.status.dirty { " *" } else { "" }
+    let tag_part = if ui.session_tag.is_empty() { "" } else { " (${ui.session_tag})" }
+    let want_title = "typo — ${frame.status.buffer_name}${dirty_mark}${tag_part}"
+    if want_title != ui.last_title {
+        ui.rt.set_title(want_title.clone())
+        ui.last_title = move want_title
+    }
+    let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
+    if in_input != ui.last_bar_cursor {
+        ui.rt.set_cursor_shape(if in_input { .Bar } else { .Block })
+        ui.last_bar_cursor = in_input
+    }
+}
+
+priv fn tui_flush_clipboard(
+    ui: TuiClientState,
+    mut h: terminal.Host,
+    frame: typo.proto.ViewFrame,
+) needs {
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    if frame.clipboard_copy is .Some(text) {
+        let seq = terminal.clip_seq_for(text, ui.caps.mux)
+        if !seq.is_empty() {
+            let bytes = std.bytes.of_str(seq)
+            let _ = h.write(bytes.view_of())
+        }
+    }
+}
+
+/// Render `frame` and flush to `h` when dirty. Calls `on_viewport(w, h)` before drawing
+/// so standalone mode can resync viewport dimensions lazily if needed.
+priv fn tui_render_if_dirty(
+    mut ui: TuiClientState,
+    mut h: terminal.Host,
+    mut frame: typo.proto.ViewFrame,
+    on_viewport: |u32, u32, mut typo.proto.ViewFrame| -> (),
+) -> bool needs {
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    if !ui.rt.is_dirty() {
+        return true
+    }
+    tui_sync_chrome(mut ui, frame)
+    let now = h.now()
+    let fresh_hits = typo.tui.PaneHitMap.new()
+    let _ = ui.rt.render(now) { mut v =>
+        let vw = v.width().to_u32()
+        let vh = v.height().to_u32()
+        if vw > 0u32 && vh > 0u32 {
+            on_viewport(vw, vh, mut frame)
+        }
+        typo.tui.draw_frame_with_hits(frame, mut v, mut fresh_hits)
+    }
+    ui.hit_map = move fresh_hits
+    ui.rt.flush(mut h)
+}
+
+priv struct TuiPollResult {
+    ok: bool
+    resize: Option<(u32, u32)>
+    events: Vec<typo.proto.ClientEvent>
+}
+
+/// Poll terminal host and wake channel, capture any pending resize, and translate raw
+/// terminal input + mouse clicks into semantic `typo.proto.ClientEvent`s.
+priv fn tui_poll_and_translate(
+    mut ui: TuiClientState,
+    mut h: terminal.Host,
+    wch: terminal.WakeChannel,
+    frame: typo.proto.ViewFrame,
+) -> TuiPollResult needs {
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let resize_out: Option<(u32, u32)> = .None
+    let out_events: Vec<typo.proto.ClientEvent> = []
+
+    let dl = ui.rt.keys.wait_deadline(0u64)
+    let ready = ui.rt.poll_host(mut h, wch, dl, mut ui.scratch)
+    if ready < 0 {
+        return TuiPollResult { ok: false, resize: .None, events: move out_events }
+    }
+    if (ready & terminal.WAIT_RESIZE) != 0 {
+        let cur_ws = h.size()
+        let nc = cur_ws.ws_col.to_u32()
+        let nr = cur_ws.ws_row.to_u32()
+        if nc > 0u32 && nr > 0u32 && (nc != ui.last_cols || nr != ui.last_rows) {
+            ui.last_cols = nc
+            ui.last_rows = nr
+            resize_out = .Some((nc, nr))
+        }
+    }
+
+    let empty_bytes: [u8; 0] = []
+    ui.events.clear()
+    let now = h.now()
+    ui.rt.step_bytes(empty_bytes, now, mut ui.events)
+    let picker_scroll = match frame.picker {
+        .Some(p) => p.scroll_offset
+        .None => match frame.completion {
+            .Some(c) => c.scroll_offset
+            .None => 0u64
+        }
+    }
+    let modal_open = frame.picker.is_some() || frame.prompt.is_some()
+    for ev in ui.events {
+        let client_ev: Option<typo.proto.ClientEvent> = match ui.rt.route_event(ev) {
+            .Some(ix) => match ui.rt.msg_at(ix) {
+                .Some(ui_msg) => ui.mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
+                .None => .None
+            }
+            .None => match ev {
+                terminal.Event.Mouse { .. } => {
+                    ui.mouse.resolve_pane_mouse(ev, ui.hit_map, ui.rt, modal_open, now)
+                }
+                _ => typo.tui.translate_event(ev, ui.rt.rx.view_of())
+            }
+        }
+        if client_ev is .Some(cev) {
+            out_events.push(move cev)
+        }
+    }
+    TuiPollResult { ok: true, resize: resize_out, events: move out_events }
+}

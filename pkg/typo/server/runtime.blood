@@ -1,0 +1,333 @@
+namespace typo.server
+
+/// Unified event envelope emitted by all background server actors (LSP, async picker,
+/// filesystem watcher, compilation/shell-pipe, integrated PTY terminal, and debounce timer).
+pub enum ActorEvent {
+    Lsp(LspEvent)
+    Picker(PickerSearchEvent)
+    Watch(WatchEvent)
+    Compile(CompileEvent)
+    Term(TermEvent)
+    FlushDebounce
+}
+
+/// Outbound command sinks for all background server actors managed by `run_actor_supervisor`.
+pub struct ActorSinks {
+    pub lsp_tx: std.sync.Sink<LspSupervisorCmd>
+    pub picker_tx: std.sync.Sink<PickerSearchReq>
+    pub compile_tx: std.sync.Sink<CompileReq>
+    pub term_tx: std.sync.Sink<TermReq>
+    pub debounce_tx: std.sync.Sink<u8>
+    pub workspace_abs: str
+    pub home_dir: str
+    pub enable_lsp: bool
+}
+
+priv fn release_actor_sinks(move sinks: ActorSinks) {
+    let ActorSinks {
+        lsp_tx,
+        picker_tx,
+        compile_tx,
+        term_tx,
+        debounce_tx,
+        workspace_abs: _,
+        home_dir: _,
+        enable_lsp: _,
+    } = move sinks
+    std.sync.Sink.release(move lsp_tx)
+    std.sync.Sink.release(move picker_tx)
+    std.sync.Sink.release(move compile_tx)
+    std.sync.Sink.release(move term_tx)
+    std.sync.Sink.release(move debounce_tx)
+}
+
+/// Forward every pending actor outbox on `session` (LSP, async picker, compile/shell-pipe,
+/// PTY terminal) and arm the 150ms debounce timer when `session.has_pending_debounce()`.
+pub fn ActorSinks.forward_all_outboxes(sinks: ActorSinks, mut session: Session) needs { std.sys.Fs } {
+    if sinks.enable_lsp {
+        forward_session_lsp_outbox(mut session, sinks.workspace_abs, sinks.home_dir, sinks.lsp_tx)
+    } else {
+        let _ = session.drain_lsp_outbox()
+    }
+    let picker_reqs = session.drain_picker_outbox()
+    for preq in move picker_reqs {
+        let _ = sinks.picker_tx.try_send(move preq)
+    }
+    let compile_reqs = session.drain_compile_outbox()
+    for creq in move compile_reqs {
+        let _ = sinks.compile_tx.try_send(move creq)
+    }
+    let term_reqs = session.drain_term_outbox()
+    for treq in move term_reqs {
+        let _ = sinks.term_tx.try_send(move treq)
+    }
+    if session.has_pending_debounce() {
+        let _ = sinks.debounce_tx.try_send(1u8)
+    }
+}
+
+/// Apply an `ActorEvent` directly to a standalone `Session`, returning true if a redraw is needed.
+pub fn Session.apply_actor_event(mut s: Session, move ev: ActorEvent) -> bool needs { std.sys.Fs } {
+    match move ev {
+        ActorEvent.Lsp(lev) => s.apply_lsp_event(move lev)
+        ActorEvent.Picker(pev) => s.apply_picker_event(move pev)
+        ActorEvent.Watch(wev) => s.apply_watch_event(move wev)
+        ActorEvent.Compile(cev) => s.apply_compile_event(move cev)
+        ActorEvent.Term(tev) => s.apply_term_event(move tev)
+        ActorEvent.FlushDebounce => s.flush_debounced_sync()
+    }
+}
+
+/// Apply an `ActorEvent` to a multi-client `DaemonHub`, returning client deliveries to broadcast.
+pub fn DaemonHub.apply_actor_event(
+    mut hub: DaemonHub,
+    move ev: ActorEvent,
+) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    match move ev {
+        ActorEvent.Lsp(lev) => hub.apply_lsp_event(move lev)
+        ActorEvent.Picker(pev) => hub.apply_picker_event(move pev)
+        ActorEvent.Watch(wev) => hub.apply_watch_event(move wev)
+        ActorEvent.Compile(cev) => hub.apply_compile_event(move cev)
+        ActorEvent.Term(tev) => hub.apply_term_event(move tev)
+        ActorEvent.FlushDebounce => hub.flush_debounced_sync()
+    }
+}
+
+priv fn run_debounce_actor(
+    arm_ch: std.sync.Channel<u8>,
+    ev_tx: std.sync.Sink<ActorEvent>,
+) needs { std.sys.Clock } {
+    let running = true
+    while running {
+        let sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u8 }
+        if sig == 0u8 {
+            break
+        }
+        // Wait 150ms of quiet (in 15ms slices so shutdown exits promptly and new edits reset the timer)
+        let quiet_ticks: u64 = 0
+        while quiet_ticks < 10 {
+            std.sys.Clock.sleep(std.time.Duration { ns: 15000000i64 })
+            let reset = false
+            loop {
+                match arm_ch.try_recv() {
+                    .Ok(0u8) => {
+                        running = false
+                        break
+                    }
+                    .Ok(_) => {
+                        reset = true
+                    }
+                    .Err(std.sync.TryRecvError.Empty) => break
+                    .Err(std.sync.TryRecvError.Closed) => {
+                        running = false
+                        break
+                    }
+                }
+            }
+            if !running {
+                break
+            }
+            if reset {
+                quiet_ticks = 0
+            } else {
+                quiet_ticks = quiet_ticks + 1
+            }
+        }
+        if running {
+            let _ = ev_tx.try_send(ActorEvent.FlushDebounce)
+        }
+    }
+}
+
+/// Run the shared 6-actor Typo server runtime (LSP supervisor, async file/grep picker,
+/// live filesystem watcher, compile/shell-pipe actor, PTY terminal actor, and 150ms debounce timer),
+/// executing `body` on the caller's task so non-Portable `Session` / `ExtensionRegistry` state
+/// never crosses a `fork` boundary. Used identically by standalone TUI, TCP daemon, and future GUI hosts.
+@inline
+pub fn run_actor_supervisor(
+    workspace_abs: str,
+    user_cfg_path: str,
+    home_dir: str,
+    enable_lsp: bool,
+    move prewarm_blood_lsp: Option<LspServerConfig>,
+    ev_tx: std.sync.Sink<ActorEvent>,
+    body: |ActorSinks| -> (),
+) needs {
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    pty.PtySys,
+    std.os.Libc,
+    std.tasks.Tasks,
+} {
+    let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
+    defer std.sync.Channel.release(move watch_init_ch)
+    let _ = watch_init_ch.try_send((workspace_abs.clone(), watch_config_dir_for(user_cfg_path, workspace_abs)))
+
+    let watch_cancel = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move watch_cancel)
+    let watch_stop_tok = watch_cancel.token()
+
+    let to_picker_ch = std.sync.Channel.new<PickerSearchReq>(64)
+    defer std.sync.Channel.release(move to_picker_ch)
+    let to_picker_tx = to_picker_ch.sink()
+    defer std.sync.Sink.release(move to_picker_tx)
+
+    let to_compile_ch = std.sync.Channel.new<CompileReq>(32)
+    defer std.sync.Channel.release(move to_compile_ch)
+    let to_compile_tx = to_compile_ch.sink()
+    defer std.sync.Sink.release(move to_compile_tx)
+
+    let to_term_ch = std.sync.Channel.new<TermReq>(128)
+    defer std.sync.Channel.release(move to_term_ch)
+    let to_term_tx = to_term_ch.sink()
+    defer std.sync.Sink.release(move to_term_tx)
+
+    let to_lsp_ch = std.sync.Channel.new<LspSupervisorCmd>(128)
+    defer std.sync.Channel.release(move to_lsp_ch)
+    let to_lsp_tx = to_lsp_ch.sink()
+    defer std.sync.Sink.release(move to_lsp_tx)
+
+    let debounce_arm_ch = std.sync.Channel.new<u8>(8)
+    defer std.sync.Channel.release(move debounce_arm_ch)
+    let debounce_arm_tx = debounce_arm_ch.sink()
+    defer std.sync.Sink.release(move debounce_arm_tx)
+
+    // Pre-warm Blood LSP inside a Blood workspace when enabled (before `scope {}`)
+    if enable_lsp
+        && ((std.sys.Fs.exists(std.path.join(workspace_abs, "workspace.blood")) ?? false)
+            || (std.sys.Fs.exists(std.path.join(workspace_abs, "package.blood")) ?? false))
+    {
+        if prewarm_blood_lsp is .Some(spec) {
+            let prog = resolve_lsp_program_with_home(spec, home_dir)
+            let _ = to_lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
+                lang: "blood"
+                program: move prog
+                args: move spec.args
+                workspace_abs: workspace_abs.clone()
+            })
+        }
+    }
+
+    let sinks = ActorSinks {
+        lsp_tx: to_lsp_tx.share()
+        picker_tx: to_picker_tx.share()
+        compile_tx: to_compile_tx.share()
+        term_tx: to_term_tx.share()
+        debounce_tx: debounce_arm_tx.share()
+        workspace_abs: workspace_abs.clone()
+        home_dir: home_dir.clone()
+        enable_lsp: enable_lsp
+    }
+    defer release_actor_sinks(move sinks)
+
+    scope {
+        let picker_task = fork {
+            let local_ch = std.sync.Channel.unbounded<PickerSearchEvent>()
+            defer std.sync.Channel.release(move local_ch)
+            let local_tx = local_ch.sink()
+            defer std.sync.Sink.release(move local_tx)
+            let out_tx = ev_tx.share()
+            defer std.sync.Sink.release(move out_tx)
+            run_picker_search_actor(to_picker_ch, local_tx) {
+                let drained: Vec<PickerSearchEvent> = []
+                let _ = local_ch.drain(mut drained)
+                for pev in move drained {
+                    let _ = out_tx.try_send(ActorEvent.Picker(move pev))
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move picker_task)
+
+        let watch_task = fork {
+            let local_ch = std.sync.Channel.unbounded<WatchEvent>()
+            defer std.sync.Channel.release(move local_ch)
+            let local_tx = local_ch.sink()
+            defer std.sync.Sink.release(move local_tx)
+            let out_tx = ev_tx.share()
+            defer std.sync.Sink.release(move out_tx)
+            let init_opt: Option<(str, Option<str>)> = try {
+                .Some(watch_init_ch.recv()?)
+            } catch {
+                std.sync.ChannelClosed => .None
+            }
+            if init_opt is .Some(pair) {
+                run_watch_actor(pair.0, pair.1, watch_stop_tok, local_tx) {
+                    let drained: Vec<WatchEvent> = []
+                    let _ = local_ch.drain(mut drained)
+                    for wev in move drained {
+                        let _ = out_tx.try_send(ActorEvent.Watch(move wev))
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move watch_task)
+        defer watch_cancel.cancel()
+
+        let compile_task = fork {
+            let local_ch = std.sync.Channel.unbounded<CompileEvent>()
+            defer std.sync.Channel.release(move local_ch)
+            let local_tx = local_ch.sink()
+            defer std.sync.Sink.release(move local_tx)
+            let out_tx = ev_tx.share()
+            defer std.sync.Sink.release(move out_tx)
+            run_compile_actor(to_compile_ch, local_tx) {
+                let drained: Vec<CompileEvent> = []
+                let _ = local_ch.drain(mut drained)
+                for cev in move drained {
+                    let _ = out_tx.try_send(ActorEvent.Compile(move cev))
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move compile_task)
+
+        let term_task = fork {
+            let local_ch = std.sync.Channel.unbounded<TermEvent>()
+            defer std.sync.Channel.release(move local_ch)
+            let local_tx = local_ch.sink()
+            defer std.sync.Sink.release(move local_tx)
+            let out_tx = ev_tx.share()
+            defer std.sync.Sink.release(move out_tx)
+            run_term_actor(to_term_ch, local_tx) {
+                let drained: Vec<TermEvent> = []
+                let _ = local_ch.drain(mut drained)
+                for tev in move drained {
+                    let _ = out_tx.try_send(ActorEvent.Term(move tev))
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move term_task)
+
+        let lsp_task = fork {
+            let local_ch = std.sync.Channel.unbounded<LspEvent>()
+            defer std.sync.Channel.release(move local_ch)
+            let local_tx = local_ch.sink()
+            defer std.sync.Sink.release(move local_tx)
+            let out_tx = ev_tx.share()
+            defer std.sync.Sink.release(move out_tx)
+            run_lsp_supervisor(to_lsp_ch, local_tx) {
+                let drained: Vec<LspEvent> = []
+                let _ = local_ch.drain(mut drained)
+                for lev in move drained {
+                    let _ = out_tx.try_send(ActorEvent.Lsp(move lev))
+                }
+            }
+        }
+        defer std.tasks.Task.join_ok(move lsp_task)
+
+        let debounce_task = fork {
+            let out_tx = ev_tx.share()
+            defer std.sync.Sink.release(move out_tx)
+            run_debounce_actor(debounce_arm_ch, out_tx)
+        }
+        defer std.tasks.Task.join_ok(move debounce_task)
+
+        body(sinks)
+
+        let _ = to_picker_tx.try_send(PickerSearchReq.Shutdown)
+        let _ = to_compile_tx.try_send(CompileReq.Shutdown)
+        let _ = to_term_tx.try_send(TermReq.Shutdown)
+        let _ = to_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
+        let _ = debounce_arm_tx.try_send(0u8)
+    }
+}

@@ -1,71 +1,7 @@
 namespace typo
 
-priv fn sync_terminal_chrome(
-    mut rt: tui.Runtime<typo.tui.UiMsg>,
-    frame: typo.proto.ViewFrame,
-    session_tag: str,
-    mut last_title: str,
-    mut last_bar_cursor: bool,
-) {
-    let dirty_mark = if frame.status.dirty { " *" } else { "" }
-    let tag_part = if session_tag.is_empty() { "" } else { " (${session_tag})" }
-    let want_title = "typo — ${frame.status.buffer_name}${dirty_mark}${tag_part}"
-    if want_title != last_title {
-        rt.set_title(want_title.clone())
-        last_title = move want_title
-    }
-    let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
-    if in_input != last_bar_cursor {
-        rt.set_cursor_shape(if in_input { .Bar } else { .Block })
-        last_bar_cursor = in_input
-    }
-}
-
-priv fn flush_osc52_clipboard(mut h: terminal.Host, frame: typo.proto.ViewFrame, mux: terminal.Mux) needs {
-    terminal.HostSys,
-    std.os.Libc,
-    std.os.ExitCleanup,
-} {
-    if frame.clipboard_copy is .Some(text) {
-        let seq = terminal.clip_seq_for(text, mux)
-        if !seq.is_empty() {
-            let bytes = std.bytes.of_str(seq)
-            let _ = h.write(bytes.view_of())
-        }
-    }
-}
-
-priv fn forward_picker_outbox(
-    mut session: typo.server.Session,
-    to_picker_tx: std.sync.Sink<typo.server.PickerSearchReq>,
-) {
-    let items = session.drain_picker_outbox()
-    for req in move items {
-        let _ = to_picker_tx.try_send(move req)
-    }
-}
-
-priv fn forward_compile_outbox(
-    mut session: typo.server.Session,
-    to_compile_tx: std.sync.Sink<typo.server.CompileReq>,
-) {
-    let items = session.drain_compile_outbox()
-    for req in move items {
-        let _ = to_compile_tx.try_send(move req)
-    }
-}
-
-priv fn forward_term_outbox(
-    mut session: typo.server.Session,
-    to_term_tx: std.sync.Sink<typo.server.TermReq>,
-) {
-    let items = session.drain_term_outbox()
-    for req in move items {
-        let _ = to_term_tx.try_send(move req)
-    }
-}
-
-/// Run the standalone in-process TUI editor (`typo [FILES...]`) with live background LSP and watcher support.
+/// Run the standalone in-process TUI editor (`typo [FILES...]`) using the shared
+/// `typo.server.run_actor_supervisor` backend and shared `TuiClientState` terminal loop.
 priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.ExtensionRegistry) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
@@ -82,6 +18,7 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     let user_cfg = typo.server.user_config_path()
     let cfg_res = typo.server.load_layered_config(user_cfg, ".")
     let session = typo.server.Session.new_with_config_and_extensions(move cfg_res.config, move extensions)
+    let user_cfg_watch = user_cfg.clone()
     session.user_config_path = move user_cfg
     session.home_dir = std.sys.Env.var("HOME") ?? ""
     session.shell_program = std.sys.Env.var("SHELL") ?? ""
@@ -110,323 +47,140 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     }
 
     let caps = terminal.caps_from_env()
-    let config = tui.RunConfig {
-        alt_screen: true
-        mouse: true
-        kitty: true
-        probes: true
-        title: "typo"
-    }
+    let config = default_tui_run_config("typo")
     let h = tui.open_host(config)
     if !h.is_tty() {
         return terminal.Host.close(move h)
     }
 
     let ws = h.size()
-    let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
-    let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
-
-    let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
-    rt.note_host_size(ws)
+    let ui = new_tui_client_state(ws, caps, config, "")
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
-    let waker = wch.waker()
 
     let workspace_abs = std.sys.Env.var("PWD") ?? "."
     let home_dir = session.home_dir.clone()
     session.watch_root = workspace_abs.clone()
 
-    let to_lsp_ch = std.sync.Channel.new<typo.server.LspSupervisorCmd>(128)
-    defer std.sync.Channel.release(move to_lsp_ch)
-    let to_lsp_tx = to_lsp_ch.sink()
-    defer std.sync.Sink.release(move to_lsp_tx)
-
-    let from_lsp_ch = std.sync.Channel.new<typo.server.LspEvent>(128)
-    defer std.sync.Channel.release(move from_lsp_ch)
-    let from_lsp_tx = from_lsp_ch.sink()
-    defer std.sync.Sink.release(move from_lsp_tx)
-
-    let to_picker_ch = std.sync.Channel.new<typo.server.PickerSearchReq>(64)
-    defer std.sync.Channel.release(move to_picker_ch)
-    let to_picker_tx = to_picker_ch.sink()
-    defer std.sync.Sink.release(move to_picker_tx)
-
-    let from_picker_ch = std.sync.Channel.new<typo.server.PickerSearchEvent>(32)
-    defer std.sync.Channel.release(move from_picker_ch)
-    let from_picker_tx = from_picker_ch.sink()
-    defer std.sync.Sink.release(move from_picker_tx)
-
-    let from_watch_ch = std.sync.Channel.new<typo.server.WatchEvent>(64)
-    defer std.sync.Channel.release(move from_watch_ch)
-    let from_watch_tx = from_watch_ch.sink()
-    defer std.sync.Sink.release(move from_watch_tx)
-
-    let to_compile_ch = std.sync.Channel.new<typo.server.CompileReq>(32)
-    defer std.sync.Channel.release(move to_compile_ch)
-    let to_compile_tx = to_compile_ch.sink()
-    defer std.sync.Sink.release(move to_compile_tx)
-
-    let from_compile_ch = std.sync.Channel.new<typo.server.CompileEvent>(128)
-    defer std.sync.Channel.release(move from_compile_ch)
-    let from_compile_tx = from_compile_ch.sink()
-    defer std.sync.Sink.release(move from_compile_tx)
-
-    let to_term_ch = std.sync.Channel.new<typo.server.TermReq>(128)
-    defer std.sync.Channel.release(move to_term_ch)
-    let to_term_tx = to_term_ch.sink()
-    defer std.sync.Sink.release(move to_term_tx)
-
-    let from_term_ch = std.sync.Channel.new<typo.server.TermEvent>(256)
-    defer std.sync.Channel.release(move from_term_ch)
-    let from_term_tx = from_term_ch.sink()
-    defer std.sync.Sink.release(move from_term_tx)
-
-    let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
-    defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((
-        workspace_abs.clone(),
-        typo.server.watch_config_dir_for(session.user_config_path, workspace_abs),
-    ))
-    let watch_cancel = std.tasks.CancelSource.new()
-    defer std.tasks.CancelSource.close(move watch_cancel)
-    let watch_stop_tok = watch_cancel.token()
-
-    // Pre-warm Blood LSP when launching inside a Blood workspace even before opening a `.blood` file
-    if (std.sys.Fs.exists("workspace.blood") ?? false) || (std.sys.Fs.exists("package.blood") ?? false) {
-        if session.config.lsp_for_lang("blood") is .Some(spec) {
-            let prog = typo.server.resolve_lsp_program_with_home(spec, home_dir)
-            let _ = to_lsp_tx.try_send(typo.server.LspSupervisorCmd.EnsureStarted {
-                lang: "blood"
-                program: move prog
-                args: move spec.args
-                workspace_abs: workspace_abs.clone()
-            })
-        }
-    }
-
     let frame = match session.step(typo.proto.ClientEvent.Hello {
         kind: .Tui
-        cols: init_cols.to_u32()
-        rows: init_rows.to_u32()
+        cols: ui.last_cols
+        rows: ui.last_rows
     }) {
         .Some(typo.proto.ServerMsg.Frame(f)) => f
         _ => session.snapshot()
     }
+
+    let blood_lsp = session.config.lsp_for_lang("blood")
+    let status = run_standalone_actor_loop(
+        mut session,
+        mut ui,
+        mut h,
+        wch,
+        mut frame,
+        workspace_abs,
+        user_cfg_watch,
+        home_dir,
+        move blood_lsp,
+    )
+
+    let close_rc = terminal.Host.close(move h)
+    if status != 0 { status } else { close_rc }
+}
+
+priv fn run_standalone_actor_loop(
+    mut session: typo.server.Session,
+    mut ui: TuiClientState,
+    mut h: terminal.Host,
+    wch: terminal.WakeChannel,
+    mut frame: typo.proto.ViewFrame,
+    workspace_abs: str,
+    user_cfg_watch: str,
+    home_dir: str,
+    move blood_lsp: Option<typo.server.LspServerConfig>,
+) -> i32 needs {
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.tasks.Tasks,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    pty.PtySys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let waker = wch.waker()
+    let actor_ev_ch = std.sync.Channel.unbounded<typo.server.ActorEvent>()
+    defer std.sync.Channel.release(move actor_ev_ch)
+    let actor_ev_tx = actor_ev_ch.sink()
+    defer std.sync.Sink.release(move actor_ev_tx)
+
+    let ready_ch = std.sync.Channel.unbounded<typo.server.ActorEvent>()
+    defer std.sync.Channel.release(move ready_ch)
+    let ready_tx = ready_ch.sink()
+    defer std.sync.Sink.release(move ready_tx)
+
     let status: i32 = 0
+    typo.server.run_actor_supervisor(workspace_abs, user_cfg_watch, home_dir, true, move blood_lsp, actor_ev_tx) { sinks =>
+        sinks.forward_all_outboxes(mut session)
 
-    scope {
-        let lsp_task = fork {
-            let ev_tx = from_lsp_tx.share()
-            defer std.sync.Sink.release(move ev_tx)
-            typo.server.run_lsp_supervisor(to_lsp_ch, ev_tx) {
-                let _ = waker.wake()
-            }
-        }
-        defer std.tasks.Task.join_ok(move lsp_task)
-
-        let picker_task = fork {
-            let pev_tx = from_picker_tx.share()
-            defer std.sync.Sink.release(move pev_tx)
-            typo.server.run_picker_search_actor(to_picker_ch, pev_tx) {
-                let _ = waker.wake()
-            }
-        }
-        defer std.tasks.Task.join_ok(move picker_task)
-
-        let watch_task = fork {
-            let init_opt: Option<(str, Option<str>)> = try {
-                .Some(watch_init_ch.recv()?)
-            } catch {
-                std.sync.ChannelClosed => .None
-            }
-            if init_opt is .Some(pair) {
-                let wev_tx = from_watch_tx.share()
-                defer std.sync.Sink.release(move wev_tx)
-                typo.server.run_watch_actor(pair.0, pair.1, watch_stop_tok, wev_tx) {
+        scope {
+            let wake_task = fork {
+                let rtx = ready_tx.share()
+                defer std.sync.Sink.release(move rtx)
+                loop {
+                    let aev = try { actor_ev_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
+                    let _ = rtx.try_send(move aev)
                     let _ = waker.wake()
                 }
             }
-        }
-        defer std.tasks.Task.join_ok(move watch_task)
-        defer watch_cancel.cancel()
+            defer std.tasks.Task.join_ok(move wake_task)
+            defer std.sync.Channel.close(actor_ev_ch)
 
-        let compile_task = fork {
-            let cev_tx = from_compile_tx.share()
-            defer std.sync.Sink.release(move cev_tx)
-            typo.server.run_compile_actor(to_compile_ch, cev_tx) {
-                let _ = waker.wake()
-            }
-        }
-        defer std.tasks.Task.join_ok(move compile_task)
+            let quit = false
 
-        let term_task = fork {
-            let tev_tx = from_term_tx.share()
-            defer std.sync.Sink.release(move tev_tx)
-            typo.server.run_term_actor(to_term_ch, tev_tx) {
-                let _ = waker.wake()
-            }
-        }
-        defer std.tasks.Task.join_ok(move term_task)
-
-        typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
-
-        let hit_map = typo.tui.PaneHitMap.new()
-        let mouse = typo.tui.MouseTracker.new()
-        let scratch: [u8; 4096] = [0; 4096]
-        let events: Vec<terminal.Event> = []
-        let empty_bytes: [u8; 0] = []
-        let last_title = ""
-        let last_bar_cursor = false
-        let debounce_deadline_ns: u64 = 0u64
-        let quit = false
-
-        while !quit && h.is_tty() {
-            // Flush debounced LSP didChange/diagnostics and Git gutter diffs once typing pauses (~150ms)
-            if debounce_deadline_ns > 0u64 && h.now() >= debounce_deadline_ns {
-                debounce_deadline_ns = 0u64
-                if session.flush_debounced_sync() {
-                    typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
+            while !quit && h.is_tty() {
+                let any_actor_changed = false
+                let drained: Vec<typo.server.ActorEvent> = []
+                let _ = ready_ch.drain(mut drained)
+                for aev in move drained {
+                    if session.apply_actor_event(move aev) {
+                        any_actor_changed = true
+                    }
+                }
+                sinks.forward_all_outboxes(mut session)
+                if any_actor_changed {
                     frame = session.snapshot()
-                    rt.mark_dirty()
+                    ui.rt.mark_dirty()
                 }
-            }
 
-            // Drain incoming async LSP events (Ready, Diagnostics, Exited)
-            let lsp_changed = false
-            let drained_lsp: Vec<typo.server.LspEvent> = []
-            let _ = from_lsp_ch.drain(mut drained_lsp)
-            for lsp_ev in move drained_lsp {
-                if session.apply_lsp_event(move lsp_ev) {
-                    lsp_changed = true
-                }
-            }
-            typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
-
-            // Drain incoming async picker search/index results
-            let picker_changed = false
-            let drained_picker: Vec<typo.server.PickerSearchEvent> = []
-            let _ = from_picker_ch.drain(mut drained_picker)
-            for pev in move drained_picker {
-                if session.apply_picker_event(move pev) {
-                    picker_changed = true
-                }
-            }
-            forward_picker_outbox(mut session, to_picker_tx)
-
-            // Drain incoming live filesystem watcher events
-            let watch_changed = false
-            let drained_watch: Vec<typo.server.WatchEvent> = []
-            let _ = from_watch_ch.drain(mut drained_watch)
-            for wev in move drained_watch {
-                if session.apply_watch_event(move wev) {
-                    watch_changed = true
-                }
-            }
-            if watch_changed {
-                typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
-            }
-
-            // Drain incoming live compilation output & exit events
-            let compile_changed = false
-            let drained_compile: Vec<typo.server.CompileEvent> = []
-            let _ = from_compile_ch.drain(mut drained_compile)
-            for cev in move drained_compile {
-                if session.apply_compile_event(move cev) {
-                    compile_changed = true
-                }
-            }
-            forward_compile_outbox(mut session, to_compile_tx)
-
-            // Drain incoming live PTY terminal output & exit events
-            let term_changed = false
-            let drained_term: Vec<typo.server.TermEvent> = []
-            let _ = from_term_ch.drain(mut drained_term)
-            for tev in move drained_term {
-                if session.apply_term_event(move tev) {
-                    term_changed = true
-                }
-            }
-            forward_term_outbox(mut session, to_term_tx)
-
-            if lsp_changed || picker_changed || watch_changed || compile_changed || term_changed {
-                frame = session.snapshot()
-                rt.mark_dirty()
-            }
-
-            if rt.is_dirty() {
-                sync_terminal_chrome(mut rt, frame, "", mut last_title, mut last_bar_cursor)
-                let now = h.now()
-                let _ = rt.render(now) { mut v =>
-                    let vw = v.width().to_u32()
-                    let vh = v.height().to_u32()
-                    if vw > 0u32 && vh > 0u32 && (session.cols != vw || session.rows != vh) {
+                let ok_render = tui_render_if_dirty(mut ui, mut h, mut frame) { vw, vh, mut f =>
+                    if session.cols != vw || session.rows != vh {
                         if session.step(typo.proto.ClientEvent.Resize { cols: vw, rows: vh }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
-                            frame = move rf
+                            f = move rf
                         }
                     }
-                    typo.tui.draw_frame_with_hits(frame, mut v, mut hit_map)
                 }
-                if !rt.flush(mut h) {
+                if !ok_render {
                     status = 1
                     break
                 }
-            }
 
-            let dl = rt.keys.wait_deadline(debounce_deadline_ns)
-            let ready = rt.poll_host(mut h, wch, dl, mut scratch)
-            if ready < 0 {
-                status = 1
-                break
-            }
-            if (ready & terminal.WAIT_RESIZE) != 0 {
-                let cur_ws = h.size()
-                if cur_ws.ws_col > 0u16 && cur_ws.ws_row > 0u16 {
-                    if session.step(typo.proto.ClientEvent.Resize {
-                        cols: cur_ws.ws_col.to_u32()
-                        rows: cur_ws.ws_row.to_u32()
-                    }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
+                let polled = tui_poll_and_translate(mut ui, mut h, wch, frame)
+                if !polled.ok {
+                    status = 1
+                    break
+                }
+                if polled.resize is .Some((nc, nr)) {
+                    if session.step(typo.proto.ClientEvent.Resize { cols: nc, rows: nr }) is .Some(typo.proto.ServerMsg.Frame(rf)) {
                         frame = move rf
-                        rt.mark_dirty()
+                        ui.rt.mark_dirty()
                     }
                 }
-            }
-
-            events.clear()
-            let now = h.now()
-            rt.step_bytes(empty_bytes, now, mut events)
-            for ev in events {
-                let picker_scroll = match frame.picker {
-                    .Some(p) => p.scroll_offset
-                    .None => match frame.completion {
-                        .Some(c) => c.scroll_offset
-                        .None => 0u64
-                    }
-                }
-                let modal_open = frame.picker.is_some() || frame.prompt.is_some()
-                let client_ev: Option<typo.proto.ClientEvent> = match rt.route_event(ev) {
-                    .Some(ix) => match rt.msg_at(ix) {
-                        .Some(ui_msg) => mouse.resolve_ui_msg(ui_msg, picker_scroll, now)
-                        .None => .None
-                    }
-                    .None => match ev {
-                        terminal.Event.Mouse { .. } => {
-                            mouse.resolve_pane_mouse(ev, hit_map, rt, modal_open, now)
-                        }
-                        _ => typo.tui.translate_event(ev, rt.rx.view_of())
-                    }
-                }
-
-                if client_ev is .Some(cev) {
+                for cev in move polled.events {
                     let out = session.step(move cev)
-                    typo.server.forward_session_lsp_outbox(mut session, workspace_abs, home_dir, to_lsp_tx)
-                    forward_picker_outbox(mut session, to_picker_tx)
-                    forward_compile_outbox(mut session, to_compile_tx)
-                    forward_term_outbox(mut session, to_term_tx)
-                    if session.has_pending_debounce() {
-                        debounce_deadline_ns = h.now() + 150000000u64
-                    } else {
-                        debounce_deadline_ns = 0u64
-                    }
+                    sinks.forward_all_outboxes(mut session)
                     match move out {
                         .None => {}
                         .Some(typo.proto.ServerMsg.Shutdown) => {
@@ -434,23 +188,15 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
                             break
                         }
                         .Some(typo.proto.ServerMsg.Frame(new_frame)) => {
-                            flush_osc52_clipboard(mut h, new_frame, caps.mux)
+                            tui_flush_clipboard(ui, mut h, new_frame)
                             frame = move new_frame
-                            rt.mark_dirty()
+                            ui.rt.mark_dirty()
                         }
                         .Some(typo.proto.ServerMsg.AuthOk) | .Some(typo.proto.ServerMsg.AuthDenied { .. }) => {}
                     }
                 }
             }
         }
-
-        let _ = to_lsp_tx.try_send(typo.server.LspSupervisorCmd.Shutdown)
-        let _ = to_picker_tx.try_send(typo.server.PickerSearchReq.Shutdown)
-        let _ = to_compile_tx.try_send(typo.server.CompileReq.Shutdown)
-        let _ = to_term_tx.try_send(typo.server.TermReq.Shutdown)
     }
-
-    let close_rc = terminal.Host.close(move h)
-    if status != 0 { status } else { close_rc }
+    status
 }
-
