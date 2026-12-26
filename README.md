@@ -162,4 +162,4 @@ app/typo         Native CLI entrypoint (standalone, --daemon, attach, --stop, --
 ## Documentation
 
 - [Design Docs Index](docs/README.md) — [Vision](docs/VISION.md), [Architecture](docs/ARCHITECTURE.md), [Data Structures](docs/DATA_STRUCTURES.md), and [Roadmap](docs/ROADMAP.md)
-- [Changelog](CHANGELOG.md) — Detailed history of changes under `[Unreleased]`
+- [Changelog](CHANGELOG.md) — Full release history and detailed changes

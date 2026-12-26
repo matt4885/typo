@@ -4,6 +4,8 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
 ### Added
 - **Git & Workspace Power-Up Bundle: Native Git Blame, Hunk Preview/Revert, Commit Patches, Workspace Search & Replace & Project Switcher** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/git_vc.blood`, `pkg/typo/server/workspace_ops.blood`, `pkg/typo/server/memory.blood`, `pkg/typo/server/picker.blood`, `pkg/typo/server/session/`, `app/typo/standalone.blood`):
   - **Native Pure-Blood Git Blame (`C-x v b` / `git.blame`)**: walks first-parent commit history directly via `git.object.Store` and `diff.diff_lines` (zero shelling out, skipping untouched blob OIDs in $O(1)$) and displays commit OID, author, UTC timestamp, summary, and full commit message in a floating overlay (detecting uncommitted local modifications cleanly).
@@ -61,6 +63,21 @@ All notable changes to Typo are documented in this file.
   - **Keyboard Pane Sizing & Balance Commands**: added `window.enlarge-horizontal` (`C-x }`), `window.shrink-horizontal` (`C-x {`), `window.enlarge-vertical` (`C-x ^`), `window.shrink-vertical` (`C-x -` / `C-x _`), `window.balance` (`C-x +`), and `window.swap-other` (in `M-x`).
   - **Mouse Divider Drag-to-Resize**: dragging any horizontal or vertical split divider resizes the adjacent panes live via `ClientEvent.ResizeSplit` with active divider highlighting and minimum-pane-size clamping.
   - **Mouse Pane Header Drag-to-Move / Swap**: clicking a split pane header focuses it, and dragging it onto another pane previews `[moving]` / `[drop: swap|left|right|top|bottom]` and dispatches `ClientEvent.MovePane` on release to swap slots (center) or re-dock as a split on that edge.
+
+### Fixed
+- **LSP `resolveProvider` Capability & Per-Language Statusline Badge (`pkg/typo/server/lsp/`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`)**:
+  - Parsed `capabilities.completionProvider.resolveProvider` during LSP `initialize` so servers without lazy completion resolve (such as `clangd`) never receive rejected `completionItem/resolve` calls or stall on `"Loading documentation..."` for doc-less items like `#include` headers, and cleared loading state cleanly if a `completionItem/resolve` request fails.
+  - Tracked ready LSP servers per language (`Session.lsp_ready_langs`) so the statusline `[lsp:<lang>]` badge and error/warning counts reflect the active buffer's actual language rather than displaying `[lsp:blood]` while editing non-Blood files like `main.c`.
+- **Smart Bracket-Pair Expansion on `Enter` (`pkg/typo/server/emacs_cmds.blood`)**: pressing `Enter` between matching `{|}`, `(|)`, or `[|]` pairs (including with inner whitespace like `{ | }`) now expands into a 3-line indented block with the cursor on the indented middle line and the closing delimiter aligned to the opening line's indentation (multi-cursor safe, single undoable edit).
+
+### Changed
+- **Blood `0.0.24` Toolchain & Dependency Upgrade (`package.lock`, `app/typo/tui_loop.blood`, `app/typo/daemon_cli.blood`, `app/typo/standalone.blood`, `README.md`)**:
+  - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.23` to `v0.0.24`, and updated `new_tui_client_state` (and its standalone/daemon call sites) to take `move caps: terminal.Caps` for Blood `0.0.24`'s stricter ownership checks.
+- **README Showcase (`README.md`, `docs/assets/`)**: added live demo GIF and feature screenshots covering project file finding, split panes & live toggles, `M-x` command palette, live Theme Picker, and `config.toml`.
+
+## [0.4.0] - 2026-12-25
+
+### Added
 - **GitHub Actions CI & Multi-Platform Release Workflows** (`.github/workflows/ci.yml`, `.github/workflows/release.yml`):
   - Added CI workflow running `blood check`, workspace `blood lint`, `blood test`, release build, and `--version`/`--health` smoke checks on `push`/`pull_request` to `main` across Linux x86_64 (`ubuntu-24.04`), Linux ARM64 (`ubuntu-24.04-arm`), and macOS ARM64 (`macos-latest`, targeting macOS 15.0+).
   - Added release-published (`gh release create` / GitHub Releases UI) & manual `workflow_dispatch` Release workflow that packages `typo-<tag>-<platform>.tar.gz` archives + `SHA256SUMS.txt` and attaches them to the GitHub Release.
@@ -72,10 +89,6 @@ All notable changes to Typo are documented in this file.
   - **Normalized Command Taxonomy & Full `M-x` Completeness**: normalized legacy command IDs (`compile` -> `compile.run`, `term` -> `term.open`, `select.inside/around` -> `selection.inside/around`, `goto.word-add-cursor` -> `cursor.jump-add`, `editor.theme` / `view.toggle-*` / `view.cycle-*` / `edit.toggle-*` -> `set.*`) with silent backwards-compatible resolution via `typo.core.resolve_command_alias` across dispatch, `[keys]` validation, and keymap lookups; registered all 16 core motion/editing commands in `builtin_commands()` so every bound command is discoverable in `M-x` and valid in `[keys]`, and stripped stale hardcoded keybinding suffixes from `CommandInfo.doc`.
 
 ### Fixed
-- **LSP `resolveProvider` Capability & Per-Language Statusline Badge (`pkg/typo/server/lsp/`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`)**:
-  - Parsed `capabilities.completionProvider.resolveProvider` during LSP `initialize` so servers without lazy completion resolve (such as `clangd`) never receive rejected `completionItem/resolve` calls or stall on `"Loading documentation..."` for doc-less items like `#include` headers, and cleared loading state cleanly if a `completionItem/resolve` request fails.
-  - Tracked ready LSP servers per language (`Session.lsp_ready_langs`) so the statusline `[lsp:<lang>]` badge and error/warning counts reflect the active buffer's actual language rather than displaying `[lsp:blood]` while editing non-Blood files like `main.c`.
-- **Smart Bracket-Pair Expansion on `Enter` (`pkg/typo/server/emacs_cmds.blood`)**: pressing `Enter` between matching `{|}`, `(|)`, or `[|]` pairs (including with inner whitespace like `{ | }`) now expands into a 3-line indented block with the cursor on the indented middle line and the closing delimiter aligned to the opening line's indentation (multi-cursor safe, single undoable edit).
 - **Daemon Multi-Client Settings Sync (`pkg/typo/server/server.blood`)**: included `cursorline`, `indent_guides`, `ruler_column`, `inline_diagnostics`, `tab_width`, and `use_tabs` in `Session.shared_fingerprint()` so live settings changes immediately broadcast across attached daemon clients.
 - **False `[keys]` Validation Warnings (`pkg/typo/server/config.blood`)**: resolved command aliases and allowed `mode.*` minor-mode toggles and all 16 low-level motion/edit commands in `validate_config_semantics()`.
 - **Stuck `"Requesting ..."` LSP Status Bar Messages (`pkg/typo/server/session/commands.blood`, `input_modes.blood`, `lsp_bridge.blood`, `pkg/typo/server/lsp/supervisor.blood`)**:
@@ -89,8 +102,6 @@ All notable changes to Typo are documented in this file.
   - **Bookmarks & Named Registers (`C-x r` submenu)**: classic Emacs registers modernized with floating Helix previews — `C-x r Space`/`m` (bookmark point), `C-x r j` (jump to bookmark, pushing onto `M-,` jump-back stack and showing all saved bookmarks live in the floating hint popup), `C-x r s` (copy region/line to named text register), `C-x r i` (multi-cursor atomic insert from register), and `C-x r l` (floating two-pane **Bookmarks & Registers Picker** with live preview).
 
 ### Changed
-- **Blood `0.0.24` Toolchain & Dependency Upgrade (`package.lock`, `app/typo/tui_loop.blood`, `app/typo/daemon_cli.blood`, `app/typo/standalone.blood`, `README.md`)**:
-  - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.23` to `v0.0.24`, and updated `new_tui_client_state` (and its standalone/daemon call sites) to take `move caps: terminal.Caps` for Blood `0.0.24`'s stricter ownership checks.
 - **Blood `0.0.23` Toolchain & Dependency Upgrade (`package.lock`, `pkg/typo/server/term.blood`)**:
   - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.22` to `v0.0.23`, and updated `default_pty_env` for `pty.EnvPolicy.Overlay { set: ... }`.
 - **Blood Lint & Dead-Code Cleanup (`typo.core`, `typo.proto`, `typo.std`, `typo.server`, `typo.tui`, `AGENTS.md`)**:
