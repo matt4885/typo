@@ -164,7 +164,7 @@ priv fn run_extension_entry(
     }
     let pidx = s.layout.active_index()
     let is_active_buf = s.layout.panes[pidx].buffer_id == s.buffers[bidx].id
-    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let lang = s.buffer_lang(bidx).mode_name
     let ws = s.workspace_root.clone()
     let modes = s.extensions.clone_enabled_modes()
 
@@ -231,7 +231,7 @@ priv fn run_extension_picker_by_id(
         return
     }
     let pidx = s.layout.active_index()
-    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let lang = s.buffer_lang(bidx).mode_name
     let ws = s.workspace_root.clone()
     let modes = s.extensions.clone_enabled_modes()
 

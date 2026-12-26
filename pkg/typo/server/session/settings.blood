@@ -726,7 +726,7 @@ priv fn sync_active_lang_override_bool(mut s: Session, key: str, value: bool) {
     if bidx >= s.buffers.len() {
         return
     }
-    let active_lang = buffer_lang_override_key(s.buffers[bidx])
+    let active_lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
     let i: u64 = 0
     while i < s.config.language_overrides.len() {
         if s.config.language_overrides[i].lang == active_lang {
@@ -759,7 +759,7 @@ priv fn sync_active_lang_override_u64(mut s: Session, key: str, value: u64) {
     if bidx >= s.buffers.len() {
         return
     }
-    let active_lang = buffer_lang_override_key(s.buffers[bidx])
+    let active_lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
     let i: u64 = 0
     while i < s.config.language_overrides.len() {
         if s.config.language_overrides[i].lang == active_lang {
@@ -1016,7 +1016,7 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
             LineEnding.Crlf => .Lf
         }
         s.config.default_line_ending = next
-        let active_lang = buffer_lang_override_key(s.buffers[s.active_buffer_index()])
+        let active_lang = buffer_lang_override_key_with_config(s.buffers[s.active_buffer_index()], s.config)
         let oi: u64 = 0
         while oi < s.config.language_overrides.len() {
             if s.config.language_overrides[oi].lang == active_lang && s.config.language_overrides[oi].default_line_ending.is_some() {

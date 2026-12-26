@@ -1169,3 +1169,38 @@ test "confirm_exit and confirm_kill_dirty disable double-press guards when set t
         assert s.closed
     }
 }
+
+test "custom [file_types] and [languages.<lang>].file_types map filenames/globs to syntax, comments, and per-language config" {
+    let toml_text = r#"
+[file_types]
+"Containerfile" = "dockerfile"
+"*.mdx" = "markdown"
+
+[languages.blood]
+tab_width = 2
+file_types = ["*.blood.in", "blood.tmpl"]
+"#
+    let cfg = parse_config_toml(toml_text)?
+    assert cfg.file_type_for_path("src/foo.blood.in") == .Some("blood")
+    assert cfg.file_type_for_path("blood.tmpl") == .Some("blood")
+    assert cfg.file_type_for_path("docker/Containerfile") == .Some("dockerfile")
+    assert cfg.file_type_for_path("docs/post.mdx") == .Some("markdown")
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood.in", "pub fn hi() {}\n")?
+        std.sys.write_text("Containerfile", "FROM scratch\n")?
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 20 })
+
+        s.open_file("demo.blood.in")?
+        assert s.snapshot().status.mode_name == "blood"
+        // Per-language override from [languages.blood] also applies to *.blood.in!
+        assert s.buffer_config(s.active_buffer_index()).tab_width == 2
+
+        s.open_file("Containerfile")?
+        assert s.snapshot().status.mode_name == "dockerfile"
+        // Comment DWIM uses `# ` for dockerfile!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch(";")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "# FROM scratch\n"
+    }
+}

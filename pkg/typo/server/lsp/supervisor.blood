@@ -60,7 +60,7 @@ pub fn forward_session_lsp_outbox(
                     // Re-open every file buffer for `lang` on the freshly restarted server
                     for b in s.buffers {
                         if b.path is .Some(p) {
-                            if buffer_language(b).mode_name == lang {
+                            if buffer_language_for_config(b, s.config).mode_name == lang {
                                 let uri = path_to_file_uri(resolve_abs_path(workspace_abs, p))
                                 let json = build_did_open_json(uri, lang, b.rev.value, b.rope.to_str())
                                 let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {

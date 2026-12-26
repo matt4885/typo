@@ -220,7 +220,7 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
         .None => return false
     }
     let is_quote = autopair_is_quote(ch)
-    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let lang = s.buffer_lang(bidx).mode_name
     let all_can_open = for sel in sels.items {
         let next_b = s.buffers[bidx].rope.try_byte_at(sel.head)
         if !autopair_can_open_before(next_b, is_quote) {

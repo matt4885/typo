@@ -1196,7 +1196,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         .None
     }
 
-    let lang_info = buffer_language(buf)
+    let lang_info = buffer_language_for_config(buf, s.config)
     let hl = LineHighlighter.new(lang_info)
     let tones: Vec<ToneSpan> = []
     let warmup_from = if pane.scroll_line > 800 { pane.scroll_line - 800 } else { 0 }
@@ -1370,7 +1370,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             let vis_view: view str = ctx_txt[vis_rel..ctx_txt.len()]
 
             // Use an isolated highlighter so partial-line lexing never corrupts multiline state for later lines
-            let local_hl = LineHighlighter.new(buffer_language(buf))
+            let local_hl = LineHighlighter.new(buffer_language_for_config(buf, s.config))
             tones.clear()
             local_hl.step_line(lex_view, true, mut tones)
             if s.config.whitespace == .Trailing && vis_end_byte >= line_end {
@@ -1606,7 +1606,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
     }
 
     let mode_label = if active_buf.language_override is .Some(_) {
-        buffer_language(active_buf).mode_name
+        buffer_language_for_config(active_buf, s.config).mode_name
     } else if find_term_index_by_buffer(s, active_bid) is .Some(ti) {
         if !s.terminals[ti].running {
             "term [exited]"
@@ -1620,7 +1620,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
     } else if active_buf.read_only {
         "read-only"
     } else {
-        buffer_language(active_buf).mode_name
+        buffer_language_for_config(active_buf, s.config).mode_name
     }
 
     let mode_badges = s.extensions.active_mode_badges()

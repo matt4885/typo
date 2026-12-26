@@ -469,6 +469,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + s.config.whitespace_tab.len() * 439
         + (if !s.config.whitespace_tab.is_empty() { s.config.whitespace_tab.byte(0).to_u64() * 443 } else { 0 })
         + s.config.language_overrides.len() * 997
+        + s.config.file_types.len() * 1009
     for ov in s.config.language_overrides {
         acc = acc
             + ov.lang.len() * 61
@@ -552,10 +553,19 @@ pub fn Session.active_buffer_id(s: Session) -> typo.core.BufferId {
 /// Resolve effective settings for buffer at `bidx` (layering `[languages.<lang>]` over `[editor]`).
 pub fn Session.buffer_config(s: Session, bidx: u64) -> EffectiveBufferConfig {
     if bidx < s.buffers.len() {
-        let lang = buffer_lang_override_key(s.buffers[bidx])
+        let lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
         s.config.effective_for_lang(lang)
     } else {
         s.config.effective_for_lang("")
+    }
+}
+
+/// Resolve effective language for buffer at `bidx` (including `[file_types]` overrides).
+pub fn Session.buffer_lang(s: Session, bidx: u64) -> LangInfo {
+    if bidx < s.buffers.len() {
+        buffer_language_for_config(s.buffers[bidx], s.config)
+    } else {
+        LangInfo { mode_name: "fundamental", lang: .Plain, syntax_key: "" }
     }
 }
 
@@ -802,7 +812,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
     s.ui.confirm_overwrite_pending = false
     let eff = s.buffer_config(bidx)
     if !skip_format_on_save && eff.format_on_save && !s.buffers[bidx].read_only {
-        let lang = buffer_language(s.buffers[bidx]).mode_name
+        let lang = s.buffer_lang(bidx).mode_name
         if s.config.lsp_for_lang(lang).is_some() {
             if s.pending_format_save.get_view(bid.raw).is_none() {
                 flush_lsp_dirty_for_buffer(mut s, bidx, false)
@@ -849,7 +859,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
         remove_recovery_snapshot_for_path(mut s, bid, target)
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
         let _ = s.flush_workspace_memory()
-        let lang = buffer_language(s.buffers[bidx]).mode_name
+        let lang = s.buffer_lang(bidx).mode_name
         if s.config.lsp_for_lang(lang).is_some() {
             s.lsp_outbox.push(LspDocSync.DidSave { lang: move lang, path: target.clone() })
         }

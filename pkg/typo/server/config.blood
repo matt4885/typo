@@ -17,6 +17,11 @@ pub struct TreeSitterGrammarConfig {
     pub path: str
 }
 
+pub struct FileTypeMapping {
+    pub pattern: str
+    pub lang: str
+}
+
 @derive(Copy, Eq)
 pub enum LineEnding {
     Lf
@@ -146,6 +151,7 @@ pub struct EditorConfig {
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
     pub language_overrides: Vec<LanguageOverrideConfig> = []
+    pub file_types: Vec<FileTypeMapping> = []
 }
 
 pub fn parse_tab_bar_mode(raw: str) -> Option<typo.proto.TabBarMode> {
@@ -275,7 +281,90 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
         language_overrides: []
+        file_types: []
     }
+}
+
+/// Simple `*` and `?` wildcard matcher (case-sensitive) used for `[file_types]` and `.editorconfig`.
+pub fn wildcard_match(pattern: str, text: str) -> bool {
+    let plen = pattern.len()
+    let tlen = text.len()
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star_pi: Option<u64> = .None
+    let star_ti: u64 = 0
+    while ti < tlen {
+        if pi < plen && (pattern.byte(pi) == 63u8 || pattern.byte(pi) == text.byte(ti)) {
+            pi = pi + 1
+            ti = ti + 1
+        } else if pi < plen && pattern.byte(pi) == 42u8 {
+            star_pi = .Some(pi)
+            star_ti = ti
+            pi = pi + 1
+        } else if star_pi is .Some(sp) {
+            pi = sp + 1
+            star_ti = star_ti + 1
+            ti = star_ti
+        } else {
+            return false
+        }
+    }
+    while pi < plen && pattern.byte(pi) == 42u8 {
+        pi = pi + 1
+    }
+    pi == plen
+}
+
+pub fn match_file_type_pattern(path: str, pattern: str) -> bool {
+    let pat = pattern.trim()
+    if pat.is_empty() || path.is_empty() {
+        return false
+    }
+    let norm = std.path.normalize(path)
+    if pat.contains("/") {
+        return wildcard_match(pat, norm)
+    }
+    let parts = norm.split("/")
+    let base = if parts.is_empty() { norm.clone() } else { parts[parts.len() - 1].clone() }
+    if pat.starts_with(".") && !pat.contains("*") && !pat.contains("?") {
+        return base.ends_with(pat)
+    }
+    wildcard_match(pat, base)
+}
+
+/// Look up any custom `[file_types]` / `[languages.<lang>].file_types` match for `path`
+/// (searching in reverse so project-local `.typo.toml` takes precedence over global `config.toml`).
+pub fn EditorConfig.file_type_for_path(config: EditorConfig, path: str) -> Option<str> {
+    let i = config.file_types.len()
+    while i > 0 {
+        i = i - 1
+        if match_file_type_pattern(path, config.file_types[i].pattern) {
+            return .Some(config.file_types[i].lang.clone())
+        }
+    }
+    .None
+}
+
+/// Resolve the effective `LangInfo` for `buf`, honoring explicit per-buffer `language_override`
+/// first, then custom `[file_types]` / `[languages.<lang>].file_types`, then built-in detection.
+pub fn buffer_language_for_config(buf: typo.core.Buffer, config: EditorConfig) -> LangInfo {
+    if buf.language_override is .Some(ov) {
+        let trimmed = ov.trim()
+        if !trimmed.is_empty() && ascii_lower(trimmed) != "auto" {
+            return language_from_mode_name(trimmed)
+        }
+    }
+    if config.file_type_for_path(buf.name) is .Some(custom_lang) {
+        let info = language_from_mode_name(custom_lang)
+        if info.mode_name != "fundamental" {
+            return info
+        }
+        let low = ascii_lower(custom_lang.trim())
+        if !low.is_empty() {
+            return LangInfo { mode_name: move low, lang: .Plain, syntax_key: "" }
+        }
+    }
+    detect_language(buf.name)
 }
 
 pub fn normalize_lang_override_key(raw: str) -> str {
@@ -294,8 +383,8 @@ pub fn normalize_lang_override_key(raw: str) -> str {
 /// Resolve the normalized `[languages.<lang>]` lookup key for `buf` (using its detected/overridden
 /// language mode, or falling back to file extension / special filename like `Makefile` when the
 /// buffer falls into `fundamental` without an explicit override).
-pub fn buffer_lang_override_key(buf: typo.core.Buffer) -> str {
-    let mode = buffer_language(buf).mode_name
+pub fn buffer_lang_override_key_with_config(buf: typo.core.Buffer, config: EditorConfig) -> str {
+    let mode = buffer_language_for_config(buf, config).mode_name
     if mode != "fundamental" || buf.language_override.is_some() {
         return normalize_lang_override_key(mode)
     }
@@ -519,6 +608,11 @@ confirm_kill_dirty = true
 # Jump label alphabet used by `M-j` / `M-g j` (goto.word) and `M-s j` (cursor.jump-add):
 # Characters near the start are assigned to words closest to the cursor.
 # jump_label_alphabet = "jfkdlsaurieowpqnvmcxzghbty"
+
+# Optional custom filename/glob-to-language mappings (or use `file_types = [...]` under [languages.<lang>]):
+# [file_types]
+# "*.blood.in" = "blood"
+# "Containerfile" = "dockerfile"
 
 # Optional per-language overrides (layer cleanly over [editor] defaults):
 # [languages.typescript]
@@ -1011,8 +1105,47 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                             any_set = true
                         }
                     }
+                    if entry.value.get_array("file_types") is .Some(ft_arr) {
+                        for item in ft_arr {
+                            match item {
+                                toml.Value.Str { v } => {
+                                    let trimmed = v.trim()
+                                    if !trimmed.is_empty() {
+                                        base.file_types.push(FileTypeMapping {
+                                            pattern: move trimmed
+                                            lang: ov.lang.clone()
+                                        })
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     if any_set {
                         base.language_overrides.push(move ov)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if doc.get_table("file_types") is .Some(ft_val) {
+        match ft_val {
+            toml.Value.Table { entries } => {
+                for entry in entries {
+                    match entry.value {
+                        toml.Value.Str { v } => {
+                            let pat = entry.key.trim()
+                            let lang = v.trim()
+                            if !pat.is_empty() && !lang.is_empty() {
+                                base.file_types.push(FileTypeMapping {
+                                    pattern: move pat
+                                    lang: normalize_lang_override_key(lang)
+                                })
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }

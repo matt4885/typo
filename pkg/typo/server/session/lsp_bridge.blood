@@ -12,7 +12,7 @@ priv fn queue_lsp_sync_for_buffer_opts(mut s: Session, bidx: u64, is_open: bool,
         .Some(p) => p.clone()
         .None => return
     }
-    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let lang = s.buffer_lang(bidx).mode_name
     if s.config.lsp_for_lang(lang).is_none() {
         return
     }
@@ -50,7 +50,7 @@ priv fn mark_buffer_mutated(mut s: Session, bidx: u64) needs { std.sys.Fs } {
     if s.debounce_enabled {
         let bid_raw = s.buffers[bidx].id.raw
         if s.buffers[bidx].path.is_some() {
-            let lang = buffer_language(s.buffers[bidx]).mode_name
+            let lang = s.buffer_lang(bidx).mode_name
             if s.config.lsp_for_lang(lang).is_some() {
                 let _ = s.lsp_dirty_buffers.insert(bid_raw)
                 let _ = s.lsp_diag_dirty_buffers.insert(bid_raw)
@@ -113,7 +113,7 @@ pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
     let i: u64 = 0
     while i < s.buffers.len() {
         if s.buffers[i].path.is_some() {
-            if buffer_language(s.buffers[i]).mode_name == lang {
+            if s.buffer_lang(i).mode_name == lang {
                 queue_lsp_sync_for_buffer(mut s, i, true)
             }
         }
@@ -602,7 +602,7 @@ priv fn flush_pending_format_saves_for_lang(mut s: Session, lang: str) -> bool n
     while i < s.buffers.len() {
         let bid_raw = s.buffers[i].id.raw
         if s.pending_format_save.get_view(bid_raw) is .Some(exp_rev) {
-            if buffer_language(s.buffers[i]).mode_name == lang && exp_rev == s.buffers[i].rev.value {
+            if s.buffer_lang(i).mode_name == lang && exp_rev == s.buffers[i].rev.value {
                 to_save.push(i)
             }
         }

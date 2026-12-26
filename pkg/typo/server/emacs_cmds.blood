@@ -173,7 +173,7 @@ priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
         s.message = "Buffer is read-only"
         return
     }
-    let lang = buffer_language(s.buffers[bidx]).mode_name
+    let lang = s.buffer_lang(bidx).mode_name
     let prefix = comment_prefix_for_lang(lang)
     let prefix_sp = "${prefix} "
     let rope = s.buffers[bidx].rope

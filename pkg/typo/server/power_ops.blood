@@ -600,7 +600,7 @@ priv fn apply_select_text_object(mut s: Session, obj_ch: u32, around: bool) need
 
     // 'f' -> enclosing function / struct definition via AST
     if obj_ch == 102u32 {
-        let lang_mode = buffer_language(s.buffers[bidx]).mode_name
+        let lang_mode = s.buffer_lang(bidx).mode_name
         if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
             s.message = "AST selection skipped (buffer > 2 MB)"
             return
