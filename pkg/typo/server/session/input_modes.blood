@@ -266,6 +266,26 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
     let ctrl_home = typo.core.KeyEvent { code: .Home, mods: typo.core.KeyMods { ctrl: true } }
     let ctrl_end = typo.core.KeyEvent { code: .End, mods: typo.core.KeyMods { ctrl: true } }
     if std.mem.take(mut s.ui.picker) is .Some(p) {
+        if p.kind == .Settings && key == typo.core.KeyEvent.ctrl_ch("s") {
+            let persist_key: Option<str> = if p.selected < p.filtered.len() {
+                let cidx = p.filtered[p.selected].index
+                if cidx < p.candidates.len() {
+                    match p.candidates[cidx].target {
+                        PickerTarget.Setting(sk) => .Some(sk.clone())
+                        _ => .None
+                    }
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
+            s.ui.picker = .Some(move p)
+            if persist_key is .Some(sk) {
+                persist_editor_setting_to_config(mut s, sk)
+            }
+            return
+        }
         if key == typo.core.KeyEvent.ctrl_ch("n") || key == typo.core.KeyEvent.plain(.Down) {
             p.move_selection(1, vis)
         } else if key == typo.core.KeyEvent.ctrl_ch("p") || key == typo.core.KeyEvent.plain(.Up) {

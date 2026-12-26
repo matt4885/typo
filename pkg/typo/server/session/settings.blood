@@ -192,7 +192,7 @@ priv struct SettingEntrySpec {
 }
 
 priv fn push_setting_candidate(mut out: Vec<PickerCandidate>, spec: SettingEntrySpec) {
-    let preview = "${spec.title} ([editor].${spec.toml_key})\nCategory: ${spec.category}\nCurrent: ${spec.current}\nDefault: ${spec.default_val}\nValues: ${spec.values}\nAction: ${spec.action}\nScope: Session only (edit C-x , config.toml to persist)\n\n${spec.doc}"
+    let preview = "${spec.title} ([editor].${spec.toml_key})\nCategory: ${spec.category}\nCurrent: ${spec.current}\nDefault: ${spec.default_val}\nValues: ${spec.values}\nAction: ${spec.action}\nPersist: Press C-s to save this setting to config.toml\n\n${spec.doc}"
     out.push(PickerCandidate {
         label: spec.title.clone()
         detail: spec.toml_key.clone()
@@ -814,7 +814,7 @@ priv fn open_settings_picker(mut s: Session) {
     let cands = build_settings_candidates(s.config)
     let p = PickerState {
         kind: .Settings
-        title: "Settings (C-x .) — Ret to toggle/edit (session only)"
+        title: "Settings (C-x .) — Ret toggle/edit · C-s save to config.toml"
         query: ""
         candidates: move cands
         filtered: []
@@ -823,6 +823,123 @@ priv fn open_settings_picker(mut s: Session) {
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+}
+
+priv fn format_toml_bool(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+/// Format the current `[editor]` value of `key` as a valid TOML value literal for persistence.
+pub fn toml_value_for_editor_setting(config: EditorConfig, key: str) -> Option<str> {
+    if key == "theme" { .Some(toml_quote_str(config.theme)) }
+    else if key == "line_numbers" { .Some(toml_quote_str(format_line_numbers_mode(config.line_numbers))) }
+    else if key == "min_gutter_width" { .Some("${config.min_gutter_width}") }
+    else if key == "tab_bar" { .Some(toml_quote_str(format_tab_bar_mode(config.tab_bar))) }
+    else if key == "pane_headers" { .Some(toml_quote_str(format_pane_headers_mode(config.pane_headers))) }
+    else if key == "cursor_shape" { .Some(toml_quote_str(format_cursor_shape_mode(config.cursor_shape))) }
+    else if key == "transparent_bg" { .Some(format_toml_bool(config.transparent_bg)) }
+    else if key == "window_title" { .Some(format_toml_bool(config.window_title)) }
+    else if key == "show_prefix_hints" { .Some(format_toml_bool(config.show_prefix_hints)) }
+    else if key == "status_git_branch" { .Some(format_toml_bool(config.status_git_branch)) }
+    else if key == "status_lsp" { .Some(format_toml_bool(config.status_lsp)) }
+    else if key == "status_eol" { .Some(format_toml_bool(config.status_eol)) }
+    else if key == "status_file_stats" { .Some(format_toml_bool(config.status_file_stats)) }
+    else if key == "soft_wrap" { .Some(format_toml_bool(config.soft_wrap)) }
+    else if key == "soft_wrap_at_fill_column" { .Some(format_toml_bool(config.soft_wrap_at_fill_column)) }
+    else if key == "soft_wrap_indicator" { .Some(toml_quote_str(config.soft_wrap_indicator)) }
+    else if key == "whitespace" { .Some(toml_quote_str(format_whitespace_mode(config.whitespace))) }
+    else if key == "whitespace_space" { .Some(toml_quote_str(config.whitespace_space)) }
+    else if key == "whitespace_tab" { .Some(toml_quote_str(config.whitespace_tab)) }
+    else if key == "cursorline" { .Some(format_toml_bool(config.cursorline)) }
+    else if key == "match_brackets" { .Some(format_toml_bool(config.match_brackets)) }
+    else if key == "indent_guides" { .Some(format_toml_bool(config.indent_guides)) }
+    else if key == "ruler_column" { .Some("${config.ruler_column}") }
+    else if key == "git_gutter" { .Some(format_toml_bool(config.git_gutter)) }
+    else if key == "diagnostics_gutter" { .Some(format_toml_bool(config.diagnostics_gutter)) }
+    else if key == "inline_diagnostics" { .Some(toml_quote_str(format_inline_diagnostics_mode(config.inline_diagnostics))) }
+    else if key == "tab_width" { .Some("${config.tab_width}") }
+    else if key == "use_tabs" { .Some(format_toml_bool(config.use_tabs)) }
+    else if key == "fill_column" { .Some("${config.fill_column}") }
+    else if key == "auto_pairs" { .Some(format_toml_bool(config.auto_pairs)) }
+    else if key == "auto_indent" { .Some(format_toml_bool(config.auto_indent)) }
+    else if key == "clipboard_sync" { .Some(format_toml_bool(config.clipboard_sync)) }
+    else if key == "trim_trailing_whitespace_on_save" { .Some(format_toml_bool(config.trim_trailing_whitespace_on_save)) }
+    else if key == "insert_final_newline" { .Some(format_toml_bool(config.insert_final_newline)) }
+    else if key == "default_line_ending" { .Some(toml_quote_str(format_line_ending_mode(config.default_line_ending))) }
+    else if key == "editorconfig" { .Some(format_toml_bool(config.editorconfig)) }
+    else if key == "format_on_save" { .Some(format_toml_bool(config.format_on_save)) }
+    else if key == "lsp_enabled" { .Some(format_toml_bool(config.lsp_enabled)) }
+    else if key == "lsp_debounce_ms" { .Some("${config.lsp_debounce_ms}") }
+    else if key == "auto_complete" { .Some(format_toml_bool(config.auto_complete)) }
+    else if key == "auto_complete_min_chars" { .Some("${config.auto_complete_min_chars}") }
+    else if key == "scrolloff" { .Some("${config.scrolloff}") }
+    else if key == "scroll_lines" { .Some("${config.scroll_lines}") }
+    else if key == "mouse" { .Some(format_toml_bool(config.mouse)) }
+    else if key == "jump_label_alphabet" { .Some(toml_quote_str(config.jump_label_alphabet)) }
+    else if key == "search_case" { .Some(toml_quote_str(format_search_case_mode(config.search_case))) }
+    else if key == "search_wrap_around" { .Some(format_toml_bool(config.search_wrap_around)) }
+    else if key == "picker_hidden" { .Some(format_toml_bool(config.picker_hidden)) }
+    else if key == "picker_respect_gitignore" { .Some(format_toml_bool(config.picker_respect_gitignore)) }
+    else if key == "compile_command" { .Some(toml_quote_str(config.compile_command)) }
+    else if key == "shell" { .Some(toml_quote_str(config.shell)) }
+    else if key == "terminal_scrollback" { .Some("${config.terminal_scrollback}") }
+    else if key == "auto_reload" { .Some(format_toml_bool(config.auto_reload)) }
+    else if key == "persistent_undo" { .Some(format_toml_bool(config.persistent_undo)) }
+    else if key == "crash_recovery" { .Some(format_toml_bool(config.crash_recovery)) }
+    else if key == "remember_cursor" { .Some(format_toml_bool(config.remember_cursor)) }
+    else if key == "frecency_ranking" { .Some(format_toml_bool(config.frecency_ranking)) }
+    else if key == "confirm_exit" { .Some(format_toml_bool(config.confirm_exit)) }
+    else if key == "confirm_kill_dirty" { .Some(format_toml_bool(config.confirm_kill_dirty)) }
+    else { .None }
+}
+
+priv fn persist_editor_setting_to_config(mut s: Session, key: str) needs { std.sys.Fs } {
+    let val_str = match toml_value_for_editor_setting(s.config, key) {
+        .Some(v) => v
+        .None => {
+            s.message = "Cannot persist unknown setting '${key}'"
+            return
+        }
+    }
+    let target = if !s.user_config_path.is_empty() {
+        s.user_config_path.clone()
+    } else {
+        ".typo.toml"
+    }
+    let base_text: str = if (std.sys.Fs.exists(target) ?? false) {
+        try {
+            std.sys.Fs.read_text(target)?
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => default_config_template()
+        }
+    } else {
+        let parent_opt: Option<str> = try { .Some(std.path.parent(target)?) } catch { NotFound => .None }
+        if parent_opt is .Some(parent) {
+            if !parent.is_empty() {
+                let _ = try {
+                    std.sys.Fs.make_dir_all(parent)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+            }
+        }
+        default_config_template()
+    }
+    let updated = upsert_toml_editor_key(base_text, key, val_str)
+    let raw_bytes = std.bytes.of_str(updated)
+    let ok = try {
+        std.sys.Fs.write_atomic(target, raw_bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok {
+        record_config_disk_meta(mut s, target)
+        log_message(mut s, "Saved ${key} = ${val_str} to ${target}")
+    } else {
+        log_message(mut s, "Failed to save ${key} to ${target}")
+    }
 }
 
 priv fn sync_active_lang_override_bool(mut s: Session, key: str, value: bool) {

@@ -1406,3 +1406,48 @@ test "terminal_scrollback configures vt.Terminal scrollback limit and validates 
         assert s1.config.terminal_scrollback == 8000
     }
 }
+
+test "Settings picker C-s persists every [editor] setting cleanly into config.toml while preserving comments and other tables" {
+    // Every setting entry in build_settings_candidates supports TOML serialization!
+    let default_cfg = EditorConfig.default_config()
+    let all_cands = build_settings_candidates(default_cfg)
+    assert all_cands.len() >= 55
+    for cand in all_cands {
+        assert toml_value_for_editor_setting(default_cfg, cand.detail).is_some()
+    }
+
+    // upsert_toml_editor_key preserves comments, [keys], and [languages.*] while updating in-place or inserting
+    let existing = "# custom comment\n[editor]\ntab_width = 4\n# shell = \"/bin/bash\"\n\n[keys]\n\"C-c s\" = \"file.save\"\n"
+    let u1 = upsert_toml_editor_key(existing, "tab_width", "2")
+    let u2 = upsert_toml_editor_key(u1, "shell", "\"/bin/zsh\"")
+    let u3 = upsert_toml_editor_key(u2, "tab_bar", "\"always\"")
+    assert u3.contains("# custom comment")
+    assert u3.contains("\"C-c s\" = \"file.save\"")
+    let reparsed = parse_config_toml(u3)?
+    assert reparsed.tab_width == 2
+    assert reparsed.shell == "/bin/zsh"
+    assert reparsed.tab_bar == .Always
+    assert reparsed.key_overrides.len() == 1
+
+    // End-to-end C-x . -> toggle tab_bar -> C-s persists directly to user_config_path!
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        s.user_config_path = "home/.config/typo/config.toml"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 28 })
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
+        polish_type_ascii(mut s, "tab_bar")
+        // Ret cycles tab_bar: multiple -> always (picker stays open)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.tab_bar == .Always
+        assert s.snapshot().picker.is_some()
+        // C-s saves tab_bar = "always" directly to user_config_path while keeping picker open!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        assert s.snapshot().picker.is_some()
+        assert s.message.contains("Saved tab_bar = \"always\"")
+        let disk = std.sys.Fs.read_text("home/.config/typo/config.toml")?
+        let reloaded = parse_config_toml(disk)?
+        assert reloaded.tab_bar == .Always
+    }
+}
