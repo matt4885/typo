@@ -18,3 +18,15 @@ test "app wires server session, M-x picker, and prefix popups to tui rendering" 
         assert banner().contains("typo 0.4.0")
     }
 }
+
+test "resolve_terminal_cursor_shape respects ViewFrame.cursor_shape and forces Bar in prompts" {
+    provide { std.sys.MemFs } {
+        let s = typo.server.Session.new()
+        s.config.cursor_shape = .Underline
+        let f1 = s.snapshot()
+        assert resolve_terminal_cursor_shape(f1) == terminal.CursorShape.Underline
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        let f2 = s.snapshot()
+        assert resolve_terminal_cursor_shape(f2) == terminal.CursorShape.Bar
+    }
+}

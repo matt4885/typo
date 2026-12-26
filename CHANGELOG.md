@@ -8,6 +8,7 @@ All notable changes to Typo are documented in this file.
 - **Expanded `[editor]` Settings & Per-Language `[languages.<lang>]` Overrides** (`pkg/typo/proto/proto.blood`, `pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/config.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/watcher.blood`, `pkg/typo/server/autopairs.blood`, `pkg/typo/server/emacs_cmds.blood`, `pkg/typo/server/session/`, `pkg/typo/tui/tui.blood`):
   - **10 New `[editor]` Settings** (bringing `C-x .` Settings picker to 31 settings, all with live `M-x set.*` commands, typo-tolerant TOML validation, and daemon multi-client fingerprint sync):
     - `pane_headers` (`"split"` | `"always"` | `"never"`, default `"split"`, `M-x set.pane-headers`) to display per-pane title bars always, only in splits, or never.
+    - `cursor_shape` (`"block"` | `"bar"` | `"underline"`, default `"block"`, `M-x set.cursor-shape`) for editor panes while keeping bar cursor in pickers/prompts.
     - `tab_bar` (`"multiple"` | `"always"` | `"never"`, default `"multiple"`, `C-c t b`) to keep the top buffer tab bar visible even with 1 tab or hide it completely.
     - `whitespace` (`"none"` | `"trailing"` | `"all"`, default `"none"`, `C-c t s`) rendering subtle `·` space and `→` tab markers (`SpanKind.Whitespace`) while preserving `│` indent guides.
     - `transparent_bg` (`bool`, default `false`, `C-c t B`) to let the terminal's default/transparent background show through while keeping floating surfaces, cursorline, and statusline crisp.

@@ -11,7 +11,7 @@ priv struct TuiClientState {
     events: Vec<terminal.Event>
     session_tag: str
     last_title: str
-    last_bar_cursor: bool
+    last_cursor_shape: terminal.CursorShape
     last_cols: u32
     last_rows: u32
 }
@@ -45,9 +45,21 @@ priv fn new_tui_client_state(
         events: []
         session_tag: session_tag.clone()
         last_title: ""
-        last_bar_cursor: false
+        last_cursor_shape: .Default
         last_cols: init_cols.to_u32()
         last_rows: init_rows.to_u32()
+    }
+}
+
+priv fn resolve_terminal_cursor_shape(frame: typo.proto.ViewFrame) -> terminal.CursorShape {
+    let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
+    if in_input {
+        return .Bar
+    }
+    match frame.cursor_shape {
+        typo.proto.CursorShapeMode.Block => .Block
+        typo.proto.CursorShapeMode.Bar => .Bar
+        typo.proto.CursorShapeMode.Underline => .Underline
     }
 }
 
@@ -59,10 +71,10 @@ priv fn tui_sync_chrome(mut ui: TuiClientState, frame: typo.proto.ViewFrame) {
         ui.rt.set_title(want_title.clone())
         ui.last_title = move want_title
     }
-    let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
-    if in_input != ui.last_bar_cursor {
-        ui.rt.set_cursor_shape(if in_input { .Bar } else { .Block })
-        ui.last_bar_cursor = in_input
+    let want_shape = resolve_terminal_cursor_shape(frame)
+    if want_shape != ui.last_cursor_shape {
+        ui.rt.set_cursor_shape(want_shape)
+        ui.last_cursor_shape = want_shape
     }
 }
 

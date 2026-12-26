@@ -124,6 +124,13 @@ pub enum PaneHeadersMode {
 }
 
 @derive(Copy, Eq, bind.Pack)
+pub enum CursorShapeMode {
+    Block
+    Bar
+    Underline
+}
+
+@derive(Copy, Eq, bind.Pack)
 pub enum WhitespaceMode {
     None
     Trailing
@@ -334,6 +341,7 @@ pub struct ViewFrame {
     pub show_git_gutter: bool
     pub show_diagnostics_gutter: bool = false
     pub pane_headers: PaneHeadersMode = .Split
+    pub cursor_shape: CursorShapeMode = .Block
     pub cursorline: bool = true
     pub transparent_bg: bool = false
     pub whitespace: WhitespaceMode = .None

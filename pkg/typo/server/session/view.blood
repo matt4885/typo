@@ -1600,6 +1600,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         show_git_gutter: s.config.git_gutter
         show_diagnostics_gutter: s.config.diagnostics_gutter
         pane_headers: s.config.pane_headers
+        cursor_shape: s.config.cursor_shape
         cursorline: s.config.cursorline
         transparent_bg: s.config.transparent_bg
         whitespace: s.config.whitespace

@@ -64,6 +64,8 @@ pub struct EditorConfig {
     pub invalid_tab_bar: Option<str> = .None
     pub pane_headers: typo.proto.PaneHeadersMode = .Split
     pub invalid_pane_headers: Option<str> = .None
+    pub cursor_shape: typo.proto.CursorShapeMode = .Block
+    pub invalid_cursor_shape: Option<str> = .None
     pub scroll_lines: u64 = 3
     pub fill_column: u64 = 80
     pub git_gutter: bool = true
@@ -116,6 +118,18 @@ pub fn parse_pane_headers_mode(raw: str) -> Option<typo.proto.PaneHeadersMode> {
         .Some(.Always)
     } else if raw == "never" || raw == "none" {
         .Some(.Never)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_cursor_shape_mode(raw: str) -> Option<typo.proto.CursorShapeMode> {
+    if raw == "block" {
+        .Some(.Block)
+    } else if raw == "bar" || raw == "beam" {
+        .Some(.Bar)
+    } else if raw == "underline" {
+        .Some(.Underline)
     } else {
         .None
     }
@@ -371,6 +385,8 @@ line_numbers = "absolute"
 tab_bar = "multiple"
 # Pane title header bars: "split" | "always" | "never"
 pane_headers = "split"
+# Editor terminal cursor shape: "block" | "bar" | "underline"
+cursor_shape = "block"
 scroll_lines = 3
 # Column width used by `M-q` (fill-paragraph):
 fill_column = 80
@@ -515,6 +531,17 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 }
                 .None => {
                     base.invalid_pane_headers = .Some(phm.clone())
+                }
+            }
+        }
+        if ed.get_str("cursor_shape") is .Some(csm) {
+            match parse_cursor_shape_mode(csm) {
+                .Some(mode) => {
+                    base.cursor_shape = mode
+                    base.invalid_cursor_shape = .None
+                }
+                .None => {
+                    base.invalid_cursor_shape = .Some(csm.clone())
                 }
             }
         }
@@ -1005,6 +1032,17 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         return match suggest_closest(bad_ph, valid_ph, 3) {
             .Some(hint) => .Some("Unknown pane_headers '${bad_ph}' — did you mean '${hint}'?")
             .None => .Some("Unknown pane_headers '${bad_ph}' (expected \"split\", \"always\", or \"never\")")
+        }
+    }
+
+    if config.invalid_cursor_shape is .Some(bad_cs) {
+        let valid_cs: Vec<str> = []
+        valid_cs.push("block")
+        valid_cs.push("bar")
+        valid_cs.push("underline")
+        return match suggest_closest(bad_cs, valid_cs, 3) {
+            .Some(hint) => .Some("Unknown cursor_shape '${bad_cs}' — did you mean '${hint}'?")
+            .None => .Some("Unknown cursor_shape '${bad_cs}' (expected \"block\", \"bar\", or \"underline\")")
         }
     }
 

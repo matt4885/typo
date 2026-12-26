@@ -32,6 +32,14 @@ priv fn format_pane_headers_mode(mode: typo.proto.PaneHeadersMode) -> str {
     }
 }
 
+priv fn format_cursor_shape_mode(mode: typo.proto.CursorShapeMode) -> str {
+    match mode {
+        typo.proto.CursorShapeMode.Block => "block"
+        typo.proto.CursorShapeMode.Bar => "bar"
+        typo.proto.CursorShapeMode.Underline => "underline"
+    }
+}
+
 priv fn format_whitespace_mode(mode: typo.proto.WhitespaceMode) -> str {
     match mode {
         typo.proto.WhitespaceMode.None => "none"
@@ -72,6 +80,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_tab_bar_mode(cfg.tab_bar))
     } else if cmd_name == "set.pane-headers" {
         .Some(format_pane_headers_mode(cfg.pane_headers))
+    } else if cmd_name == "set.cursor-shape" {
+        .Some(format_cursor_shape_mode(cfg.cursor_shape))
     } else if cmd_name == "set.whitespace" {
         .Some(format_whitespace_mode(cfg.whitespace))
     } else if cmd_name == "set.transparent-bg" {
@@ -175,6 +185,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "split | always | never"
         action: "Press Ret to cycle"
         doc: "Controls when per-pane title header bars are displayed (only in splits, always, or never)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Cursor shape"
+        toml_key: "cursor_shape"
+        category: "Appearance"
+        current: format_cursor_shape_mode(cfg.cursor_shape)
+        default_val: "block"
+        values: "block | bar | underline"
+        action: "Press Ret to cycle"
+        doc: "Terminal cursor shape used in editor panes (prompts/pickers still use bar)."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Transparent background"
@@ -604,6 +624,22 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         sync_pane_dimensions(mut s)
         ensure_cursor_visible(mut s)
         return true
+    } else if key == "cursor_shape" {
+        match s.config.cursor_shape {
+            typo.proto.CursorShapeMode.Block => {
+                s.config.cursor_shape = .Bar
+                s.message = "Cursor shape: bar"
+            }
+            typo.proto.CursorShapeMode.Bar => {
+                s.config.cursor_shape = .Underline
+                s.message = "Cursor shape: underline"
+            }
+            typo.proto.CursorShapeMode.Underline => {
+                s.config.cursor_shape = .Block
+                s.message = "Cursor shape: block"
+            }
+        }
+        return true
     } else if key == "whitespace" {
         match s.config.whitespace {
             typo.proto.WhitespaceMode.None => {
@@ -984,6 +1020,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.pane-headers" {
         let _ = toggle_or_cycle_setting(mut s, "pane_headers")
+        return .Done
+    } else if name == "set.cursor-shape" {
+        let _ = toggle_or_cycle_setting(mut s, "cursor_shape")
         return .Done
     } else if name == "set.whitespace" {
         let _ = toggle_or_cycle_setting(mut s, "whitespace")
