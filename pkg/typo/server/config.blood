@@ -17,6 +17,42 @@ pub struct TreeSitterGrammarConfig {
     pub path: str
 }
 
+pub struct LanguageOverrideConfig {
+    pub lang: str
+    pub tab_width: Option<u64> = .None
+    pub use_tabs: Option<bool> = .None
+    pub soft_wrap: Option<bool> = .None
+    pub fill_column: Option<u64> = .None
+    pub ruler_column: Option<u64> = .None
+    pub auto_pairs: Option<bool> = .None
+    pub indent_guides: Option<bool> = .None
+    pub auto_indent: Option<bool> = .None
+    pub trim_trailing_whitespace_on_save: Option<bool> = .None
+    pub insert_final_newline: Option<bool> = .None
+}
+
+@derive(Copy, Eq)
+pub struct EffectiveBufferConfig {
+    pub tab_width: u64
+    pub use_tabs: bool
+    pub soft_wrap: bool
+    pub fill_column: u64
+    pub ruler_column: u64
+    pub auto_pairs: bool
+    pub indent_guides: bool
+    pub auto_indent: bool
+    pub trim_trailing_whitespace_on_save: bool
+    pub insert_final_newline: bool
+}
+
+pub fn EffectiveBufferConfig.tab_text(eff: EffectiveBufferConfig) -> str {
+    if eff.use_tabs {
+        return "\t"
+    }
+    let w = if eff.tab_width == 0 { 4 } else if eff.tab_width > 16 { 16 } else { eff.tab_width }
+    std.text.repeat(" ", w)
+}
+
 pub struct EditorConfig {
     pub theme: str = "tokyo-night"
     pub tab_width: u64 = 4
@@ -24,11 +60,23 @@ pub struct EditorConfig {
     pub scrolloff: u64 = 3
     pub line_numbers: typo.proto.LineNumbers = .Absolute
     pub invalid_line_numbers: Option<str> = .None
+    pub tab_bar: typo.proto.TabBarMode = .Multiple
+    pub invalid_tab_bar: Option<str> = .None
     pub scroll_lines: u64 = 3
     pub fill_column: u64 = 80
     pub git_gutter: bool = true
+    pub diagnostics_gutter: bool = true
     pub soft_wrap: bool = false
+    pub whitespace: typo.proto.WhitespaceMode = .None
+    pub invalid_whitespace: Option<str> = .None
+    pub transparent_bg: bool = false
+    pub show_prefix_hints: bool = true
     pub auto_pairs: bool = true
+    pub auto_indent: bool = true
+    pub clipboard_sync: bool = true
+    pub auto_reload: bool = true
+    pub trim_trailing_whitespace_on_save: bool = false
+    pub insert_final_newline: bool = false
     pub cursorline: bool = true
     pub indent_guides: bool = true
     pub ruler_column: u64 = 0
@@ -44,6 +92,31 @@ pub struct EditorConfig {
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
+    pub language_overrides: Vec<LanguageOverrideConfig> = []
+}
+
+pub fn parse_tab_bar_mode(raw: str) -> Option<typo.proto.TabBarMode> {
+    if raw == "multiple" {
+        .Some(.Multiple)
+    } else if raw == "always" {
+        .Some(.Always)
+    } else if raw == "never" || raw == "none" {
+        .Some(.Never)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_whitespace_mode(raw: str) -> Option<typo.proto.WhitespaceMode> {
+    if raw == "none" || raw == "off" {
+        .Some(.None)
+    } else if raw == "trailing" {
+        .Some(.Trailing)
+    } else if raw == "all" {
+        .Some(.All)
+    } else {
+        .None
+    }
 }
 
 pub fn parse_line_numbers(raw: str) -> Option<typo.proto.LineNumbers> {
@@ -124,7 +197,80 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         key_overrides: []
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
+        language_overrides: []
     }
+}
+
+pub fn normalize_lang_override_key(raw: str) -> str {
+    let trimmed = ascii_lower(raw.trim())
+    if trimmed.is_empty() {
+        return ""
+    }
+    let resolved = language_from_mode_name(trimmed).mode_name
+    if resolved != "fundamental" {
+        resolved
+    } else {
+        move trimmed
+    }
+}
+
+/// Resolve the normalized `[languages.<lang>]` lookup key for `buf` (using its detected/overridden
+/// language mode, or falling back to file extension / special filename like `Makefile` when the
+/// buffer falls into `fundamental` without an explicit override).
+pub fn buffer_lang_override_key(buf: typo.core.Buffer) -> str {
+    let mode = buffer_language(buf).mode_name
+    if mode != "fundamental" || buf.language_override.is_some() {
+        return normalize_lang_override_key(mode)
+    }
+    let ext = file_extension(buf.name)
+    if !ext.is_empty() {
+        return normalize_lang_override_key(ext)
+    }
+    let parts = buf.name.split("/")
+    let base = if parts.is_empty() { "" } else { ascii_lower(parts[parts.len() - 1]) }
+    if base == "makefile" || base == "gnumakefile" {
+        return "makefile"
+    }
+    if base == "dockerfile" || base == "containerfile" {
+        return "dockerfile"
+    }
+    "fundamental"
+}
+
+/// Resolve effective per-buffer settings by layering any matching `[languages.<lang>]`
+/// overrides on top of `[editor]` defaults.
+pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> EffectiveBufferConfig {
+    let eff = EffectiveBufferConfig {
+        tab_width: config.tab_width
+        use_tabs: config.use_tabs
+        soft_wrap: config.soft_wrap
+        fill_column: config.fill_column
+        ruler_column: config.ruler_column
+        auto_pairs: config.auto_pairs
+        indent_guides: config.indent_guides
+        auto_indent: config.auto_indent
+        trim_trailing_whitespace_on_save: config.trim_trailing_whitespace_on_save
+        insert_final_newline: config.insert_final_newline
+    }
+    let target = normalize_lang_override_key(lang)
+    if target.is_empty() || config.language_overrides.is_empty() {
+        return eff
+    }
+    for ov in config.language_overrides {
+        if ov.lang == target {
+            if ov.tab_width is .Some(v) { eff.tab_width = v }
+            if ov.use_tabs is .Some(v) { eff.use_tabs = v }
+            if ov.soft_wrap is .Some(v) { eff.soft_wrap = v }
+            if ov.fill_column is .Some(v) { eff.fill_column = v }
+            if ov.ruler_column is .Some(v) { eff.ruler_column = v }
+            if ov.auto_pairs is .Some(v) { eff.auto_pairs = v }
+            if ov.indent_guides is .Some(v) { eff.indent_guides = v }
+            if ov.auto_indent is .Some(v) { eff.auto_indent = v }
+            if ov.trim_trailing_whitespace_on_save is .Some(v) { eff.trim_trailing_whitespace_on_save = v }
+            if ov.insert_final_newline is .Some(v) { eff.insert_final_newline = v }
+        }
+    }
+    eff
 }
 
 pub fn EditorConfig.lsp_for_lang(config: EditorConfig, lang: str) -> Option<LspServerConfig> {
@@ -207,14 +353,33 @@ use_tabs = false
 scrolloff = 3
 # Line numbers: "absolute" | "relative" | "none"
 line_numbers = "absolute"
+# Top buffer tab bar visibility: "multiple" | "always" | "never"
+tab_bar = "multiple"
 scroll_lines = 3
 # Column width used by `M-q` (fill-paragraph):
 fill_column = 80
 git_gutter = true
+# Show LSP error/warning/info icons in the gutter (independent of git_gutter):
+diagnostics_gutter = true
 # Soft-wrap long lines at the pane width instead of scrolling horizontally:
 soft_wrap = false
+# Render visible whitespace markers (· for spaces, → for tabs): "none" | "trailing" | "all"
+whitespace = "none"
+# Use the terminal's default/transparent background instead of the theme background:
+transparent_bg = false
+# Show the bottom-right floating key-hint popup on prefix chords (C-x, M-s, M-g, C-c):
+show_prefix_hints = true
 # Smart auto-closing brackets/quotes with skip-over and paired backspace:
 auto_pairs = true
+# Smart automatic indentation when pressing Enter:
+auto_indent = true
+# Copy kill-ring text to the system clipboard via OSC 52:
+clipboard_sync = true
+# Automatically reload unmodified buffers when changed externally on disk:
+auto_reload = true
+# Save hygiene: strip trailing spaces/tabs and/or ensure a trailing newline on save:
+trim_trailing_whitespace_on_save = false
+insert_final_newline = false
 # Subtle highlight on the active cursor line and vertical indent guides:
 cursorline = true
 indent_guides = true
@@ -236,6 +401,16 @@ crash_recovery = true
 # Jump label alphabet used by `M-j` / `M-g j` (goto.word) and `M-s j` (cursor.jump-add):
 # Characters near the start are assigned to words closest to the cursor.
 # jump_label_alphabet = "jfkdlsaurieowpqnvmcxzghbty"
+
+# Optional per-language overrides (layer cleanly over [editor] defaults):
+# [languages.typescript]
+# tab_width = 2
+# [languages.go]
+# use_tabs = true
+# [languages.markdown]
+# soft_wrap = true
+# indent_guides = false
+# trim_trailing_whitespace_on_save = true
 
 [keys]
 # Override or add Emacs-style chords and prefix sequences to any command in M-x:
@@ -305,6 +480,17 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 }
             }
         }
+        if ed.get_str("tab_bar") is .Some(tb) {
+            match parse_tab_bar_mode(tb) {
+                .Some(mode) => {
+                    base.tab_bar = mode
+                    base.invalid_tab_bar = .None
+                }
+                .None => {
+                    base.invalid_tab_bar = .Some(tb.clone())
+                }
+            }
+        }
         if ed.get_int("scroll_lines") is .Some(sl) {
             if sl > 0 && sl <= 20 {
                 base.scroll_lines = sl.to_u64()
@@ -318,11 +504,46 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         if ed.get_bool("git_gutter") is .Some(gg) {
             base.git_gutter = gg
         }
+        if ed.get_bool("diagnostics_gutter") is .Some(dg) {
+            base.diagnostics_gutter = dg
+        }
         if ed.get_bool("soft_wrap") is .Some(sw) {
             base.soft_wrap = sw
         }
+        if ed.get_str("whitespace") is .Some(ws) {
+            match parse_whitespace_mode(ws) {
+                .Some(mode) => {
+                    base.whitespace = mode
+                    base.invalid_whitespace = .None
+                }
+                .None => {
+                    base.invalid_whitespace = .Some(ws.clone())
+                }
+            }
+        }
+        if ed.get_bool("transparent_bg") is .Some(tbg) {
+            base.transparent_bg = tbg
+        }
+        if ed.get_bool("show_prefix_hints") is .Some(ph) {
+            base.show_prefix_hints = ph
+        }
         if ed.get_bool("auto_pairs") is .Some(ap) {
             base.auto_pairs = ap
+        }
+        if ed.get_bool("auto_indent") is .Some(ai) {
+            base.auto_indent = ai
+        }
+        if ed.get_bool("clipboard_sync") is .Some(cs) {
+            base.clipboard_sync = cs
+        }
+        if ed.get_bool("auto_reload") is .Some(ar) {
+            base.auto_reload = ar
+        }
+        if ed.get_bool("trim_trailing_whitespace_on_save") is .Some(ttw) {
+            base.trim_trailing_whitespace_on_save = ttw
+        }
+        if ed.get_bool("insert_final_newline") is .Some(ifn) {
+            base.insert_final_newline = ifn
         }
         if ed.get_bool("cursorline") is .Some(cl) {
             base.cursorline = cl
@@ -464,6 +685,90 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                             })
                         }
                         _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if doc.get_table("languages") is .Some(langs_val) {
+        match langs_val {
+            toml.Value.Table { entries } => {
+                for entry in entries {
+                    let norm_lang = normalize_lang_override_key(entry.key)
+                    if norm_lang.is_empty() {
+                        continue
+                    }
+                    let ov = LanguageOverrideConfig { lang: move norm_lang }
+                    let any_set = false
+                    if entry.value.get_int("tab_width") is .Some(w) {
+                        if w > 0 && w <= 16 {
+                            ov.tab_width = .Some(w.to_u64())
+                            any_set = true
+                        }
+                    }
+                    if entry.value.get_bool("use_tabs") is .Some(u) {
+                        ov.use_tabs = .Some(u)
+                        any_set = true
+                    }
+                    if entry.value.get_bool("soft_wrap") is .Some(sw) {
+                        ov.soft_wrap = .Some(sw)
+                        any_set = true
+                    }
+                    if entry.value.get_int("fill_column") is .Some(fc) {
+                        if fc >= 20 && fc <= 240 {
+                            ov.fill_column = .Some(fc.to_u64())
+                            any_set = true
+                        }
+                    }
+                    if entry.value.get_int("ruler_column") is .Some(rc) {
+                        if rc >= 0 && rc <= 300 {
+                            ov.ruler_column = .Some(rc.to_u64())
+                            any_set = true
+                        }
+                    }
+                    if entry.value.get_array("rulers") is .Some(r_arr) {
+                        if r_arr.is_empty() {
+                            ov.ruler_column = .Some(0)
+                            any_set = true
+                        } else {
+                            for item in r_arr {
+                                match item {
+                                    toml.Value.Int { v } => {
+                                        if v > 0 && v <= 300 {
+                                            ov.ruler_column = .Some(v.to_u64())
+                                            any_set = true
+                                            break
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    if entry.value.get_bool("auto_pairs") is .Some(ap) {
+                        ov.auto_pairs = .Some(ap)
+                        any_set = true
+                    }
+                    if entry.value.get_bool("indent_guides") is .Some(ig) {
+                        ov.indent_guides = .Some(ig)
+                        any_set = true
+                    }
+                    if entry.value.get_bool("auto_indent") is .Some(ai) {
+                        ov.auto_indent = .Some(ai)
+                        any_set = true
+                    }
+                    if entry.value.get_bool("trim_trailing_whitespace_on_save") is .Some(ttw) {
+                        ov.trim_trailing_whitespace_on_save = .Some(ttw)
+                        any_set = true
+                    }
+                    if entry.value.get_bool("insert_final_newline") is .Some(ifn) {
+                        ov.insert_final_newline = .Some(ifn)
+                        any_set = true
+                    }
+                    if any_set {
+                        base.language_overrides.push(move ov)
                     }
                 }
             }
@@ -651,6 +956,28 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         return match suggest_closest(bad_id, valid_id, 3) {
             .Some(hint) => .Some("Unknown inline_diagnostics '${bad_id}' — did you mean '${hint}'?")
             .None => .Some("Unknown inline_diagnostics '${bad_id}' (expected \"cursor-line\", \"all\", or \"none\")")
+        }
+    }
+
+    if config.invalid_tab_bar is .Some(bad_tb) {
+        let valid_tb: Vec<str> = []
+        valid_tb.push("multiple")
+        valid_tb.push("always")
+        valid_tb.push("never")
+        return match suggest_closest(bad_tb, valid_tb, 3) {
+            .Some(hint) => .Some("Unknown tab_bar '${bad_tb}' — did you mean '${hint}'?")
+            .None => .Some("Unknown tab_bar '${bad_tb}' (expected \"multiple\", \"always\", or \"never\")")
+        }
+    }
+
+    if config.invalid_whitespace is .Some(bad_ws) {
+        let valid_ws: Vec<str> = []
+        valid_ws.push("none")
+        valid_ws.push("trailing")
+        valid_ws.push("all")
+        return match suggest_closest(bad_ws, valid_ws, 3) {
+            .Some(hint) => .Some("Unknown whitespace '${bad_ws}' — did you mean '${hint}'?")
+            .None => .Some("Unknown whitespace '${bad_ws}' (expected \"none\", \"trailing\", or \"all\")")
         }
     }
 

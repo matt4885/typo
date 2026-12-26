@@ -405,17 +405,52 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         typo.proto.InlineDiagnosticsMode.CursorLine => 16381
         typo.proto.InlineDiagnosticsMode.All => 32749
     }
+    let tb_tag: u64 = match s.config.tab_bar {
+        typo.proto.TabBarMode.Multiple => 0
+        typo.proto.TabBarMode.Always => 524287
+        typo.proto.TabBarMode.Never => 1048573
+    }
+    let ws_tag: u64 = match s.config.whitespace {
+        typo.proto.WhitespaceMode.None => 0
+        typo.proto.WhitespaceMode.Trailing => 2097143
+        typo.proto.WhitespaceMode.All => 4194301
+    }
     acc = acc
         + ln_tag
         + id_tag
+        + tb_tag
+        + ws_tag
         + (if s.config.git_gutter { 2053 } else { 0 })
+        + (if s.config.diagnostics_gutter { 8388593 } else { 0 })
         + (if s.config.soft_wrap { 4099 } else { 0 })
         + (if s.compile_running { 8191 } else { 0 })
         + (if s.config.cursorline { 65521 } else { 0 })
         + (if s.config.indent_guides { 131071 } else { 0 })
         + (if s.config.use_tabs { 262139 } else { 0 })
+        + (if s.config.transparent_bg { 16777213 } else { 0 })
+        + (if s.config.show_prefix_hints { 33554393 } else { 0 })
+        + (if s.config.auto_indent { 67108859 } else { 0 })
+        + (if s.config.clipboard_sync { 134217689 } else { 0 })
+        + (if s.config.auto_reload { 268435399 } else { 0 })
+        + (if s.config.trim_trailing_whitespace_on_save { 536870909 } else { 0 })
+        + (if s.config.insert_final_newline { 1073741789 } else { 0 })
         + s.config.ruler_column * 353
         + s.config.tab_width * 409
+        + s.config.language_overrides.len() * 997
+    for ov in s.config.language_overrides {
+        acc = acc
+            + ov.lang.len() * 61
+            + (ov.tab_width ?? 0) * 67
+            + (if ov.use_tabs ?? false { 71 } else { 0 })
+            + (if ov.soft_wrap ?? false { 73 } else { 0 })
+            + (ov.fill_column ?? 0) * 79
+            + (ov.ruler_column ?? 0) * 83
+            + (if ov.auto_pairs ?? false { 89 } else { 0 })
+            + (if ov.indent_guides ?? false { 97 } else { 0 })
+            + (if ov.auto_indent ?? false { 101 } else { 0 })
+            + (if ov.trim_trailing_whitespace_on_save ?? false { 103 } else { 0 })
+            + (if ov.insert_final_newline ?? false { 107 } else { 0 })
+    }
     for t in s.terminals {
         acc = acc + t.term_id * 17 + t.vt.generation() * 43 + (if t.running { 7 } else { 0 }) + (if t.line_mode { 29 } else { 0 })
     }
@@ -478,6 +513,16 @@ pub fn Session.active_buffer_index(s: Session) -> u64 {
 pub fn Session.active_buffer_id(s: Session) -> typo.core.BufferId {
     let pidx = s.layout.active_index()
     s.layout.panes[pidx].buffer_id
+}
+
+/// Resolve effective settings for buffer at `bidx` (layering `[languages.<lang>]` over `[editor]`).
+pub fn Session.buffer_config(s: Session, bidx: u64) -> EffectiveBufferConfig {
+    if bidx < s.buffers.len() {
+        let lang = buffer_lang_override_key(s.buffers[bidx])
+        s.config.effective_for_lang(lang)
+    } else {
+        s.config.effective_for_lang("")
+    }
 }
 
 priv fn save_pane_view_state(mut s: Session, pidx: u64) {
@@ -717,6 +762,10 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
         }
     }
     s.ui.confirm_overwrite_pending = false
+    let eff = s.buffer_config(bidx)
+    if apply_save_hygiene(mut s, bidx, eff) {
+        queue_lsp_sync_for_buffer(mut s, bidx, false)
+    }
     fire_extension_hooks(mut s, .OnBeforeSave, bidx)
 
     let text = s.buffers[bidx].rope.to_str()
@@ -759,6 +808,89 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
     ok
 }
 
+priv fn apply_save_hygiene(mut s: Session, bidx: u64, eff: EffectiveBufferConfig) -> bool {
+    if bidx >= s.buffers.len() || s.buffers[bidx].read_only {
+        return false
+    }
+    if !eff.trim_trailing_whitespace_on_save && !eff.insert_final_newline {
+        return false
+    }
+    let rope = s.buffers[bidx].rope
+    let doc_len = rope.byte_len()
+    let edits: Vec<typo.core.Edit> = []
+    let trimmed_bytes: u64 = 0
+
+    if eff.trim_trailing_whitespace_on_save && doc_len > 0 {
+        let lc = rope.line_count()
+        let l: u64 = 0
+        while l < lc {
+            let ls = rope.line_to_byte(l) ?? 0
+            let le = rope.line_end_byte(l) ?? ls
+            if le > ls {
+                let ltxt = rope.slice(ls, le) ?? ""
+                let trimmed_len = ltxt.len()
+                while trimmed_len > 0 && typo.core.is_ascii_ws_byte(ltxt.byte(trimmed_len - 1)) {
+                    trimmed_len = trimmed_len - 1
+                }
+                if trimmed_len < ltxt.len() {
+                    edits.push(typo.core.Edit { start: ls + trimmed_len, end: le, inserted: "" })
+                    trimmed_bytes = trimmed_bytes + (ltxt.len() - trimmed_len)
+                }
+            }
+            l = l + 1
+        }
+    }
+
+    if eff.insert_final_newline && doc_len > trimmed_bytes {
+        let last_b = rope.try_byte_at(doc_len - 1) ?? 0u8
+        if last_b != 10u8 {
+            let eol = if rope.line_count() > 1 {
+                let l0_end = rope.line_end_byte(0) ?? 0
+                if (rope.try_byte_at(l0_end) ?? 0u8) == 13u8 { "\r\n" } else { "\n" }
+            } else {
+                "\n"
+            }
+            // Merge with a trailing-whitespace edit at `doc_len` if one already ends at EOF
+            if !edits.is_empty() && edits[edits.len() - 1].end == doc_len {
+                let last_idx = edits.len() - 1
+                edits[last_idx].inserted = move eol
+            } else {
+                edits.push(typo.core.Edit { start: doc_len, end: doc_len, inserted: move eol })
+            }
+        }
+    }
+
+    if edits.is_empty() {
+        return false
+    }
+
+    let bid = s.buffers[bidx].id
+    let active_pidx = s.layout.active_index()
+    let before = if s.layout.panes[active_pidx].buffer_id == bid {
+        s.layout.panes[active_pidx].selections.clone_sels()
+    } else {
+        typo.core.Selections.single(0)
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let after = before.map_through(cs, true)
+    let ok = s.buffers[bidx].try_apply_edit(move cs, before, after.clone_sels(), .Command)
+    if ok {
+        let pi: u64 = 0
+        while pi < s.layout.panes.len() {
+            if s.layout.panes[pi].buffer_id == bid {
+                if pi == active_pidx {
+                    s.layout.panes[pi].selections = after.clone_sels()
+                } else {
+                    clamp_pane_selections(mut s, pi)
+                }
+            }
+            pi = pi + 1
+        }
+        ensure_cursor_visible(mut s)
+    }
+    ok
+}
+
 priv fn is_active_config_file(s: Session, saved_path: str) -> bool {
     let norm_saved = normalize_file_path(saved_path)
     let local_cfg = if s.workspace_root == "." || s.workspace_root.is_empty() {
@@ -782,12 +914,13 @@ priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
         .Some(warn) => warn
         .None => {
             s.config = move res.config
-            if s.config.soft_wrap {
-                let pi: u64 = 0
-                while pi < s.layout.panes.len() {
+            let pi: u64 = 0
+            while pi < s.layout.panes.len() {
+                let p_bidx = s.find_buffer_index(s.layout.panes[pi].buffer_id) ?? 0
+                if s.buffer_config(p_bidx).soft_wrap {
                     s.layout.panes[pi].scroll_col = 0
-                    pi = pi + 1
                 }
+                pi = pi + 1
             }
             let km = typo.core.default_emacs_keymap()
             apply_extension_keybindings(mut km, s.extensions)

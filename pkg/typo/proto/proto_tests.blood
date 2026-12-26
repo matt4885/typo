@@ -23,6 +23,16 @@ test "wire codec round-trips ClientEvent and handles partial frames" {
         clicks: 1u8
         auto_scroll: -1
     }, mut buf)
+    encode_client_event(ClientEvent.ResizeSplit {
+        split_id: typo.core.SplitId { raw: 3 }
+        divider_index: 0
+        pair_ratio_bps: 6250u16
+    }, mut buf)
+    encode_client_event(ClientEvent.MovePane {
+        source: typo.core.PaneId { raw: 2 }
+        target: typo.core.PaneId { raw: 1 }
+        zone: .Bottom
+    }, mut buf)
 
     let raw = buf.view_of()
     // Partial prefix returns NeedMore
@@ -61,6 +71,24 @@ test "wire codec round-trips ClientEvent and handles partial frames" {
         }
         _ => assert false
     }
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.ResizeSplit { split_id, divider_index, pair_ratio_bps }, consumed } => {
+            assert split_id == typo.core.SplitId { raw: 3 }
+            assert divider_index == 0
+            assert pair_ratio_bps == 6250u16
+            off = off + consumed
+        }
+        _ => assert false
+    }
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.MovePane { source, target, zone }, consumed } => {
+            assert source == typo.core.PaneId { raw: 2 }
+            assert target == typo.core.PaneId { raw: 1 }
+            assert zone == .Bottom
+            off = off + consumed
+        }
+        _ => assert false
+    }
     assert off == raw.len()
 }
 
@@ -88,6 +116,9 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
         lines: move lines
     }))
 
+    let weights: Vec<u16> = []
+    weights.push(10000u16)
+
     let frame = ViewFrame {
         rev: typo.core.Revision { value: 9 }
         cols: 120
@@ -96,7 +127,7 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
-        layout: LayoutView.Split { axis: .Vertical, children: move kids }
+        layout: LayoutView.Split { id: typo.core.SplitId { raw: 1 }, axis: .Vertical, children: move kids, weights: move weights }
         status: StatusModel {
             buffer_name: "main.blood"
             dirty: true
@@ -126,9 +157,11 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
             assert f.theme_name == "tokyo-night"
             assert f.status.mode_name == "blood"
             match f.layout {
-                LayoutView.Split { axis, children } => {
+                LayoutView.Split { id, axis, children, weights } => {
+                    assert id == typo.core.SplitId { raw: 1 }
                     assert axis == .Vertical
                     assert children.len() == 1
+                    assert weights.len() == 1 && weights[0] == 10000u16
                     match children[0] {
                         LayoutView.Leaf(pv) => {
                             assert pv.lines.len() == 2

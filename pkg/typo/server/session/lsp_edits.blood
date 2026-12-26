@@ -429,11 +429,11 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
     let pane = s.layout.panes[pidx]
     let head = pane.selections.primary_sel().head
     let line_0 = s.buffers[bidx].rope.byte_to_line(head) ?? 0
-    let disp_col = s.buffers[bidx].rope.byte_to_display_col(head, s.config.tab_width)
+    let disp_col = s.buffers[bidx].rope.byte_to_display_col(head, s.buffer_config(bidx).tab_width)
     let tab_rows: u64 = if has_tab_bar(s) { 1 } else { 0 }
     let vis_row = if line_0 >= pane.scroll_line { line_0 - pane.scroll_line } else { 0 }
     let gutter_w: u64 = if s.config.line_numbers != .None { compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1 } else { 0 }
-    let git_w: u64 = if s.config.git_gutter { 1 } else { 0 }
+    let sign_w: u64 = if s.config.git_gutter || s.config.diagnostics_gutter { 1 } else { 0 }
     let vis_col = if disp_col >= pane.scroll_col { disp_col - pane.scroll_col } else { 0 }
 
     typo.proto.CompletionOverlay {
@@ -443,7 +443,7 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
         selected: comp.selected
         scroll_offset: comp.scroll_offset
         anchor_row: (tab_rows + vis_row + 1).to_u32()
-        anchor_col: (gutter_w + git_w + vis_col).to_u32()
+        anchor_col: (gutter_w + sign_w + vis_col).to_u32()
         rows: move rows
         doc: move doc_opt
     }

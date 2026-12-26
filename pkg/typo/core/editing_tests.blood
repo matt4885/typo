@@ -129,7 +129,7 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(cct.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Toggles & Settings"
-            assert hints.len() == 13
+            assert hints.len() == 18
         }
         _ => assert false
     }
@@ -729,4 +729,104 @@ test "every command bound in default_emacs_keymap is registered in builtin_comma
     assert resolve_command_alias("view.cycle-inline-diagnostics") == "set.inline-diagnostics"
     assert resolve_command_alias("edit.toggle-auto-pairs") == "set.auto-pairs"
     assert resolve_command_alias("file.save") == "file.save"
+}
+
+test "pane split cell allocation, weighted resize, balance, swap, and move/dock" {
+    // 1. Deterministic split cell allocation matches exact usable cells and min bounds
+    let eq_w = equal_split_weights(2)
+    assert eq_w.len() == 2 && eq_w[0] == 5000u16 && eq_w[1] == 5000u16
+    let eq_cells = allocate_split_cells(80, 2, eq_w.view_of(), MIN_PANE_COLS)
+    assert eq_cells.len() == 2 && eq_cells[0] == 39 && eq_cells[1] == 40
+
+    let custom_w: Vec<u16> = []
+    custom_w.push(7000u16)
+    custom_w.push(3000u16)
+    let custom_cells = allocate_split_cells(80, 2, custom_w.view_of(), MIN_PANE_COLS)
+    assert custom_cells[0] == 55 && custom_cells[1] == 24
+
+    // Clamps extreme weights to min_cells while preserving total usable cells
+    let extreme_w: Vec<u16> = []
+    extreme_w.push(100u16)
+    extreme_w.push(9900u16)
+    let clamped = allocate_split_cells(20, 2, extreme_w.view_of(), MIN_PANE_COLS)
+    assert clamped[0] == MIN_PANE_COLS && clamped[1] == 19 - MIN_PANE_COLS
+
+    // 2. Active pane resize along nested Vertical & Horizontal splits + balance
+    let layout = PaneLayout.single(BufferId { raw: 1 })
+    let p1 = layout.active
+    let p2 = layout.split_active(.Vertical)
+    let p3 = layout.split_active(.Horizontal)
+    // Tree: Vertical(p1, Horizontal(p2, p3)), active = p3
+    assert layout.active == p3
+
+    // Enlarge p3 vertically -> grows p3 inside the Horizontal split
+    assert layout.resize_active(.Horizontal, KEYBOARD_RESIZE_STEP_BPS)
+    // Enlarge p3 horizontally -> walks up to the outer Vertical split and grows right branch
+    assert layout.resize_active(.Vertical, KEYBOARD_RESIZE_STEP_BPS)
+
+    match layout.root {
+        PaneNode.Split { id: root_sid, axis: .Vertical, children, weights } => {
+            assert weights[0] == 4500u16 && weights[1] == 5500u16
+            match children[1] {
+                PaneNode.Split { id: _, axis: .Horizontal, children: _, weights: hw } => {
+                    assert hw[0] == 4500u16 && hw[1] == 5500u16
+                }
+                _ => assert false
+            }
+            // Direct divider drag sets exact weight on root split and clamps extremes
+            assert layout.set_split_divider(root_sid, 0, 7500u16)
+            assert layout.set_split_divider(root_sid, 0, 100u16)
+        }
+        _ => assert false
+    }
+    match layout.root {
+        PaneNode.Split { id: _, axis: .Vertical, children: _, weights } => {
+            assert weights[0] == MIN_SPLIT_WEIGHT && weights[1] == SPLIT_WEIGHT_TOTAL - MIN_SPLIT_WEIGHT
+        }
+        _ => assert false
+    }
+
+    // Balance resets all nested splits to [5000, 5000]
+    assert layout.balance()
+    assert !layout.balance()
+    match layout.root {
+        PaneNode.Split { id: _, axis: .Vertical, children, weights } => {
+            assert weights[0] == 5000u16 && weights[1] == 5000u16
+            match children[1] {
+                PaneNode.Split { id: _, axis: .Horizontal, children: _, weights: hw } => {
+                    assert hw[0] == 5000u16 && hw[1] == 5000u16
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // 3. Swap and move_pane (Center swaps, edge re-splits/docks)
+    assert layout.ordered_ids().len() == 3
+    assert layout.move_pane(p3, p1, .Center)
+    assert layout.active == p3
+    let ord_after_swap = layout.ordered_ids()
+    assert ord_after_swap[0] == p3 && ord_after_swap[1] == p2 && ord_after_swap[2] == p1
+
+    // Dock p1 on the Top of p3 -> removes p1 from right split (collapsing to p2) and creates Horizontal(p1, p3)
+    assert layout.move_pane(p1, p3, .Top)
+    assert layout.active == p1
+    let ord_after_dock = layout.ordered_ids()
+    assert ord_after_dock[0] == p1 && ord_after_dock[1] == p3 && ord_after_dock[2] == p2
+    match layout.root {
+        PaneNode.Split { id: _, axis: .Vertical, children, weights: _ } => {
+            match children[0] {
+                PaneNode.Split { id: _, axis: .Horizontal, children: hkids, weights: _ } => {
+                    assert hkids.len() == 2
+                }
+                _ => assert false
+            }
+            match children[1] {
+                PaneNode.Leaf(id) => assert id == p2
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
 }

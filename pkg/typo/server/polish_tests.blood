@@ -358,11 +358,11 @@ test "Live settings via C-c t toggles, M-x set.* commands with current-value pre
         assert s.config.tab_width == 2
         assert s.shared_fingerprint() != fp3
 
-        // 6. Unified Settings picker (C-x .) lists all 21 [editor] settings, toggles live in-place, and prompts numeric settings
+        // 6. Unified Settings picker (C-x .) lists all 31 [editor] settings, toggles live in-place, and prompts numeric settings
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
         if s.snapshot().picker is .Some(sp) {
-            assert sp.total_count == 21
+            assert sp.total_count == 31
         } else {
             assert false
         }
@@ -455,5 +455,290 @@ test "file.save-as (C-x C-w), legacy [keys] aliases, and low-level motion comman
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("w")))
         assert s.message.contains("read-only")
         assert s.buffers[s.active_buffer_index()].name == "*messages*"
+    }
+}
+
+test "tab_bar modes (multiple/always/never), show_prefix_hints, clipboard_sync, auto_indent, auto_reload, and transparent_bg" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("note.txt", "hello\n")?
+
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+
+        // 1. tab_bar defaults to .Multiple -> 0 tabs when only *scratch* is open
+        assert s.config.tab_bar == .Multiple
+        assert s.snapshot().tabs.is_empty()
+
+        // Cycle C-c t b -> Always -> 1 tab visible even with only 1 buffer!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        assert s.config.tab_bar == .Always
+        assert s.snapshot().tabs.len() == 1
+        assert s.snapshot().tabs[0].name == "*scratch*"
+
+        // Open second buffer, then cycle C-c t b -> Never -> 0 tabs even with 2 buffers!
+        s.open_file("note.txt")?
+        assert s.snapshot().tabs.len() == 2
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        assert s.config.tab_bar == .Never
+        assert s.snapshot().tabs.is_empty()
+
+        // 2. show_prefix_hints = false hides the prefix hint popup while keeping prefix chords working
+        let fp_h = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("h")))
+        assert !s.config.show_prefix_hints
+        assert s.shared_fingerprint() != fp_h
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let hint_snap = s.snapshot()
+        assert hint_snap.prefix_hint.is_none()
+        assert hint_snap.status.message == "C-x -"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("g")))
+
+        // 3. transparent_bg toggle updates ViewFrame.transparent_bg & shared_fingerprint
+        let fp_bg = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("B")))
+        assert s.config.transparent_bg
+        assert s.snapshot().transparent_bg
+        assert s.shared_fingerprint() != fp_bg
+
+        // 4. clipboard_sync = false keeps kill ring working while suppressing ViewFrame.clipboard_copy
+        s.config.clipboard_sync = false
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("k")))
+        assert s.snapshot().clipboard_copy.is_none()
+        assert s.kill_ring.latest().is_some()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("y")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "hello\n"
+
+        // 5. auto_indent = false inserts a plain newline without carrying indentation
+        s.config.auto_indent = false
+        s.open_file("indent_test.blood")?
+        polish_type_ascii(mut s, "    fn a() {")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "    fn a() {\n}"
+            || s.buffers[s.active_buffer_index()].rope.to_str() == "    fn a() {\n"
+
+        // 6. auto_reload = false preserves clean buffer on external disk edit and warns once
+        std.sys.write_text("clean_watch.txt", "original clean text\n")?
+        s.open_file("clean_watch.txt")?
+        s.config.auto_reload = false
+        std.sys.write_text("clean_watch.txt", "changed externally on disk\n")?
+        let changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: ["clean_watch.txt"]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert changed
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "original clean text\n"
+        assert s.message.contains("auto_reload off")
+    }
+}
+
+test "save hygiene: trim_trailing_whitespace_on_save and insert_final_newline" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("messy.txt", "alpha   \n\tbeta\t \ngamma   ")?
+
+        let cfg = EditorConfig.default_config()
+        cfg.trim_trailing_whitespace_on_save = true
+        cfg.insert_final_newline = true
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("messy.txt")?
+        s.save_file()
+
+        let saved = std.sys.Fs.read_text("messy.txt")?
+        assert saved == "alpha\n\tbeta\ngamma\n"
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha\n\tbeta\ngamma\n"
+        assert !s.buffers[s.active_buffer_index()].is_dirty()
+
+        // Empty file does not receive a stray newline
+        std.sys.write_text("empty.txt", "")?
+        s.open_file("empty.txt")?
+        s.save_file()
+        assert std.sys.Fs.read_text("empty.txt")? == ""
+    }
+}
+
+test "whitespace mode (none/trailing/all) emits SpanKind.Whitespace markers accurately" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("ws.txt", "  a b  \n\tc\t\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("ws.txt")?
+
+        // Move cursor to line 2 col 0 so cursor span doesn't overlap line 1 spaces
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+
+        // 1. Default (.None): no Whitespace spans
+        assert s.config.whitespace == .None
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv0) {
+            let has_ws = for sp in pv0.lines[0].spans {
+                if sp.kind == .Whitespace { break true }
+            } else { false }
+            assert !has_ws
+        } else {
+            assert false
+        }
+
+        // 2. .Trailing: only trailing spaces on line 1 become "··", leading/middle stay normal
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("s")))
+        assert s.config.whitespace == .Trailing
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv1) {
+            let line0_ws = ""
+            for sp in pv1.lines[0].spans {
+                if sp.kind == .Whitespace {
+                    line0_ws.push(sp.text)
+                }
+            }
+            assert line0_ws == "··"
+            let line1_ws = ""
+            for sp in pv1.lines[1].spans {
+                if sp.kind == .Whitespace {
+                    line1_ws.push(sp.text)
+                }
+            }
+            assert line1_ws == "→"
+        } else {
+            assert false
+        }
+
+        // 3. .All: leading, middle, and trailing spaces on line 1 all become "·"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("s")))
+        assert s.config.whitespace == .All
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv2) {
+            let line0_ws = ""
+            for sp in pv2.lines[0].spans {
+                if sp.kind == .Whitespace {
+                    line0_ws.push(sp.text)
+                }
+            }
+            assert line0_ws == "·····"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "config.toml parses new [editor] settings, validates typos, and applies [languages.<lang>] overrides" {
+    provide { std.sys.MemFs } {
+        let toml_text = r#"
+[editor]
+tab_width = 4
+use_tabs = false
+tab_bar = "always"
+diagnostics_gutter = false
+whitespace = "trailing"
+transparent_bg = true
+show_prefix_hints = false
+auto_indent = false
+clipboard_sync = false
+auto_reload = false
+trim_trailing_whitespace_on_save = false
+insert_final_newline = true
+
+[languages.ts]
+tab_width = 2
+ruler_column = 100
+
+[languages.go]
+use_tabs = true
+
+[languages.markdown]
+soft_wrap = true
+indent_guides = false
+trim_trailing_whitespace_on_save = true
+"#
+        let cfg = parse_config_toml(toml_text)?
+        assert validate_config_semantics(cfg).is_none()
+        assert cfg.tab_bar == .Always
+        assert !cfg.diagnostics_gutter
+        assert cfg.whitespace == .Trailing
+        assert cfg.transparent_bg
+        assert !cfg.show_prefix_hints
+        assert !cfg.auto_indent
+        assert !cfg.clipboard_sync
+        assert !cfg.auto_reload
+        assert !cfg.trim_trailing_whitespace_on_save
+        assert cfg.insert_final_newline
+
+        // Typo validation on tab_bar and whitespace
+        let bad_tb = parse_config_toml("[editor]\ntab_bar = \"alwayz\"\n")?
+        if validate_config_semantics(bad_tb) is .Some(msg) {
+            assert msg.contains("always")
+        } else {
+            assert false
+        }
+        let bad_ws = parse_config_toml("[editor]\nwhitespace = \"trailng\"\n")?
+        if validate_config_semantics(bad_ws) is .Some(msg) {
+            assert msg.contains("trailing")
+        } else {
+            assert false
+        }
+
+        // Effective per-language resolution (including `ts` -> `typescript` alias!)
+        let ts_eff = cfg.effective_for_lang("typescript")
+        assert ts_eff.tab_width == 2
+        assert ts_eff.ruler_column == 100
+        assert !ts_eff.use_tabs
+
+        let go_eff = cfg.effective_for_lang("go")
+        assert go_eff.use_tabs
+        assert go_eff.tab_width == 4
+
+        let md_eff = cfg.effective_for_lang("markdown")
+        assert md_eff.soft_wrap
+        assert !md_eff.indent_guides
+        assert md_eff.trim_trailing_whitespace_on_save
+        assert md_eff.insert_final_newline
+
+        // Live editor behavior honors [languages.<lang>] per buffer!
+        std.sys.write_text("app.ts", "")?
+        std.sys.write_text("main.go", "")?
+        std.sys.write_text("notes.md", "hello   ")?
+        std.sys.write_text("lib.blood", "keep   ")?
+
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+
+        // Tab in .ts inserts 2 spaces
+        s.open_file("app.ts")?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "  "
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv_ts) {
+            assert pv_ts.tab_width == 2
+            assert pv_ts.ruler_column == 100
+        } else {
+            assert false
+        }
+
+        // Tab in .go inserts a literal tab character
+        s.open_file("main.go")?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "\t"
+
+        // Markdown trims trailing whitespace on save + disables indent_guides
+        s.open_file("notes.md")?
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv_md) {
+            assert !pv_md.indent_guides
+        } else {
+            assert false
+        }
+        s.save_file()
+        assert std.sys.Fs.read_text("notes.md")? == "hello\n"
+
+        // Blood keeps trailing whitespace (global false) while still inserting final newline (global true)
+        s.open_file("lib.blood")?
+        s.save_file()
+        assert std.sys.Fs.read_text("lib.blood")? == "keep   \n"
     }
 }

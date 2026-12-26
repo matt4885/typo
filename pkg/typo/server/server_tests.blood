@@ -1604,3 +1604,83 @@ test "soft line wrap: continuation rows, syntax/selection/cursor preservation, m
         }
     }
 }
+
+test "pane resize keybindings (C-x }, C-x {, C-x ^, C-x -, C-x +) and mouse ResizeSplit/MovePane events" {
+    provide { std.sys.MemFs } {
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 80, rows: 24 })
+
+        // Split vertically via C-x 3 -> equal 39 / 40 cols across 80-col viewport
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("3")))
+        assert session.layout.pane_count() == 2
+        let p1 = session.layout.panes[0].id
+        let p2 = session.layout.panes[1].id
+        assert session.layout.active == p2
+        assert session.layout.panes[0].last_cols == 39
+        assert session.layout.panes[1].last_cols == 40
+
+        // Widen active right pane via C-x } -> right pane gets wider, left pane gets thinner
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("}")))
+        assert session.layout.panes[1].last_cols > 40
+        assert session.layout.panes[0].last_cols < 39
+        assert session.layout.panes[0].last_cols + session.layout.panes[1].last_cols == 79
+
+        // Narrow active right pane via C-x { -> returns to 39 / 40
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("{")))
+        assert session.layout.panes[0].last_cols == 39
+        assert session.layout.panes[1].last_cols == 40
+
+        // Split active right pane horizontally via C-x 2, then grow taller via C-x ^ and shrink via C-x -
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("2")))
+        assert session.layout.pane_count() == 3
+        let before_h = session.layout.panes[2].last_rows
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("^")))
+        assert session.layout.panes[2].last_rows > before_h
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("-")))
+        assert session.layout.panes[2].last_rows == before_h
+
+        // Direct mouse ResizeSplit on root vertical split
+        let root_sid = match session.snapshot().layout {
+            typo.proto.LayoutView.Split { id, axis: .Vertical, children: _, weights: _ } => id
+            _ => typo.core.SplitId { raw: 0 }
+        }
+        assert root_sid.raw > 0
+        let _ = session.step(typo.proto.ClientEvent.ResizeSplit {
+            split_id: root_sid
+            divider_index: 0
+            pair_ratio_bps: 7000u16
+        })
+        assert session.layout.panes[0].last_cols == 55
+        assert session.layout.panes[1].last_cols == 24
+
+        // Balance panes via C-x + resets weights to equal
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("+")))
+        assert session.layout.panes[0].last_cols == 39
+        assert session.layout.panes[1].last_cols == 40
+
+        // Mouse MovePane (.Center swap and .Bottom dock)
+        let _ = session.step(typo.proto.ClientEvent.MovePane {
+            source: p2
+            target: p1
+            zone: .Center
+        })
+        let ord = session.layout.ordered_ids()
+        assert ord[0] == p2
+        assert session.layout.active == p2
+
+        let _ = session.step(typo.proto.ClientEvent.MovePane {
+            source: p1
+            target: p2
+            zone: .Bottom
+        })
+        assert session.layout.active == p1
+        assert session.layout.pane_count() == 3
+    }
+}

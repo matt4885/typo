@@ -536,8 +536,19 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
                     }
                     if !same_real_stat {
                         if !s.buffers[bidx].is_dirty() {
-                            // Clean buffer: auto-reload if within safe size limits and content actually changed
-                            if st.len <= MAX_AUTO_RELOAD_BYTES {
+                            if !s.config.auto_reload {
+                                // Auto-reload disabled: leave buffer untouched and warn once per external disk stat
+                                let already_warned = match s.external_warned_meta.get_view(bid.raw) {
+                                    .Some(wm) => wm.0 == st.len && wm.1 == st.modified.ns
+                                    .None => false
+                                }
+                                if !already_warned {
+                                    s.external_warned_meta.insert(bid.raw, (st.len, st.modified.ns))
+                                    log_message(mut s, "${buf_path} changed on disk (auto_reload off) — run M-x revert-buffer")
+                                    warned_any = true
+                                }
+                            } else if st.len <= MAX_AUTO_RELOAD_BYTES {
+                                // Clean buffer: auto-reload if within safe size limits and content actually changed
                                 if read_file_bounded_text(buf_path, MAX_AUTO_RELOAD_BYTES) is SafeFileRead.Text(content) {
                                     let cur_text = s.buffers[bidx].rope.to_str()
                                     if content == cur_text {

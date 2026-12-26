@@ -19,6 +19,11 @@ pub struct PaneId {
     pub raw: u64
 }
 
+@derive(Copy, Eq, Hash, bind.Pack)
+pub struct SplitId {
+    pub raw: u64
+}
+
 @derive(Copy, Eq, bind.Pack)
 pub struct Revision {
     pub value: u64

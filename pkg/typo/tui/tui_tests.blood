@@ -175,7 +175,12 @@ test "TestApp renders split panes and Helix prefix hint popup" {
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: []
-        layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
+        layout: typo.proto.LayoutView.Split {
+            id: typo.core.SplitId { raw: 1 }
+            axis: .Vertical
+            children: move kids
+            weights: typo.core.equal_split_weights(2)
+        }
         status: typo.proto.StatusModel {
             buffer_name: "left.blood"
             dirty: false
@@ -450,7 +455,12 @@ test "first-class mouse: TestApp tab click, picker row double-click, backdrop di
         show_git_gutter: true
         theme_name: "tokyo-night"
         tabs: move tabs
-        layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
+        layout: typo.proto.LayoutView.Split {
+            id: typo.core.SplitId { raw: 1 }
+            axis: .Vertical
+            children: move kids
+            weights: typo.core.equal_split_weights(2)
+        }
         status: typo.proto.StatusModel {
             buffer_name: "left.blood"
             dirty: false
@@ -929,7 +939,12 @@ test "TestApp middle-ellipsis truncation via ui.tokens.fit on tabs, split header
         show_git_gutter: false
         theme_name: "tokyo-night"
         tabs: []
-        layout: typo.proto.LayoutView.Split { axis: .Vertical, children: move kids }
+        layout: typo.proto.LayoutView.Split {
+            id: typo.core.SplitId { raw: 1 }
+            axis: .Vertical
+            children: move kids
+            weights: typo.core.equal_split_weights(2)
+        }
         status: typo.proto.StatusModel {
             buffer_name: long_path.clone()
             dirty: true
@@ -1186,4 +1201,298 @@ test "TestApp renders semantic indent guides, column ruler, and inline diagnosti
 
     assert app.row(0).contains("● missing return")
     assert app.row(1).contains("│   let x = 1")
+}
+
+test "weighted split rendering and mouse drag on divider and pane header" {
+    let left_lines: Vec<typo.proto.VisibleLine> = []
+    let ls: Vec<typo.proto.StyledSpan> = []
+    ls.push(span("left content", .Normal))
+    left_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move ls })
+
+    let right_lines: Vec<typo.proto.VisibleLine> = []
+    let rs: Vec<typo.proto.StyledSpan> = []
+    rs.push(span("right content", .Normal))
+    right_lines.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move rs })
+
+    let kids: Vec<typo.proto.LayoutView> = []
+    kids.push(make_leaf_layout("left.blood", false, move left_lines))
+    kids.push(typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 2 }
+        active: false
+        buffer_name: "right.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
+        lines: move right_lines
+    }))
+
+    let w: Vec<u16> = []
+    w.push(3000u16)
+    w.push(7000u16)
+
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 80
+        rows: 12
+        line_numbers: .Absolute
+        show_git_gutter: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Split {
+            id: typo.core.SplitId { raw: 1 }
+            axis: .Vertical
+            children: move kids
+            weights: move w
+        }
+        status: typo.proto.StatusModel {
+            buffer_name: "left.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+
+    let app = tui.TestApp.new_mono<UiMsg>(80, 12)
+    let hit_map = PaneHitMap.new()
+    let _ = app.draw { mut v =>
+        draw_frame_with_hits(frame, mut v, mut hit_map)
+    }
+    assert hit_map.panes.len() == 2
+    assert hit_map.dividers.len() == 1
+
+    // 30% / 70% of 79 usable cols -> left pane width == 23, divider at col 23, right pane width == 56
+    let left_rect = app.rt.node_inner_rect(hit_map.panes[0].outer_node_id)
+    let right_rect = app.rt.node_inner_rect(hit_map.panes[1].outer_node_id)
+    let div_rect = app.rt.node_inner_rect(hit_map.dividers[0].divider_node_id)
+    match (left_rect, right_rect, div_rect) {
+        (.Some(lr), .Some(rr), .Some(dr)) => {
+            assert lr.w == 23u16
+            assert dr.x == 23u16 && dr.w == 1u16
+            assert rr.x == 24u16 && rr.w == 56u16
+        }
+        _ => assert false
+    }
+
+    // 1. Press on divider (col 23, row 2) -> starts divider drag, dragging to col 50 emits ResizeSplit
+    let tracker = MouseTracker.new()
+    let div_press = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0u8, col: 23u32, row: 2u32, mods: 0u8 }
+    assert tracker.resolve_pane_mouse(div_press, hit_map, app.rt, false, 1000).is_none()
+    assert tracker.dragging_divider.is_some()
+
+    let div_drag = terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0u8, col: 50u32, row: 2u32, mods: 0u8 }
+    match tracker.resolve_pane_mouse(div_drag, hit_map, app.rt, false, 2000) {
+        .Some(typo.proto.ClientEvent.ResizeSplit { split_id, divider_index, pair_ratio_bps }) => {
+            assert split_id == typo.core.SplitId { raw: 1 }
+            assert divider_index == 0
+            // Re-allocating 80 cols with the returned ratio lands the divider right on col 50
+            let check_w: Vec<u16> = []
+            check_w.push(pair_ratio_bps)
+            check_w.push(typo.core.SPLIT_WEIGHT_TOTAL - pair_ratio_bps)
+            let cols = typo.core.allocate_split_cells(80, 2, check_w.view_of(), typo.core.MIN_PANE_COLS)
+            assert cols[0] == 50
+        }
+        _ => assert false
+    }
+
+    let div_rel = terminal.Event.Mouse { kind: terminal.MOUSE_RELEASE, button: 0u8, col: 50u32, row: 2u32, mods: 0u8 }
+    assert tracker.resolve_pane_mouse(div_rel, hit_map, app.rt, false, 3000).is_none()
+    assert tracker.dragging_divider.is_none()
+
+    // 2. Press on left pane header (col 5, row 0) focuses pane 1, drag to center of right pane (col 52, row 5)
+    // shows drop preview, and release emits MovePane(.Center)
+    let hdr_press = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0u8, col: 5u32, row: 0u32, mods: 0u8 }
+    match tracker.resolve_pane_mouse(hdr_press, hit_map, app.rt, false, 4000) {
+        .Some(typo.proto.ClientEvent.FocusPane(pid)) => assert pid == typo.core.PaneId { raw: 1 }
+        _ => assert false
+    }
+    let hdr_drag = terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0u8, col: 52u32, row: 5u32, mods: 0u8 }
+    assert tracker.resolve_pane_mouse(hdr_drag, hit_map, app.rt, false, 5000).is_none()
+    let vis = tracker.visual_state()
+    let _ = app.draw { mut v =>
+        draw_frame_with_mouse(frame, vis, mut v, mut hit_map)
+    }
+    assert app.row(0).contains("[moving]")
+    assert app.row(0).contains("[drop: swap]")
+
+    let hdr_rel = terminal.Event.Mouse { kind: terminal.MOUSE_RELEASE, button: 0u8, col: 52u32, row: 5u32, mods: 0u8 }
+    match tracker.resolve_pane_mouse(hdr_rel, hit_map, app.rt, false, 6000) {
+        .Some(typo.proto.ClientEvent.MovePane { source, target, zone }) => {
+            assert source == typo.core.PaneId { raw: 1 }
+            assert target == typo.core.PaneId { raw: 2 }
+            assert zone == .Center
+        }
+        _ => assert false
+    }
+    assert tracker.dragging_header.is_none()
+
+    // 3. Dragging header onto bottom edge of right pane (col 52, row 10) emits MovePane(.Bottom)
+    let _ = tracker.resolve_pane_mouse(hdr_press, hit_map, app.rt, false, 7000)
+    let hdr_drag_bot = terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0u8, col: 52u32, row: 10u32, mods: 0u8 }
+    let _ = tracker.resolve_pane_mouse(hdr_drag_bot, hit_map, app.rt, false, 8000)
+    let hdr_rel_bot = terminal.Event.Mouse { kind: terminal.MOUSE_RELEASE, button: 0u8, col: 52u32, row: 10u32, mods: 0u8 }
+    match tracker.resolve_pane_mouse(hdr_rel_bot, hit_map, app.rt, false, 9000) {
+        .Some(typo.proto.ClientEvent.MovePane { source, target, zone }) => {
+            assert source == typo.core.PaneId { raw: 1 }
+            assert target == typo.core.PaneId { raw: 2 }
+            assert zone == .Bottom
+        }
+        _ => assert false
+    }
+}
+
+test "TestApp decouples diagnostics_gutter from git_gutter and renders Whitespace spans cleanly with indent guides" {
+    // 1. diagnostics_gutter = true, git_gutter = false -> shows ● diagnostic sign, hides ▎ Git mark
+    let l1_sp: Vec<typo.proto.StyledSpan> = []
+    l1_sp.push(span("let x = 1", .Normal))
+    let l2_sp: Vec<typo.proto.StyledSpan> = []
+    l2_sp.push(span("let y = 2", .Normal))
+    let lines1: Vec<typo.proto.VisibleLine> = []
+    lines1.push(typo.proto.VisibleLine { line_number: 1, gutter: .Added, diag: .Error, spans: move l1_sp })
+    lines1.push(typo.proto.VisibleLine { line_number: 2, gutter: .Added, diag: .None, spans: move l2_sp })
+
+    let f_diag_only = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 40
+        rows: 4
+        line_numbers: .Absolute
+        show_git_gutter: false
+        show_diagnostics_gutter: true
+        transparent_bg: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("diag.blood", false, move lines1)
+        status: typo.proto.StatusModel {
+            buffer_name: "diag.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app1 = tui.TestApp.new_mono<UiMsg>(40, 4)
+    let _ = app1.draw { mut v =>
+        draw_frame(f_diag_only, mut v)
+    }
+    assert app1.row(0).starts_with("●   1 let x = 1")
+    assert app1.row(1).starts_with("    2 let y = 2")
+    assert !app1.row(1).contains("▎")
+
+    // 2. git_gutter = true, diagnostics_gutter = false -> shows ▎ Git mark, hides ● diagnostic sign
+    let l1_sp2: Vec<typo.proto.StyledSpan> = []
+    l1_sp2.push(span("let x = 1", .Normal))
+    let lines2: Vec<typo.proto.VisibleLine> = []
+    lines2.push(typo.proto.VisibleLine { line_number: 1, gutter: .Added, diag: .Error, spans: move l1_sp2 })
+
+    let f_git_only = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 2 }
+        cols: 40
+        rows: 4
+        line_numbers: .Absolute
+        show_git_gutter: true
+        show_diagnostics_gutter: false
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("git.blood", false, move lines2)
+        status: typo.proto.StatusModel {
+            buffer_name: "git.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app2 = tui.TestApp.new_mono<UiMsg>(40, 4)
+    let _ = app2.draw { mut v =>
+        draw_frame(f_git_only, mut v)
+    }
+    assert app2.row(0).starts_with("▎   1 let x = 1")
+    assert !app2.row(0).contains("●")
+
+    // 3. Whitespace spans ("·" / "→") render cleanly and allow indent guides ("│") at tab stops
+    let ws_sp: Vec<typo.proto.StyledSpan> = []
+    ws_sp.push(span("········", .Whitespace))
+    ws_sp.push(span("foo", .Normal))
+    ws_sp.push(span("·→", .Whitespace))
+    let ws_lines: Vec<typo.proto.VisibleLine> = []
+    ws_lines.push(typo.proto.VisibleLine { line_number: 1, indent_cols: 8, gutter: .None, diag: .None, spans: move ws_sp })
+
+    let f_ws = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 3 }
+        cols: 40
+        rows: 4
+        line_numbers: .Absolute
+        show_git_gutter: false
+        show_diagnostics_gutter: false
+        whitespace: .All
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+            id: typo.core.PaneId { raw: 1 }
+            active: true
+            buffer_name: "ws.blood"
+            dirty: false
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            gutter_width: 4
+            scroll_col: 0
+            tab_width: 4
+            indent_guides: true
+            lines: move ws_lines
+        })
+        status: typo.proto.StatusModel {
+            buffer_name: "ws.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app3 = tui.TestApp.new_mono<UiMsg>(40, 4)
+    let _ = app3.draw { mut v =>
+        draw_frame(f_ws, mut v)
+    }
+    assert app3.row(0).contains("····│···foo·→")
 }

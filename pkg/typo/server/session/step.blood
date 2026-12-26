@@ -127,6 +127,29 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
+        typo.proto.ClientEvent.ResizeSplit { split_id, divider_index, pair_ratio_bps } => {
+            if s.layout.set_split_divider(split_id, divider_index, pair_ratio_bps) {
+                sync_pane_dimensions(mut s)
+                ensure_cursor_visible(mut s)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
+        typo.proto.ClientEvent.MovePane { source, target, zone } => {
+            if s.layout.move_pane(source, target, zone) {
+                s.pending_keys.clear()
+                s.ui.search = .None
+                s.ui.jump = .None
+                s.ui.pending_op = .None
+                s.ui.confirm_exit_pending = false
+                s.ui.confirm_kill_pending = false
+                sync_pane_dimensions(mut s)
+                ensure_cursor_visible(mut s)
+                s.message = if zone == .Center { "Swapped panes" } else { "Moved pane" }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
+        }
         typo.proto.ClientEvent.PaneMouse { pane, action, line_in_view, col_in_text, mods, clicks, auto_scroll } => {
             s.ui.completion = .None
             s.ui.jump = .None
@@ -153,7 +176,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                         }
                     }
 
-                    let (target_line, clicked_off) = if s.config.soft_wrap {
+                    let eff = s.buffer_config(bidx)
+                    let (target_line, clicked_off) = if eff.soft_wrap {
                         resolve_wrapped_mouse_target(s, pidx, bidx, line_in_view, col_in_text)
                     } else {
                         let raw_line = s.layout.panes[pidx].scroll_line + line_in_view
@@ -162,7 +186,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                         let off = s.buffers[bidx].rope.display_col_to_byte(
                             tl,
                             target_disp_col,
-                            s.config.tab_width,
+                            eff.tab_width,
                         ) ?? 0
                         (tl, off)
                     }

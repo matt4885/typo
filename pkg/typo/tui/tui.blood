@@ -129,6 +129,11 @@ priv fn span_style_with_bg(
             background: row_bg
             dim: true
         }
+        typo.proto.SpanKind.Whitespace => tui.Style {
+            foreground: palette.gutter_fg
+            background: row_bg
+            dim: true
+        }
     }
 }
 
@@ -186,14 +191,15 @@ priv fn pane_gutter_cells(
     pane: typo.proto.PaneView,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
+    show_diagnostics_gutter: bool,
 ) -> u64 {
     if pane.terminal.is_some() {
         return 0
     }
     let show_line_numbers = line_numbers != .None
     let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
-    let git_cells: u64 = if show_git_gutter { 1 } else { 0 }
-    if gw_digits > 0 { gw_digits + 1 + git_cells } else { git_cells }
+    let sign_cells: u64 = if show_git_gutter || show_diagnostics_gutter { 1 } else { 0 }
+    if gw_digits > 0 { gw_digits + 1 + sign_cells } else { sign_cells }
 }
 
 priv fn draw_visible_line_spans(
@@ -221,15 +227,16 @@ priv fn draw_visible_line_spans(
     for sp in line.spans {
         let clean = safe_span_text(sp.text)
         let span_w = ui.tokens.str_width_with(clean, .Unicode)
-        let hits_guide = show_guides && !is_jump_line && sp.kind == .Normal && col < line.indent_cols
-        let hits_ruler = ruler_col > 0 && !is_jump_line && sp.kind == .Normal
+        let is_plain_or_ws = sp.kind == .Normal || sp.kind == .Whitespace
+        let hits_guide = show_guides && !is_jump_line && is_plain_or_ws && col < line.indent_cols
+        let hits_ruler = ruler_col > 0 && !is_jump_line && is_plain_or_ws
             && ruler_col >= col && ruler_col < col + span_w
         if !hits_guide && !hits_ruler {
             v.span(clean, span_style_with_bg(sp.kind, sp.tone, palette, row_bg))
             col = col + span_w
         } else {
-            let norm_style = span_style_with_bg(.Normal, sp.tone, palette, row_bg)
-            let ruler_style = span_style_with_bg(.Normal, sp.tone, palette, palette.surface)
+            let norm_style = span_style_with_bg(sp.kind, sp.tone, palette, row_bg)
+            let ruler_style = span_style_with_bg(sp.kind, sp.tone, palette, palette.surface)
             let pos: u64 = 0
             let len = clean.len()
             let run_start: u64 = 0
@@ -238,7 +245,7 @@ priv fn draw_visible_line_spans(
                 if next <= pos { break }
                 let g: view str = clean[pos..next]
                 let gw = std.text.grapheme_width(g)
-                let at_guide = hits_guide && col < line.indent_cols && col > 0 && col % tw == 0 && g == " "
+                let at_guide = hits_guide && col < line.indent_cols && col > 0 && col % tw == 0 && (g == " " || g == "·")
                 let at_ruler = hits_ruler && col == ruler_col
                 if at_guide || at_ruler {
                     if pos > run_start {
@@ -292,19 +299,59 @@ priv fn draw_visible_line_spans(
     }
 }
 
+priv fn drop_zone_label(zone: typo.core.PaneDropZone) -> str {
+    match zone {
+        typo.core.PaneDropZone.Center => "swap"
+        typo.core.PaneDropZone.Left => "left"
+        typo.core.PaneDropZone.Right => "right"
+        typo.core.PaneDropZone.Top => "top"
+        typo.core.PaneDropZone.Bottom => "bottom"
+    }
+}
+
+priv fn pane_header_drag_style(
+    pane_id: typo.core.PaneId,
+    active: bool,
+    visual: MouseVisualState,
+    palette: ThemePalette,
+) -> (str, tui.Color, tui.Color) {
+    if visual.active_header is .Some(hd) {
+        if hd.moved {
+            if hd.source_pane == pane_id {
+                return (" [moving]", palette.search_fg, palette.search_bg)
+            }
+            if hd.target_pane is .Some(tp) {
+                if tp == pane_id {
+                    return (" [drop: ${drop_zone_label(hd.zone)}]", palette.tab_active_fg, palette.tab_active_bg)
+                }
+            }
+        }
+    }
+    (
+        "",
+        if active { palette.function } else { palette.gutter_fg },
+        palette.surface,
+    )
+}
+
 priv fn draw_pane(
     pane: typo.proto.PaneView,
     show_header: bool,
     avail_cols: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
+    show_diagnostics_gutter: bool,
     cursorline: bool,
     palette: ThemePalette,
+    visual: MouseVisualState,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
+    let (drag_tag, hdr_fg, hdr_bg) = pane_header_drag_style(pane.id, pane.active, visual, palette)
     if pane.terminal is .Some(tv) {
-        v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+        v.col_keyed("pane-outer-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+            let outer_id = v.last_id()
+            let header_id: Option<tui.Id> = .None
             if show_header {
                 let marker = if pane.active { ">" } else { " " }
                 let state_tag = if !tv.running {
@@ -320,7 +367,8 @@ priv fn draw_pane(
                     pane.buffer_name.clone()
                 }
                 let clean_name = safe_span_text(base_title)
-                let fixed_w = 2 + ui.tokens.str_width_with(state_tag, .Unicode)
+                let tail_tag = "${state_tag}${drag_tag}"
+                let fixed_w = 2 + ui.tokens.str_width_with(tail_tag, .Unicode)
                 let fitted_name = if avail_cols > fixed_w + 4 {
                     fit_middle(clean_name, avail_cols - fixed_w)
                 } else if avail_cols > 4 {
@@ -328,25 +376,31 @@ priv fn draw_pane(
                 } else {
                     clean_name
                 }
-                let hdr = "${marker} ${fitted_name}${state_tag}"
+                let hdr = "${marker} ${fitted_name}${tail_tag}"
                 v.row_keyed(
                     "pane-hdr-${pane.id.raw}",
-                    tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface },
+                    tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: hdr_bg },
                 ) { mut v =>
-                    v.on_click(UiMsg.FocusPane { pane_id: pane.id })
+                    header_id = .Some(v.last_id())
                     v.text_untrusted(
                         hdr,
                         tui.TextOptions {
                             width: .Fill
-                            foreground: if pane.active { palette.function } else { palette.gutter_fg }
-                            bold: pane.active
+                            foreground: hdr_fg
+                            bold: pane.active || !drag_tag.is_empty()
                             underline: pane.active
                         },
                     )
                 }
             }
             v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
-                hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id(), gutter_cells: 0 })
+                hit_map.panes.push(PaneBinding {
+                    pane_id: pane.id
+                    node_id: v.last_id()
+                    outer_node_id: outer_id
+                    header_node_id: header_id
+                    gutter_cells: 0
+                })
                 for row in tv.rows {
                     v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8 }) { mut v =>
                         v.rich(tui.TextOptions { width: .Fill, foreground: palette.fg }) { mut v =>
@@ -364,13 +418,16 @@ priv fn draw_pane(
     let show_line_numbers = line_numbers != .None
     let is_relative = line_numbers == .Relative
     let gw_digits = if show_line_numbers && pane.gutter_width > 0 { pane.gutter_width } else if show_line_numbers { 4 } else { 0 }
-    let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter)
+    let show_sign_gutter = show_git_gutter || show_diagnostics_gutter
+    let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter, show_diagnostics_gutter)
     let text_avail_cols = if avail_cols > gutter_cells { avail_cols - gutter_cells } else { 1 }
-    v.col(tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+    v.col_keyed("pane-outer-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
+        let outer_id = v.last_id()
+        let header_id: Option<tui.Id> = .None
         if show_header {
             let dirty_mark = if pane.dirty { " *" } else { "" }
             let marker = if pane.active { ">" } else { " " }
-            let suffix = "${dirty_mark}  ${pane.cursor.line}:${pane.cursor.col}"
+            let suffix = "${dirty_mark}  ${pane.cursor.line}:${pane.cursor.col}${drag_tag}"
             let fixed_w = 2 + ui.tokens.str_width_with(suffix, .Unicode)
             let clean_name = safe_span_text(pane.buffer_name)
             let fitted_name = if avail_cols > fixed_w + 4 {
@@ -383,22 +440,28 @@ priv fn draw_pane(
             let hdr = "${marker} ${fitted_name}${suffix}"
             v.row_keyed(
                 "pane-hdr-${pane.id.raw}",
-                tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: palette.surface },
+                tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: hdr_bg },
             ) { mut v =>
-                v.on_click(UiMsg.FocusPane { pane_id: pane.id })
+                header_id = .Some(v.last_id())
                 v.text_untrusted(
                     hdr,
                     tui.TextOptions {
                         width: .Fill
-                        foreground: if pane.active { palette.function } else { palette.gutter_fg }
-                        bold: pane.active
+                        foreground: hdr_fg
+                        bold: pane.active || !drag_tag.is_empty()
                         underline: pane.active
                     },
                 )
             }
         }
         v.col_keyed("pane-body-${pane.id.raw}", tui.Box { width: .Fill, height: .Fill, clip: true, background: palette.bg }) { mut v =>
-            hit_map.panes.push(PaneBinding { pane_id: pane.id, node_id: v.last_id(), gutter_cells: gutter_cells })
+            hit_map.panes.push(PaneBinding {
+                pane_id: pane.id
+                node_id: v.last_id()
+                outer_node_id: outer_id
+                header_node_id: header_id
+                gutter_cells: gutter_cells
+            })
             for line in pane.lines {
                 let row_bg = if cursorline && pane.active && line.is_cursor_line {
                     palette.cursorline_bg
@@ -406,23 +469,25 @@ priv fn draw_pane(
                     palette.bg
                 }
                 v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 0u8, background: row_bg }) { mut v =>
-                    if show_git_gutter {
+                    if show_sign_gutter {
                         let (g_glyph, g_color) = if line.is_continuation {
                             (" ", palette.gutter_fg)
-                        } else if line.diag != .None {
+                        } else if show_diagnostics_gutter && line.diag != .None {
                             match line.diag {
                                 typo.proto.DiagSeverity.Error => ("●", palette.deletion)
                                 typo.proto.DiagSeverity.Warning => ("▲", palette.parameter)
                                 typo.proto.DiagSeverity.Info | typo.proto.DiagSeverity.Hint => ("i", palette.info)
                                 typo.proto.DiagSeverity.None => (" ", palette.gutter_fg)
                             }
-                        } else {
+                        } else if show_git_gutter {
                             match line.gutter {
                                 typo.proto.GutterMark.None => (" ", palette.gutter_fg)
                                 typo.proto.GutterMark.Added => ("▎", palette.addition)
                                 typo.proto.GutterMark.Modified => ("▎", palette.parameter)
                                 typo.proto.GutterMark.Deleted => ("▁", palette.deletion)
                             }
+                        } else {
+                            (" ", palette.gutter_fg)
                         }
                         v.text(g_glyph, tui.TextOptions { width: .Fixed { cells: 1 }, foreground: g_color })
                     }
@@ -460,47 +525,173 @@ priv fn draw_pane(
     }
 }
 
+priv fn is_divider_dragging(visual: MouseVisualState, split_id: typo.core.SplitId, divider_index: u64) -> bool {
+    if visual.active_divider is .Some(dd) {
+        return dd.split_id == split_id && dd.divider_index == divider_index
+    }
+    false
+}
+
+priv fn split_child_weight(weights: [u16], idx: u64, n: u64) -> u16 {
+    if weights.len() == n && idx < n {
+        weights[idx]
+    } else if n > 0 {
+        (typo.core.SPLIT_WEIGHT_TOTAL.to_u64() / n).to_u16()
+    } else {
+        typo.core.SPLIT_WEIGHT_TOTAL
+    }
+}
+
 priv fn draw_layout(
     layout: typo.proto.LayoutView,
     is_split: bool,
     avail_cols: u64,
+    avail_rows: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
+    show_diagnostics_gutter: bool,
     cursorline: bool,
     palette: ThemePalette,
+    visual: MouseVisualState,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
     match layout {
         typo.proto.LayoutView.Leaf(pane) => {
-            draw_pane(pane, is_split, avail_cols, line_numbers, show_git_gutter, cursorline, palette, mut v, mut hit_map)
+            draw_pane(
+                pane,
+                is_split,
+                avail_cols,
+                line_numbers,
+                show_git_gutter,
+                show_diagnostics_gutter,
+                cursorline,
+                palette,
+                visual,
+                mut v,
+                mut hit_map,
+            )
         }
-        typo.proto.LayoutView.Split { axis, children } => {
+        typo.proto.LayoutView.Split { id, axis, children, weights } => {
+            let n = children.len()
+            if n == 0 {
+                return
+            }
             match axis {
                 typo.core.SplitAxis.Horizontal => {
-                    v.col(tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
+                    let heights = typo.core.allocate_split_cells(avail_rows, n, weights.view_of(), typo.core.MIN_PANE_ROWS)
+                    v.col_keyed("split-${id.raw}", tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
+                        let split_node_id = v.last_id()
                         let idx: u64 = 0
+                        let cum_w: u64 = 0
                         for child in children {
                             if idx > 0 {
-                                v.divider(tui.DividerOptions { foreground: palette.border })
+                                let div_idx = idx - 1
+                                let prev_w = split_child_weight(weights.view_of(), div_idx, n).to_u64()
+                                let cur_w = split_child_weight(weights.view_of(), idx, n).to_u64()
+                                let pair_start = if cum_w >= prev_w { cum_w - prev_w } else { 0 }
+                                let pair_total = prev_w + cur_w
+                                let active_div = is_divider_dragging(visual, id, div_idx)
+                                let div_fg = if active_div { palette.function } else { palette.border }
+                                let div_bg = if active_div { palette.surface } else { palette.bg }
+                                v.box_keyed(
+                                    "split-div-${id.raw}-${div_idx}",
+                                    tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: div_bg },
+                                ) { mut v =>
+                                    hit_map.dividers.push(DividerBinding {
+                                        split_id: id
+                                        axis: .Horizontal
+                                        divider_index: div_idx
+                                        divider_node_id: v.last_id()
+                                        split_node_id: split_node_id
+                                        pair_start_weight: pair_start.to_u16()
+                                        pair_total_weight: pair_total.to_u16()
+                                        child_count: n
+                                    })
+                                    v.divider(tui.DividerOptions { foreground: div_fg })
+                                }
                             }
-                            draw_layout(child, true, avail_cols, line_numbers, show_git_gutter, cursorline, palette, mut v, mut hit_map)
+                            let ch = if idx < heights.len() { heights[idx] } else { 1 }
+                            v.col(tui.Box {
+                                width: .Fill
+                                height: if idx + 1 == n { .Fill } else { .Fixed { cells: ch.to_u16() } }
+                                clip: true
+                            }) { mut v =>
+                                draw_layout(
+                                    child,
+                                    true,
+                                    avail_cols,
+                                    ch,
+                                    line_numbers,
+                                    show_git_gutter,
+                                    show_diagnostics_gutter,
+                                    cursorline,
+                                    palette,
+                                    visual,
+                                    mut v,
+                                    mut hit_map,
+                                )
+                            }
+                            cum_w = cum_w + split_child_weight(weights.view_of(), idx, n).to_u64()
                             idx = idx + 1
                         }
                     }
                 }
                 typo.core.SplitAxis.Vertical => {
-                    let n = if children.is_empty() { 1 } else { children.len() }
-                    let div_count = if n > 1 { n - 1 } else { 0 }
-                    let usable = if avail_cols > div_count { avail_cols - div_count } else { n }
-                    let child_cols = if usable >= n { usable / n } else { 1 }
-                    v.row(tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
+                    let widths = typo.core.allocate_split_cells(avail_cols, n, weights.view_of(), typo.core.MIN_PANE_COLS)
+                    v.row_keyed("split-${id.raw}", tui.Box { width: .Fill, height: .Fill, gap: 0u8 }) { mut v =>
+                        let split_node_id = v.last_id()
                         let idx: u64 = 0
+                        let cum_w: u64 = 0
                         for child in children {
                             if idx > 0 {
-                                v.divider(tui.DividerOptions { axis: .Vertical, foreground: palette.border })
+                                let div_idx = idx - 1
+                                let prev_w = split_child_weight(weights.view_of(), div_idx, n).to_u64()
+                                let cur_w = split_child_weight(weights.view_of(), idx, n).to_u64()
+                                let pair_start = if cum_w >= prev_w { cum_w - prev_w } else { 0 }
+                                let pair_total = prev_w + cur_w
+                                let active_div = is_divider_dragging(visual, id, div_idx)
+                                let div_fg = if active_div { palette.function } else { palette.border }
+                                let div_bg = if active_div { palette.surface } else { palette.bg }
+                                v.box_keyed(
+                                    "split-div-${id.raw}-${div_idx}",
+                                    tui.Box { width: .Fixed { cells: 1 }, height: .Fill, background: div_bg },
+                                ) { mut v =>
+                                    hit_map.dividers.push(DividerBinding {
+                                        split_id: id
+                                        axis: .Vertical
+                                        divider_index: div_idx
+                                        divider_node_id: v.last_id()
+                                        split_node_id: split_node_id
+                                        pair_start_weight: pair_start.to_u16()
+                                        pair_total_weight: pair_total.to_u16()
+                                        child_count: n
+                                    })
+                                    v.divider(tui.DividerOptions { axis: .Vertical, foreground: div_fg })
+                                }
                             }
-                            draw_layout(child, true, child_cols, line_numbers, show_git_gutter, cursorline, palette, mut v, mut hit_map)
+                            let cw = if idx < widths.len() { widths[idx] } else { 1 }
+                            v.col(tui.Box {
+                                width: if idx + 1 == n { .Fill } else { .Fixed { cells: cw.to_u16() } }
+                                height: .Fill
+                                clip: true
+                            }) { mut v =>
+                                draw_layout(
+                                    child,
+                                    true,
+                                    cw,
+                                    avail_rows,
+                                    line_numbers,
+                                    show_git_gutter,
+                                    show_diagnostics_gutter,
+                                    cursorline,
+                                    palette,
+                                    visual,
+                                    mut v,
+                                    mut hit_map,
+                                )
+                            }
+                            cum_w = cum_w + split_child_weight(weights.view_of(), idx, n).to_u64()
                             idx = idx + 1
                         }
                     }
@@ -517,14 +708,25 @@ priv fn draw_prefix_hint(
     palette: ThemePalette,
     mut v: tui.View<UiMsg>,
 ) {
-    let fc = frame_cols.to_u16()
-    let fr = frame_rows.to_u16()
+    let vw = v.width()
+    let vh = v.height()
+    let fc_raw = frame_cols.to_u16()
+    let fr_raw = frame_rows.to_u16()
+    let fc = if vw > 0u16 && (fc_raw == 0u16 || vw < fc_raw) { vw } else { fc_raw }
+    let fr = if vh > 0u16 && (fr_raw == 0u16 || vh < fr_raw) { vh } else { fr_raw }
     let max_w = if fc > 4u16 { fc - 2u16 } else { fc }
-    let max_h = if frame_rows > 4 { (frame_rows - 3).to_u16() } else { 4u16 }
+    let max_h = if fr > 4u16 { fr - 3u16 } else { 4u16 }
     let n = hint.entries.len()
     let two_col = (n + 4).to_u16() > max_h && fc >= 66u16
-    let row_count: u64 = if two_col { (n + 1) / 2 } else { n }
-    let want_w: u16 = if two_col { 74u16 } else { 38u16 }
+    let three_col = two_col && ((n + 1) / 2 + 4).to_u16() > max_h && fc >= 78u16
+    let row_count: u64 = if three_col {
+        (n + 2) / 3
+    } else if two_col {
+        (n + 1) / 2
+    } else {
+        n
+    }
+    let want_w: u16 = if three_col { 78u16 } else if two_col { 74u16 } else { 38u16 }
     let popup_w: u16 = if want_w < max_w { want_w } else { max_w }
     let raw_h: u16 = row_count.to_u16() + 4u16
     let popup_h = if raw_h < max_h { raw_h } else { max_h }
@@ -549,7 +751,64 @@ priv fn draw_prefix_hint(
     ) { mut v =>
         v.text("${hint.title} [${hint.trail}]", tui.TextOptions { width: .Fill, foreground: palette.heading, bold: true })
         v.divider(tui.DividerOptions { foreground: palette.border })
-        if two_col {
+        if three_col {
+            let r: u64 = 0
+            while r < row_count {
+                let c0 = r
+                let c1 = r + row_count
+                let c2 = r + row_count * 2
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                    let e0 = hint.entries[c0]
+                    v.row_keyed("prefix-row-${c0}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                        v.on_click(UiMsg.PrefixEntryClick { index: c0 })
+                        v.text(e0.chord, tui.TextOptions { width: .Fixed { cells: 5 }, foreground: palette.keyword, bold: true })
+                        v.text(
+                            e0.title,
+                            tui.TextOptions {
+                                width: .Fill
+                                foreground: if e0.is_prefix { palette.function } else { palette.fg }
+                                bold: e0.is_prefix
+                            },
+                        )
+                    }
+                    if c1 < n {
+                        let e1 = hint.entries[c1]
+                        v.row_keyed("prefix-row-${c1}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                            v.on_click(UiMsg.PrefixEntryClick { index: c1 })
+                            v.text(e1.chord, tui.TextOptions { width: .Fixed { cells: 5 }, foreground: palette.keyword, bold: true })
+                            v.text(
+                                e1.title,
+                                tui.TextOptions {
+                                    width: .Fill
+                                    foreground: if e1.is_prefix { palette.function } else { palette.fg }
+                                    bold: e1.is_prefix
+                                },
+                            )
+                        }
+                    } else {
+                        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { _ => {} }
+                    }
+                    if c2 < n {
+                        let e2 = hint.entries[c2]
+                        v.row_keyed("prefix-row-${c2}", tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1 }) { mut v =>
+                            v.on_click(UiMsg.PrefixEntryClick { index: c2 })
+                            v.text(e2.chord, tui.TextOptions { width: .Fixed { cells: 5 }, foreground: palette.keyword, bold: true })
+                            v.text(
+                                e2.title,
+                                tui.TextOptions {
+                                    width: .Fill
+                                    foreground: if e2.is_prefix { palette.function } else { palette.fg }
+                                    bold: e2.is_prefix
+                                },
+                            )
+                        }
+                    } else {
+                        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 } }) { _ => {} }
+                    }
+                }
+                r = r + 1
+            }
+        } else if two_col {
             let r: u64 = 0
             while r < row_count {
                 let left_idx = r
@@ -918,6 +1177,7 @@ priv fn find_active_cursor_screen_anchor(
     h: u64,
     line_numbers: typo.proto.LineNumbers,
     show_git_gutter: bool,
+    show_diagnostics_gutter: bool,
 ) -> Option<(u32, u32)> {
     match layout {
         typo.proto.LayoutView.Leaf(pane) => {
@@ -925,7 +1185,7 @@ priv fn find_active_cursor_screen_anchor(
                 return .None
             }
             let hdr_rows: u64 = if is_split { 1 } else { 0 }
-            let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter)
+            let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter, show_diagnostics_gutter)
             let cur_row: u64 = 0
             let found_row = false
             let i: u64 = 0
@@ -946,22 +1206,20 @@ priv fn find_active_cursor_screen_anchor(
             let anchor_y = y + hdr_rows + cur_row + 1
             .Some((anchor_x.to_u32(), anchor_y.to_u32()))
         }
-        typo.proto.LayoutView.Split { axis, children } => {
+        typo.proto.LayoutView.Split { id: _, axis, children, weights } => {
             let n = children.len()
             if n == 0 {
                 return .None
             }
-            let div_count = if n > 1 { n - 1 } else { 0 }
             match axis {
                 typo.core.SplitAxis.Horizontal => {
-                    let usable = if h > div_count { h - div_count } else { n }
-                    let child_h = if usable >= n { usable / n } else { 1 }
+                    let heights = typo.core.allocate_split_cells(h, n, weights.view_of(), typo.core.MIN_PANE_ROWS)
                     let cur_y = y
                     let idx: u64 = 0
                     for child in children {
                         if idx > 0 { cur_y = cur_y + 1 }
-                        let this_h = if idx + 1 == n && y + h > cur_y { y + h - cur_y } else { child_h }
-                        if find_active_cursor_screen_anchor(child, true, x, cur_y, w, this_h, line_numbers, show_git_gutter) is .Some(pos) {
+                        let this_h = if idx < heights.len() { heights[idx] } else { 1 }
+                        if find_active_cursor_screen_anchor(child, true, x, cur_y, w, this_h, line_numbers, show_git_gutter, show_diagnostics_gutter) is .Some(pos) {
                             return .Some(pos)
                         }
                         cur_y = cur_y + this_h
@@ -970,14 +1228,13 @@ priv fn find_active_cursor_screen_anchor(
                     .None
                 }
                 typo.core.SplitAxis.Vertical => {
-                    let usable = if w > div_count { w - div_count } else { n }
-                    let child_w = if usable >= n { usable / n } else { 1 }
+                    let widths = typo.core.allocate_split_cells(w, n, weights.view_of(), typo.core.MIN_PANE_COLS)
                     let cur_x = x
                     let idx: u64 = 0
                     for child in children {
                         if idx > 0 { cur_x = cur_x + 1 }
-                        let this_w = if idx + 1 == n && x + w > cur_x { x + w - cur_x } else { child_w }
-                        if find_active_cursor_screen_anchor(child, true, cur_x, y, this_w, h, line_numbers, show_git_gutter) is .Some(pos) {
+                        let this_w = if idx < widths.len() { widths[idx] } else { 1 }
+                        if find_active_cursor_screen_anchor(child, true, cur_x, y, this_w, h, line_numbers, show_git_gutter, show_diagnostics_gutter) is .Some(pos) {
                             return .Some(pos)
                         }
                         cur_x = cur_x + this_w
@@ -1179,19 +1436,27 @@ priv fn draw_hover(
     }
 }
 
-pub fn draw_frame_with_hits(
+pub fn draw_frame_with_mouse(
     frame: typo.proto.ViewFrame,
+    visual: MouseVisualState,
     mut v: tui.View<UiMsg>,
     mut hit_map: PaneHitMap,
 ) {
-    hit_map.panes.clear()
+    hit_map.clear()
     let palette = theme_palette(frame.theme_name)
+    if frame.transparent_bg {
+        palette.bg = tui.Color.default()
+    }
     let is_split = match frame.layout {
         typo.proto.LayoutView.Leaf(_) => false
-        typo.proto.LayoutView.Split { axis: _, children: _ } => true
+        typo.proto.LayoutView.Split { id: _, axis: _, children: _, weights: _ } => true
     }
 
     let fc_cols = frame.cols.to_u64()
+    let tab_rows: u64 = if !frame.tabs.is_empty() { 1 } else { 0 }
+    let bottom_rows: u64 = 1 + (if frame.prompt.is_some() || frame.search_prompt.is_some() { 1 } else { 0 })
+    let fr_u64 = frame.rows.to_u64()
+    let layout_h = if fr_u64 > tab_rows + bottom_rows { fr_u64 - tab_rows - bottom_rows } else { 1 }
     v.col(tui.Box { width: .Fill, height: .Fill, background: palette.bg }) { mut v =>
         if !frame.tabs.is_empty() {
             let n_tabs = frame.tabs.len()
@@ -1258,10 +1523,13 @@ pub fn draw_frame_with_hits(
             frame.layout,
             is_split,
             fc_cols,
+            layout_h,
             frame.line_numbers,
             frame.show_git_gutter,
+            frame.show_diagnostics_gutter,
             frame.cursorline,
             palette,
+            visual,
             mut v,
             mut hit_map,
         )
@@ -1294,10 +1562,6 @@ pub fn draw_frame_with_hits(
     if frame.picker is .Some(picker) {
         draw_picker(picker, frame.cols, frame.rows, palette, mut v)
     } else if frame.completion is .Some(comp) {
-        let tab_rows: u64 = if !frame.tabs.is_empty() { 1 } else { 0 }
-        let bottom_rows: u64 = 1 + (if frame.prompt.is_some() || frame.search_prompt.is_some() { 1 } else { 0 })
-        let fr_u64 = frame.rows.to_u64()
-        let layout_h = if fr_u64 > tab_rows + bottom_rows { fr_u64 - tab_rows - bottom_rows } else { 1 }
         let anchor_override = find_active_cursor_screen_anchor(
             frame.layout,
             is_split,
@@ -1307,6 +1571,7 @@ pub fn draw_frame_with_hits(
             layout_h,
             frame.line_numbers,
             frame.show_git_gutter,
+            frame.show_diagnostics_gutter,
         )
         draw_completion(comp, anchor_override, frame.cols, frame.rows, palette, mut v)
     } else if frame.hover is .Some(hover) {
@@ -1314,6 +1579,14 @@ pub fn draw_frame_with_hits(
     } else if frame.prefix_hint is .Some(hint) {
         draw_prefix_hint(hint, frame.cols, frame.rows, palette, mut v)
     }
+}
+
+pub fn draw_frame_with_hits(
+    frame: typo.proto.ViewFrame,
+    mut v: tui.View<UiMsg>,
+    mut hit_map: PaneHitMap,
+) {
+    draw_frame_with_mouse(frame, MouseVisualState.none(), mut v, mut hit_map)
 }
 
 pub fn draw_frame(frame: typo.proto.ViewFrame, mut v: tui.View<UiMsg>) {

@@ -1,13 +1,19 @@
 namespace typo.server
 
 priv fn has_tab_bar(s: Session) -> bool {
-    let count: u64 = 0
-    for b in s.buffers {
-        if b.name != "*messages*" {
-            count = count + 1
+    match s.config.tab_bar {
+        typo.proto.TabBarMode.Never => false
+        typo.proto.TabBarMode.Always => true
+        typo.proto.TabBarMode.Multiple => {
+            let count: u64 = 0
+            for b in s.buffers {
+                if b.name != "*messages*" {
+                    count = count + 1
+                }
+            }
+            count > 1
         }
     }
-    count > 1
 }
 
 priv fn root_layout_area(s: Session) -> (u64, u64) {
@@ -45,22 +51,28 @@ priv fn sync_node_dims(
                 i = i + 1
             }
         }
-        typo.core.PaneNode.Split { axis, children } => {
-            let n = if children.is_empty() { 1 } else { children.len() }
-            let div_count = if n > 1 { n - 1 } else { 0 }
+        typo.core.PaneNode.Split { id: _, axis, children, weights } => {
+            let n = children.len()
+            if n == 0 {
+                return
+            }
             match axis {
                 typo.core.SplitAxis.Horizontal => {
-                    let usable = if avail_rows > div_count { avail_rows - div_count } else { n }
-                    let per = if usable >= n { usable / n } else { 1 }
+                    let heights = typo.core.allocate_split_cells(avail_rows, n, weights.view_of(), typo.core.MIN_PANE_ROWS)
+                    let idx: u64 = 0
                     for child in children {
-                        sync_node_dims(mut panes, child, per, avail_cols, true)
+                        let ch = if idx < heights.len() { heights[idx] } else { 1 }
+                        sync_node_dims(mut panes, child, ch, avail_cols, true)
+                        idx = idx + 1
                     }
                 }
                 typo.core.SplitAxis.Vertical => {
-                    let usable = if avail_cols > div_count { avail_cols - div_count } else { n }
-                    let per = if usable >= n { usable / n } else { 1 }
+                    let widths = typo.core.allocate_split_cells(avail_cols, n, weights.view_of(), typo.core.MIN_PANE_COLS)
+                    let idx: u64 = 0
                     for child in children {
-                        sync_node_dims(mut panes, child, avail_rows, per, true)
+                        let cw = if idx < widths.len() { widths[idx] } else { 1 }
+                        sync_node_dims(mut panes, child, avail_rows, cw, true)
+                        idx = idx + 1
                     }
                 }
             }
@@ -120,11 +132,11 @@ priv struct WrapSegment {
 
 priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
     let total = s.layout.panes[pidx].last_cols
-    let git_col: u64 = if s.config.git_gutter { 1 } else { 0 }
+    let sign_col: u64 = if s.config.git_gutter || s.config.diagnostics_gutter { 1 } else { 0 }
     let gutter: u64 = if s.config.line_numbers != .None {
-        compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1 + git_col
+        compute_gutter_digits(s.buffers[bidx].rope.line_count()) + 1 + sign_col
     } else {
-        git_col
+        sign_col
     }
     if total > gutter + 1 { total - gutter } else { 1 }
 }
@@ -302,7 +314,8 @@ priv fn resolve_wrapped_mouse_target(
     if lc == 0 {
         return (0, 0)
     }
-    let tw = if s.config.tab_width == 0 { 4 } else { s.config.tab_width }
+    let eff = s.buffer_config(bidx)
+    let tw = if eff.tab_width == 0 { 4 } else { eff.tab_width }
     let wrap_cols = pane_wrap_cols(s, pidx, bidx)
     let line_idx = s.layout.panes[pidx].scroll_line
     if line_idx >= lc {
@@ -373,11 +386,12 @@ priv fn max_scroll_line_for_pane(s: Session, pidx: u64, bidx: u64) -> u64 {
     if lc == 0 {
         return 0
     }
-    if !s.config.soft_wrap {
+    let eff = s.buffer_config(bidx)
+    if !eff.soft_wrap {
         return if lc > vh { lc - vh } else { 0 }
     }
     let wrap_cols = pane_wrap_cols(s, pidx, bidx)
-    let tw = s.config.tab_width
+    let tw = eff.tab_width
     let acc: u64 = 0
     let line = lc
     while line > 0 {
@@ -403,9 +417,10 @@ priv fn ensure_cursor_visible(mut s: Session) {
     let cursor_line = s.buffers[bidx].rope.byte_to_line(primary.head) ?? 0
     let margin = if vh > s.config.scrolloff * 2 { s.config.scrolloff } else { 0 }
 
-    if s.config.soft_wrap {
+    let eff = s.buffer_config(bidx)
+    if eff.soft_wrap {
         let rope = s.buffers[bidx].rope
-        let tw = s.config.tab_width
+        let tw = eff.tab_width
         let wrap_cols = pane_wrap_cols(s, pidx, bidx)
         let (cursor_sub, _) = cursor_wrap_sub_row(rope, cursor_line, primary.head, wrap_cols, tw)
         let sc = s.layout.panes[pidx].scroll_line
@@ -471,7 +486,7 @@ priv fn ensure_cursor_visible(mut s: Session) {
 
     // Horizontal scrolling for long lines & narrow vertical splits
     let text_w = pane_text_cols(s, pidx, bidx)
-    let cursor_col = s.buffers[bidx].rope.byte_to_display_col(primary.head, s.config.tab_width)
+    let cursor_col = s.buffers[bidx].rope.byte_to_display_col(primary.head, eff.tab_width)
     let h_margin: u64 = if text_w > 10 { 4 } else { 0 }
     let sc_col = s.layout.panes[pidx].scroll_col
     if cursor_col < sc_col + h_margin {
@@ -770,17 +785,27 @@ priv struct PaneRenderCfg {
     bracket_pair: Option<(u64, u64)>
     jump_active: bool
     tab_width: u64
+    whitespace: typo.proto.WhitespaceMode
 }
 
 priv struct LineRenderMeta {
     line_idx: u64
     line_end: u64
+    trailing_ws_byte: u64
     is_cursor_line: bool
     gutter: typo.proto.GutterMark
     diag_sev: typo.proto.DiagSeverity
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>
     inline_diag_msg: str
     jump_labels: Vec<LineJumpLabel>
+}
+
+priv fn trailing_whitespace_start_in_slice(text: str) -> u64 {
+    let end = text.len()
+    while end > 0 && typo.core.is_ascii_ws_byte(text.byte(end - 1)) {
+        end = end - 1
+    }
+    end
 }
 
 priv fn make_inline_diag_opt(
@@ -855,6 +880,9 @@ priv fn emit_line_cluster(
         abs_next_byte,
     )
     let kind = if cfg.jump_active && raw_kind == .Normal { typo.proto.SpanKind.JumpDim } else { raw_kind }
+    let show_ws = !cfg.jump_active
+        && raw_kind == .Normal
+        && (cfg.whitespace == .All || (cfg.whitespace == .Trailing && abs_byte >= meta.trailing_ws_byte))
     let tone = tone_at_byte_cursor(tones, tone_byte, mut tone_idx)
     if is_tab {
         let vis_lo = if win_start > col { win_start - col } else { 0 }
@@ -867,12 +895,21 @@ priv fn emit_line_cluster(
                     let rest_kind: typo.proto.SpanKind = if cfg.jump_active { .JumpDim } else { .Normal }
                     push_styled_piece(mut spans, std.text.repeat(" ", count - 1), rest_kind, .Plain)
                 }
+            } else if show_ws && vis_lo == 0 {
+                push_styled_piece(mut spans, "→", .Whitespace, .Plain)
+                if count > 1 {
+                    push_styled_piece(mut spans, std.text.repeat(" ", count - 1), .Normal, .Plain)
+                }
             } else {
                 push_styled_piece(mut spans, std.text.repeat(" ", count), kind, .Plain)
             }
         }
     } else if col >= win_start {
-        push_styled_piece(mut spans, g, kind, tone)
+        if show_ws && g == " " {
+            push_styled_piece(mut spans, "·", .Whitespace, .Plain)
+        } else {
+            push_styled_piece(mut spans, g, kind, tone)
+        }
     } else {
         let rem = col + w - win_start
         push_styled_piece(mut spans, std.text.repeat(" ", rem), kind, tone)
@@ -1123,12 +1160,13 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         }
     }
 
+    let eff = s.buffer_config(bidx)
     let lc = buf.rope.line_count()
     let gutter_digits = if s.config.line_numbers != .None { compute_gutter_digits(lc) } else { 0 }
     let max_cols = pane_text_cols(s, pidx, bidx)
     let wrap_cols = pane_wrap_cols(s, pidx, bidx)
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
-    let tw = s.config.tab_width
+    let tw = eff.tab_width
     let bracket_pair: Option<(u64, u64)> = if is_active {
         find_matching_bracket(buf.rope, pane.selections.primary_sel().head)
     } else {
@@ -1156,13 +1194,14 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     }
     let primary_head = pane.selections.primary_sel().head
     let cursor_line_0 = buf.rope.byte_to_line(primary_head) ?? 0
-    let show_indent_guides = s.config.indent_guides && !buf.read_only
-    let ruler_col = if buf.read_only || s.config.soft_wrap { 0 } else { s.config.ruler_column }
+    let show_indent_guides = eff.indent_guides && !buf.read_only
+    let ruler_col = if buf.read_only || eff.soft_wrap { 0 } else { eff.ruler_column }
     let render_cfg = PaneRenderCfg {
         is_active: is_active
         bracket_pair: bracket_pair
         jump_active: jump_active
         tab_width: tw
+        whitespace: s.config.whitespace
     }
 
     let lines: Vec<typo.proto.VisibleLine> = []
@@ -1188,6 +1227,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         let line_meta = LineRenderMeta {
             line_idx: line_idx
             line_end: line_end
+            trailing_ws_byte: line_end
             is_cursor_line: is_cur_line
             gutter: gutter
             diag_sev: diag_sev
@@ -1198,9 +1238,12 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
 
         if line_len <= MAX_HIGHLIGHT_LINE_BYTES {
             let ltxt = buf.rope.slice(line_start, line_end) ?? ""
+            if s.config.whitespace == .Trailing {
+                line_meta.trailing_ws_byte = line_start + trailing_whitespace_start_in_slice(ltxt)
+            }
             let line_indent = if show_indent_guides { leading_indent_cols(ltxt, tw) } else { 0 }
             hl.step_line(ltxt, true, mut tones)
-            if s.config.soft_wrap {
+            if eff.soft_wrap {
                 let rem_rows = pane_rows - lines.len()
                 let segs = compute_wrap_segments(ltxt, wrap_cols, tw, rem_rows)
                 let seg_idx: u64 = 0
@@ -1305,6 +1348,9 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             let local_hl = LineHighlighter.new(buffer_language(buf))
             tones.clear()
             local_hl.step_line(lex_view, true, mut tones)
+            if s.config.whitespace == .Trailing && vis_end_byte >= line_end {
+                line_meta.trailing_ws_byte = vis_start_byte + trailing_whitespace_start_in_slice(vis_view)
+            }
 
             lines.push(build_visible_line_slice(
                 pane,
@@ -1334,7 +1380,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         cursor: typo.core.TextPos { line: line_0 + 1, col: disp_col + 1 }
         selection_count: pane.selections.len()
         gutter_width: gutter_digits
-        scroll_col: if s.config.soft_wrap { 0 } else { pane.scroll_col }
+        scroll_col: if eff.soft_wrap { 0 } else { pane.scroll_col }
         tab_width: tw
         ruler_column: ruler_col
         indent_guides: show_indent_guides
@@ -1345,12 +1391,16 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
 priv fn build_layout_view(s: Session, node: typo.core.PaneNode) -> typo.proto.LayoutView {
     match node {
         typo.core.PaneNode.Leaf(pid) => typo.proto.LayoutView.Leaf(build_pane_view(s, pid))
-        typo.core.PaneNode.Split { axis, children } => {
+        typo.core.PaneNode.Split { id, axis, children, weights } => {
             let built: Vec<typo.proto.LayoutView> = []
             for child in children {
                 built.push(build_layout_view(s, child))
             }
-            typo.proto.LayoutView.Split { axis: axis, children: move built }
+            let w_copy: Vec<u16> = []
+            for w in weights {
+                w_copy.push(w)
+            }
+            typo.proto.LayoutView.Split { id: id, axis: axis, children: move built, weights: move w_copy }
         }
     }
 }
@@ -1408,18 +1458,19 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
     let active_buf = s.buffers[active_bidx]
     let active_pane = s.layout.panes[active_pidx]
     let primary = active_pane.selections.primary_sel()
+    let active_eff = s.buffer_config(active_bidx)
     let (status_line, status_col) = if find_term_index_by_buffer(s, active_bid) is .Some(ti) {
         if !s.terminals[ti].line_mode {
             let cur = s.terminals[ti].vt.cursor()
             (cur.row + 1, cur.col + 1)
         } else {
             let l0 = active_buf.rope.byte_to_line(primary.head) ?? 0
-            let dc = active_buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
+            let dc = active_buf.rope.byte_to_display_col(primary.head, active_eff.tab_width)
             (l0 + 1, dc + 1)
         }
     } else {
         let l0 = active_buf.rope.byte_to_line(primary.head) ?? 0
-        let dc = active_buf.rope.byte_to_display_col(primary.head, s.config.tab_width)
+        let dc = active_buf.rope.byte_to_display_col(primary.head, active_eff.tab_width)
         (l0 + 1, dc + 1)
     }
 
@@ -1438,15 +1489,19 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
     }
 
     let prefix_hint: Option<typo.proto.PrefixHintOverlay> = if !s.pending_keys.is_empty() {
-        match s.keymap.resolve(s.pending_keys.view_of()) {
-            typo.core.KeyLookup.Prefix { title, hints } => {
-                .Some(typo.proto.PrefixHintOverlay {
-                    title: move title
-                    trail: format_trail(s.pending_keys)
-                    entries: move hints
-                })
+        if s.config.show_prefix_hints {
+            match s.keymap.resolve(s.pending_keys.view_of()) {
+                typo.core.KeyLookup.Prefix { title, hints } => {
+                    .Some(typo.proto.PrefixHintOverlay {
+                        title: move title
+                        trail: format_trail(s.pending_keys)
+                        entries: move hints
+                    })
+                }
+                _ => .None
             }
-            _ => .None
+        } else {
+            .None
         }
     } else if s.ui.pending_op is .Some(op) {
         .Some(build_pending_op_hint(s, op))
@@ -1533,7 +1588,10 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         rows: s.rows
         line_numbers: s.config.line_numbers
         show_git_gutter: s.config.git_gutter
+        show_diagnostics_gutter: s.config.diagnostics_gutter
         cursorline: s.config.cursorline
+        transparent_bg: s.config.transparent_bg
+        whitespace: s.config.whitespace
         theme_name: s.config.theme.clone()
         tabs: move tabs
         layout: move layout_view
@@ -1561,6 +1619,9 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
 }
 
 priv fn queue_clipboard_from_kill_ring(mut s: Session) {
+    if !s.config.clipboard_sync {
+        return
+    }
     if s.kill_ring.latest() is .Some(entry) {
         let joined = std.text.join(entry.slots, "\n")
         if !joined.is_empty() {

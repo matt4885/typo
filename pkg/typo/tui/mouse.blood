@@ -6,7 +6,6 @@ priv const DOUBLE_CLICK_NS: u64 = 400000000
 pub enum UiMsg {
     Noop
     SelectTab { buffer_id: typo.core.BufferId }
-    FocusPane { pane_id: typo.core.PaneId }
     PickerRowClick { visible_row: u64 }
     CompletionRowClick { visible_row: u64 }
     PrefixEntryClick { index: u64 }
@@ -17,20 +16,70 @@ pub enum UiMsg {
 pub struct PaneBinding {
     pub pane_id: typo.core.PaneId
     pub node_id: tui.Id
+    pub outer_node_id: tui.Id
+    pub header_node_id: Option<tui.Id>
     pub gutter_cells: u64
+}
+
+@derive(Copy, Eq)
+pub struct DividerBinding {
+    pub split_id: typo.core.SplitId
+    pub axis: typo.core.SplitAxis
+    pub divider_index: u64
+    pub divider_node_id: tui.Id
+    pub split_node_id: tui.Id
+    pub pair_start_weight: u16
+    pub pair_total_weight: u16
+    pub child_count: u64
 }
 
 pub struct PaneHitMap {
     pub panes: Vec<PaneBinding>
+    pub dividers: Vec<DividerBinding>
 }
 
 pub fn PaneHitMap.new() -> PaneHitMap {
-    PaneHitMap { panes: [] }
+    PaneHitMap { panes: [], dividers: [] }
 }
 
-@derive(Copy)
+pub fn PaneHitMap.clear(mut hm: PaneHitMap) {
+    hm.panes.clear()
+    hm.dividers.clear()
+}
+
+@derive(Copy, Eq)
+pub struct ActiveDividerDrag {
+    pub split_id: typo.core.SplitId
+    pub divider_index: u64
+}
+
+@derive(Copy, Eq)
+pub struct ActiveHeaderDrag {
+    pub source_pane: typo.core.PaneId
+    pub start_col: u32
+    pub start_row: u32
+    pub moved: bool
+    pub target_pane: Option<typo.core.PaneId>
+    pub zone: typo.core.PaneDropZone
+}
+
+@derive(Eq)
+pub struct MouseVisualState {
+    pub active_divider: Option<ActiveDividerDrag>
+    pub active_header: Option<ActiveHeaderDrag>
+}
+
+pub fn MouseVisualState.none() -> MouseVisualState {
+    MouseVisualState {
+        active_divider: .None
+        active_header: .None
+    }
+}
+
 pub struct MouseTracker {
     pub dragging_pane: Option<typo.core.PaneId>
+    pub dragging_divider: Option<ActiveDividerDrag>
+    pub dragging_header: Option<ActiveHeaderDrag>
     pub last_click_ns: u64
     pub last_click_col: u32
     pub last_click_row: u32
@@ -42,6 +91,8 @@ pub struct MouseTracker {
 pub fn MouseTracker.new() -> MouseTracker {
     MouseTracker {
         dragging_pane: .None
+        dragging_divider: .None
+        dragging_header: .None
         last_click_ns: 0
         last_click_col: 0
         last_click_row: 0
@@ -49,6 +100,19 @@ pub fn MouseTracker.new() -> MouseTracker {
         last_picker_abs_row: .None
         last_picker_ns: 0
     }
+}
+
+pub fn MouseTracker.visual_state(tracker: MouseTracker) -> MouseVisualState {
+    MouseVisualState {
+        active_divider: tracker.dragging_divider
+        active_header: tracker.dragging_header
+    }
+}
+
+priv fn clear_drags(mut tracker: MouseTracker) {
+    tracker.dragging_pane = .None
+    tracker.dragging_divider = .None
+    tracker.dragging_header = .None
 }
 
 pub fn MouseTracker.resolve_ui_msg(
@@ -60,15 +124,11 @@ pub fn MouseTracker.resolve_ui_msg(
     match msg {
         UiMsg.Noop => .None
         UiMsg.SelectTab { buffer_id } => {
-            tracker.dragging_pane = .None
+            clear_drags(mut tracker)
             .Some(typo.proto.ClientEvent.SelectTab(buffer_id))
         }
-        UiMsg.FocusPane { pane_id } => {
-            tracker.dragging_pane = .None
-            .Some(typo.proto.ClientEvent.FocusPane(pane_id))
-        }
         UiMsg.PickerRowClick { visible_row } => {
-            tracker.dragging_pane = .None
+            clear_drags(mut tracker)
             let abs_row = picker_scroll_offset + visible_row
             let is_double = match tracker.last_picker_abs_row {
                 .Some(prev) => prev == abs_row && now_ns >= tracker.last_picker_ns && (now_ns - tracker.last_picker_ns) <= DOUBLE_CLICK_NS
@@ -85,7 +145,7 @@ pub fn MouseTracker.resolve_ui_msg(
             }
         }
         UiMsg.CompletionRowClick { visible_row } => {
-            tracker.dragging_pane = .None
+            clear_drags(mut tracker)
             let abs_row = picker_scroll_offset + visible_row
             let is_double = match tracker.last_picker_abs_row {
                 .Some(prev) => prev == abs_row && now_ns >= tracker.last_picker_ns && (now_ns - tracker.last_picker_ns) <= DOUBLE_CLICK_NS
@@ -102,11 +162,11 @@ pub fn MouseTracker.resolve_ui_msg(
             }
         }
         UiMsg.PrefixEntryClick { index } => {
-            tracker.dragging_pane = .None
+            clear_drags(mut tracker)
             .Some(typo.proto.ClientEvent.PrefixEntryClick { index: index })
         }
         UiMsg.DismissOverlay => {
-            tracker.dragging_pane = .None
+            clear_drags(mut tracker)
             tracker.last_picker_abs_row = .None
             .Some(typo.proto.ClientEvent.DismissOverlay)
         }
@@ -119,6 +179,72 @@ priv fn point_in_area(col: u32, row: u32, area: ui.tokens.Area) -> bool {
     let x1 = x0 + area.w.to_u32()
     let y1 = y0 + area.h.to_u32()
     col >= x0 && col < x1 && row >= y0 && row < y1
+}
+
+priv fn find_divider_at(
+    col: u32,
+    row: u32,
+    hit_map: PaneHitMap,
+    rt: tui.Runtime<UiMsg>,
+) -> Option<DividerBinding> {
+    for d in hit_map.dividers {
+        if rt.node_inner_rect(d.divider_node_id) is .Some(area) {
+            if point_in_area(col, row, area) {
+                return .Some(d)
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_divider_binding(
+    dd: ActiveDividerDrag,
+    hit_map: PaneHitMap,
+    rt: tui.Runtime<UiMsg>,
+) -> Option<(DividerBinding, ui.tokens.Area)> {
+    for d in hit_map.dividers {
+        if d.split_id == dd.split_id && d.divider_index == dd.divider_index {
+            if rt.node_inner_rect(d.split_node_id) is .Some(area) {
+                return .Some((d, area))
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn find_header_at(
+    col: u32,
+    row: u32,
+    hit_map: PaneHitMap,
+    rt: tui.Runtime<UiMsg>,
+) -> Option<PaneBinding> {
+    for b in hit_map.panes {
+        if b.header_node_id is .Some(hid) {
+            if rt.node_inner_rect(hid) is .Some(area) {
+                if point_in_area(col, row, area) {
+                    return .Some(b)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_pane_outer_at(
+    col: u32,
+    row: u32,
+    hit_map: PaneHitMap,
+    rt: tui.Runtime<UiMsg>,
+) -> Option<(PaneBinding, ui.tokens.Area)> {
+    for b in hit_map.panes {
+        if rt.node_inner_rect(b.outer_node_id) is .Some(area) {
+            if point_in_area(col, row, area) {
+                return .Some((b, area))
+            }
+        }
+    }
+    .None
 }
 
 priv fn find_pane_at(
@@ -153,6 +279,87 @@ priv fn find_pane_binding(
     .None
 }
 
+priv fn compute_divider_ratio_bps(
+    col: u32,
+    row: u32,
+    db: DividerBinding,
+    split_area: ui.tokens.Area,
+) -> u16 {
+    let (pos, origin, span) = match db.axis {
+        typo.core.SplitAxis.Vertical => (col.to_u64(), split_area.x.to_u64(), split_area.w.to_u64())
+        typo.core.SplitAxis.Horizontal => (row.to_u64(), split_area.y.to_u64(), split_area.h.to_u64())
+    }
+    let n = if db.child_count > 1 { db.child_count } else { 2 }
+    let div_count = n - 1
+    let usable = if span > div_count { span - div_count } else { n }
+    let total_w = typo.core.SPLIT_WEIGHT_TOTAL.to_u64()
+    let pair_start_cells = (usable * db.pair_start_weight.to_u64()) / total_w + db.divider_index
+    let pair_total_w = if db.pair_total_weight > 0u16 { db.pair_total_weight.to_u64() } else { total_w }
+    let pair_usable = (usable * pair_total_w) / total_w
+    let pair_usable_safe = if pair_usable >= 2 { pair_usable } else { 2 }
+    let pair_origin = origin + pair_start_cells
+    let left_cells = if pos <= pair_origin {
+        1u64
+    } else {
+        let rel = pos - pair_origin
+        if rel >= pair_usable_safe {
+            pair_usable_safe - 1
+        } else if rel == 0 {
+            1u64
+        } else {
+            rel
+        }
+    }
+    // Ceiling division matches floor division in `allocate_split_cells` so dragging a divider
+    // to cell `c` places the divider on cell `c` without 1-cell lag.
+    let raw = (left_cells * total_w + pair_usable_safe - 1) / pair_usable_safe
+    if raw < 1 {
+        1u16
+    } else if raw >= total_w {
+        (total_w - 1).to_u16()
+    } else {
+        raw.to_u16()
+    }
+}
+
+priv fn compute_drop_zone(col: u32, row: u32, area: ui.tokens.Area) -> typo.core.PaneDropZone {
+    let x0 = area.x.to_u64()
+    let y0 = area.y.to_u64()
+    let w = if area.w > 0u16 { area.w.to_u64() } else { 1 }
+    let h = if area.h > 0u16 { area.h.to_u64() } else { 1 }
+    let cx = col.to_u64()
+    let cy = row.to_u64()
+    let rx = if cx > x0 { ((cx - x0) * 1000) / w } else { 0 }
+    let ry = if cy > y0 { ((cy - y0) * 1000) / h } else { 0 }
+    let rx_c = if rx > 999 { 999 } else { rx }
+    let ry_c = if ry > 999 { 999 } else { ry }
+
+    let d_left = rx_c
+    let d_right = 999 - rx_c
+    let d_top = ry_c
+    let d_bottom = 999 - ry_c
+
+    let best = d_left
+    let zone = typo.core.PaneDropZone.Left
+    if d_right < best {
+        best = d_right
+        zone = typo.core.PaneDropZone.Right
+    }
+    if d_top < best {
+        best = d_top
+        zone = typo.core.PaneDropZone.Top
+    }
+    if d_bottom < best {
+        best = d_bottom
+        zone = typo.core.PaneDropZone.Bottom
+    }
+    if best >= 250 {
+        typo.core.PaneDropZone.Center
+    } else {
+        zone
+    }
+}
+
 priv fn local_coords_in_area(
     col: u32,
     row: u32,
@@ -176,9 +383,9 @@ priv fn local_coords_in_area(
     (line_in_view, col_in_text, auto_scroll)
 }
 
-/// Resolve a raw `terminal.Event.Mouse` against laid-out pane rects in `rt`.
+/// Resolve a raw `terminal.Event.Mouse` against laid-out pane/divider rects in `rt`.
 /// When `modal_open` is true, only scroll-wheel events are emitted (preventing clicks inside
-/// modal chrome from starting pane drags underneath).
+/// modal chrome from starting pane or divider drags underneath).
 pub fn MouseTracker.resolve_pane_mouse(
     mut tracker: MouseTracker,
     ev: terminal.Event,
@@ -197,14 +404,14 @@ pub fn MouseTracker.resolve_pane_mouse(
             }
 
             if kind == terminal.MOUSE_SCROLL_UP {
-                let target_pane: Option<typo.core.PaneId> = match find_pane_at(col, row, hit_map, rt) {
+                let target_pane: Option<typo.core.PaneId> = match find_pane_outer_at(col, row, hit_map, rt) {
                     .Some((binding, _)) => .Some(binding.pane_id)
                     .None => .None
                 }
                 return .Some(typo.proto.ClientEvent.PaneScroll { pane: target_pane, delta_lines: -3 })
             }
             if kind == terminal.MOUSE_SCROLL_DOWN {
-                let target_pane: Option<typo.core.PaneId> = match find_pane_at(col, row, hit_map, rt) {
+                let target_pane: Option<typo.core.PaneId> = match find_pane_outer_at(col, row, hit_map, rt) {
                     .Some((binding, _)) => .Some(binding.pane_id)
                     .None => .None
                 }
@@ -212,11 +419,33 @@ pub fn MouseTracker.resolve_pane_mouse(
             }
 
             if modal_open {
-                tracker.dragging_pane = .None
+                clear_drags(mut tracker)
                 return .None
             }
 
             if kind == terminal.MOUSE_PRESS && button == 0u8 {
+                clear_drags(mut tracker)
+
+                if find_divider_at(col, row, hit_map, rt) is .Some(db) {
+                    tracker.dragging_divider = .Some(ActiveDividerDrag {
+                        split_id: db.split_id
+                        divider_index: db.divider_index
+                    })
+                    return .None
+                }
+
+                if find_header_at(col, row, hit_map, rt) is .Some(binding) {
+                    tracker.dragging_header = .Some(ActiveHeaderDrag {
+                        source_pane: binding.pane_id
+                        start_col: col
+                        start_row: row
+                        moved: false
+                        target_pane: .None
+                        zone: .Center
+                    })
+                    return .Some(typo.proto.ClientEvent.FocusPane(binding.pane_id))
+                }
+
                 if find_pane_at(col, row, hit_map, rt) is .Some((binding, area)) {
                     let same_spot = col == tracker.last_click_col
                         && row == tracker.last_click_row
@@ -244,11 +473,45 @@ pub fn MouseTracker.resolve_pane_mouse(
                         auto_scroll: 0
                     })
                 }
-                tracker.dragging_pane = .None
                 return .None
             }
 
             if kind == terminal.MOUSE_DRAG {
+                if tracker.dragging_divider is .Some(dd) {
+                    if find_divider_binding(dd, hit_map, rt) is .Some((db, split_area)) {
+                        let ratio = compute_divider_ratio_bps(col, row, db, split_area)
+                        return .Some(typo.proto.ClientEvent.ResizeSplit {
+                            split_id: dd.split_id
+                            divider_index: dd.divider_index
+                            pair_ratio_bps: ratio
+                        })
+                    }
+                    return .None
+                }
+
+                if tracker.dragging_header is .Some(hd) {
+                    let moved = hd.moved || col != hd.start_col || row != hd.start_row
+                    let next_target: Option<typo.core.PaneId> = .None
+                    let next_zone = typo.core.PaneDropZone.Center
+                    if moved {
+                        if find_pane_outer_at(col, row, hit_map, rt) is .Some((binding, area)) {
+                            if binding.pane_id != hd.source_pane {
+                                next_target = .Some(binding.pane_id)
+                                next_zone = compute_drop_zone(col, row, area)
+                            }
+                        }
+                    }
+                    tracker.dragging_header = .Some(ActiveHeaderDrag {
+                        source_pane: hd.source_pane
+                        start_col: hd.start_col
+                        start_row: hd.start_row
+                        moved: moved
+                        target_pane: next_target
+                        zone: next_zone
+                    })
+                    return .None
+                }
+
                 if tracker.dragging_pane is .Some(pid) {
                     if find_pane_binding(pid, hit_map, rt) is .Some((binding, area)) {
                         let (line_in_view, col_in_text, auto_scroll) = local_coords_in_area(col, row, area, binding.gutter_cells)
@@ -267,6 +530,36 @@ pub fn MouseTracker.resolve_pane_mouse(
             }
 
             if kind == terminal.MOUSE_RELEASE {
+                if tracker.dragging_divider.is_some() {
+                    tracker.dragging_divider = .None
+                    return .None
+                }
+
+                if tracker.dragging_header is .Some(hd) {
+                    tracker.dragging_header = .None
+                    if hd.moved {
+                        if find_pane_outer_at(col, row, hit_map, rt) is .Some((binding, area)) {
+                            if binding.pane_id != hd.source_pane {
+                                let zone = compute_drop_zone(col, row, area)
+                                return .Some(typo.proto.ClientEvent.MovePane {
+                                    source: hd.source_pane
+                                    target: binding.pane_id
+                                    zone: zone
+                                })
+                            }
+                        } else if hd.target_pane is .Some(target) {
+                            if target != hd.source_pane {
+                                return .Some(typo.proto.ClientEvent.MovePane {
+                                    source: hd.source_pane
+                                    target: target
+                                    zone: hd.zone
+                                })
+                            }
+                        }
+                    }
+                    return .None
+                }
+
                 if tracker.dragging_pane is .Some(pid) {
                     tracker.dragging_pane = .None
                     if find_pane_binding(pid, hit_map, rt) is .Some((binding, area)) {
@@ -289,4 +582,3 @@ pub fn MouseTracker.resolve_pane_mouse(
         _ => .None
     }
 }
-

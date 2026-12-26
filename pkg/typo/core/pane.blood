@@ -1,9 +1,24 @@
 namespace typo.core
 
+pub const SPLIT_WEIGHT_TOTAL: u16 = 10000u16
+pub const MIN_SPLIT_WEIGHT: u16 = 800u16
+pub const KEYBOARD_RESIZE_STEP_BPS: i32 = 500
+pub const MIN_PANE_COLS: u64 = 6
+pub const MIN_PANE_ROWS: u64 = 3
+
 @derive(Copy, Eq, bind.Pack)
 pub enum SplitAxis {
     Horizontal
     Vertical
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum PaneDropZone {
+    Center
+    Left
+    Right
+    Top
+    Bottom
 }
 
 pub struct Pane {
@@ -34,7 +49,7 @@ pub fn Pane.new(id: PaneId, buffer_id: BufferId) -> Pane {
 
 pub enum PaneNode {
     Leaf(PaneId)
-    Split { axis: SplitAxis, children: Vec<PaneNode> }
+    Split { id: SplitId, axis: SplitAxis, children: Vec<PaneNode>, weights: Vec<u16> }
 }
 
 pub struct PaneLayout {
@@ -42,6 +57,139 @@ pub struct PaneLayout {
     pub panes: Vec<Pane>
     pub active: PaneId
     priv next_id: u64
+    priv next_split_id: u64
+}
+
+pub fn equal_split_weights(n: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    if n == 0 {
+        return out
+    }
+    if n == 1 {
+        out.push(SPLIT_WEIGHT_TOTAL)
+        return out
+    }
+    let total = SPLIT_WEIGHT_TOTAL.to_u64()
+    let base = total / n
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if i + 1 == n {
+            let rem = if total > used { total - used } else { 1 }
+            out.push(rem.to_u16())
+        } else {
+            let w = if base > 0 { base } else { 1 }
+            out.push(w.to_u16())
+            used = used + w
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn normalize_weights(weights: [u16]) -> Vec<u16> {
+    let n = weights.len()
+    if n <= 1 {
+        return equal_split_weights(n)
+    }
+    let sum: u64 = 0
+    for w in weights {
+        sum = sum + (if w == 0u16 { 1u64 } else { w.to_u64() })
+    }
+    if sum == 0 {
+        return equal_split_weights(n)
+    }
+    let total = SPLIT_WEIGHT_TOTAL.to_u64()
+    let out: Vec<u16> = []
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if i + 1 == n {
+            if total > used {
+                out.push((total - used).to_u16())
+            } else {
+                return equal_split_weights(n)
+            }
+        } else {
+            let raw = if weights[i] == 0u16 { 1u64 } else { weights[i].to_u64() }
+            let scaled = (raw * total) / sum
+            let w = if scaled == 0 { 1u64 } else { scaled }
+            out.push(w.to_u16())
+            used = used + w
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Deterministically distribute `avail` cells across `n` split children (accounting for
+/// `n - 1` 1-cell dividers) according to `weights`. The last child receives any integer
+/// division remainder so server sizing and `.Fill` terminal layout stay cell-identical.
+pub fn allocate_split_cells(avail: u64, child_count: u64, weights: [u16], min_cells: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if child_count == 0 {
+        return out
+    }
+    if child_count == 1 {
+        out.push(if avail > 0 { avail } else { 1 })
+        return out
+    }
+    let div_count = child_count - 1
+    let usable = if avail > div_count { avail - div_count } else { child_count }
+    let eff_min = if min_cells > 1 && usable >= child_count * min_cells { min_cells } else { 1 }
+
+    let use_weights = weights.len() == child_count
+    let total_w: u64 = 0
+    if use_weights {
+        for w in weights {
+            total_w = total_w + (if w == 0u16 { 1u64 } else { w.to_u64() })
+        }
+    } else {
+        total_w = child_count
+    }
+    if total_w == 0 {
+        total_w = child_count
+    }
+
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < child_count {
+        let w = if use_weights {
+            if weights[i] == 0u16 { 1u64 } else { weights[i].to_u64() }
+        } else {
+            1u64
+        }
+        let raw = (usable * w) / total_w
+        let clamped = if raw < eff_min { eff_min } else { raw }
+        out.push(clamped)
+        sum = sum + clamped
+        i = i + 1
+    }
+
+    if sum < usable {
+        let last = child_count - 1
+        out[last] = out[last] + (usable - sum)
+    } else {
+        while sum > usable {
+            let best_idx: Option<u64> = .None
+            let best_val: u64 = eff_min
+            let j: u64 = 0
+            while j < child_count {
+                if out[j] > best_val {
+                    best_val = out[j]
+                    best_idx = .Some(j)
+                }
+                j = j + 1
+            }
+            if best_idx is .Some(bi) {
+                out[bi] = out[bi] - 1
+                sum = sum - 1
+            } else {
+                break
+            }
+        }
+    }
+    out
 }
 
 pub fn PaneLayout.single(buffer_id: BufferId) -> PaneLayout {
@@ -53,6 +201,7 @@ pub fn PaneLayout.single(buffer_id: BufferId) -> PaneLayout {
         panes: move panes
         active: id
         next_id: 2
+        next_split_id: 1
     }
 }
 
@@ -75,24 +224,35 @@ pub fn PaneLayout.active_index(l: PaneLayout) -> u64 {
     l.find_pane_index(l.active) ?? 0
 }
 
-priv fn split_leaf_in_node(move node: PaneNode, target: PaneId, new_id: PaneId, axis: SplitAxis) -> PaneNode {
+priv fn split_leaf_in_node(
+    move node: PaneNode,
+    target: PaneId,
+    new_id: PaneId,
+    new_split_id: SplitId,
+    axis: SplitAxis,
+) -> PaneNode {
     match move node {
         PaneNode.Leaf(id) => {
             if id == target {
                 let kids: Vec<PaneNode> = []
                 kids.push(PaneNode.Leaf(id))
                 kids.push(PaneNode.Leaf(new_id))
-                PaneNode.Split { axis: axis, children: move kids }
+                PaneNode.Split {
+                    id: new_split_id
+                    axis: axis
+                    children: move kids
+                    weights: equal_split_weights(2)
+                }
             } else {
                 PaneNode.Leaf(id)
             }
         }
-        PaneNode.Split { axis: cur_axis, children } => {
+        PaneNode.Split { id, axis: cur_axis, children, weights } => {
             let next: Vec<PaneNode> = []
             for child in move children {
-                next.push(split_leaf_in_node(move child, target, new_id, axis))
+                next.push(split_leaf_in_node(move child, target, new_id, new_split_id, axis))
             }
-            PaneNode.Split { axis: cur_axis, children: move next }
+            PaneNode.Split { id: id, axis: cur_axis, children: move next, weights: move weights }
         }
     }
 }
@@ -102,12 +262,17 @@ priv fn remove_leaf_in_node(move node: PaneNode, target: PaneId) -> Option<PaneN
         PaneNode.Leaf(id) => {
             if id == target { .None } else { .Some(PaneNode.Leaf(id)) }
         }
-        PaneNode.Split { axis, children } => {
+        PaneNode.Split { id, axis, children, weights } => {
             let kept: Vec<PaneNode> = []
+            let kept_w: Vec<u16> = []
+            let idx: u64 = 0
             for child in move children {
+                let w = if idx < weights.len() { weights[idx] } else { 5000u16 }
                 if remove_leaf_in_node(move child, target) is .Some(n) {
                     kept.push(move n)
+                    kept_w.push(w)
                 }
+                idx = idx + 1
             }
             if kept.is_empty() {
                 .None
@@ -115,8 +280,237 @@ priv fn remove_leaf_in_node(move node: PaneNode, target: PaneId) -> Option<PaneN
                 let only = kept.pop() ?? PaneNode.Leaf(PaneId { raw: 0 })
                 .Some(move only)
             } else {
-                .Some(PaneNode.Split { axis: axis, children: move kept })
+                let norm = normalize_weights(kept_w.view_of())
+                .Some(PaneNode.Split { id: id, axis: axis, children: move kept, weights: move norm })
             }
+        }
+    }
+}
+
+priv fn insert_beside_leaf_in_node(
+    move node: PaneNode,
+    target: PaneId,
+    inserted: PaneId,
+    new_split_id: SplitId,
+    axis: SplitAxis,
+    inserted_first: bool,
+) -> PaneNode {
+    match move node {
+        PaneNode.Leaf(id) => {
+            if id == target {
+                let kids: Vec<PaneNode> = []
+                if inserted_first {
+                    kids.push(PaneNode.Leaf(inserted))
+                    kids.push(PaneNode.Leaf(id))
+                } else {
+                    kids.push(PaneNode.Leaf(id))
+                    kids.push(PaneNode.Leaf(inserted))
+                }
+                PaneNode.Split {
+                    id: new_split_id
+                    axis: axis
+                    children: move kids
+                    weights: equal_split_weights(2)
+                }
+            } else {
+                PaneNode.Leaf(id)
+            }
+        }
+        PaneNode.Split { id, axis: cur_axis, children, weights } => {
+            let next: Vec<PaneNode> = []
+            for child in move children {
+                next.push(insert_beside_leaf_in_node(move child, target, inserted, new_split_id, axis, inserted_first))
+            }
+            PaneNode.Split { id: id, axis: cur_axis, children: move next, weights: move weights }
+        }
+    }
+}
+
+priv fn swap_leaves_in_node(move node: PaneNode, a: PaneId, b: PaneId) -> PaneNode {
+    match move node {
+        PaneNode.Leaf(id) => {
+            if id == a {
+                PaneNode.Leaf(b)
+            } else if id == b {
+                PaneNode.Leaf(a)
+            } else {
+                PaneNode.Leaf(id)
+            }
+        }
+        PaneNode.Split { id, axis, children, weights } => {
+            let next: Vec<PaneNode> = []
+            for child in move children {
+                next.push(swap_leaves_in_node(move child, a, b))
+            }
+            PaneNode.Split { id: id, axis: axis, children: move next, weights: move weights }
+        }
+    }
+}
+
+priv fn node_contains_pane(node: PaneNode, target: PaneId) -> bool {
+    match node {
+        PaneNode.Leaf(id) => id == target
+        PaneNode.Split { id: _, axis: _, children, weights: _ } => {
+            for child in children {
+                if node_contains_pane(child, target) {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+priv fn find_deepest_axis_split(node: PaneNode, target: PaneId, axis: SplitAxis) -> Option<(SplitId, u64)> {
+    match node {
+        PaneNode.Leaf(_) => .None
+        PaneNode.Split { id, axis: cur_axis, children, weights: _ } => {
+            let idx: u64 = 0
+            for child in children {
+                if node_contains_pane(child, target) {
+                    if find_deepest_axis_split(child, target, axis) is .Some(deeper) {
+                        return .Some(deeper)
+                    }
+                    if cur_axis == axis && children.len() >= 2 {
+                        return .Some((id, idx))
+                    }
+                    return .None
+                }
+                idx = idx + 1
+            }
+            .None
+        }
+    }
+}
+
+priv fn resize_split_child_in_node(
+    move node: PaneNode,
+    target_split: SplitId,
+    child_idx: u64,
+    delta_bps: i32,
+) -> (PaneNode, bool) {
+    match move node {
+        PaneNode.Leaf(id) => (PaneNode.Leaf(id), false)
+        PaneNode.Split { id, axis, children, weights } => {
+            if id == target_split && children.len() >= 2 && child_idx < children.len() {
+                let w = if weights.len() == children.len() { move weights } else { equal_split_weights(children.len()) }
+                let neighbor_idx = if child_idx + 1 < w.len() { child_idx + 1 } else { child_idx - 1 }
+                let cur_w = w[child_idx].to_i64()
+                let nbr_w = w[neighbor_idx].to_i64()
+                let pair_sum = cur_w + nbr_w
+                let min_w = if pair_sum >= MIN_SPLIT_WEIGHT.to_i64() * 2 {
+                    MIN_SPLIT_WEIGHT.to_i64()
+                } else if pair_sum >= 4 {
+                    pair_sum / 4
+                } else {
+                    1
+                }
+                let max_w = if pair_sum > min_w { pair_sum - min_w } else { min_w }
+                let desired = cur_w + delta_bps.to_i64()
+                let next_w = if desired < min_w {
+                    min_w
+                } else if desired > max_w {
+                    max_w
+                } else {
+                    desired
+                }
+                let changed = next_w != cur_w
+                if changed {
+                    w[child_idx] = next_w.to_u16()
+                    w[neighbor_idx] = (pair_sum - next_w).to_u16()
+                }
+                return (PaneNode.Split { id: id, axis: axis, children: move children, weights: move w }, changed)
+            }
+            let next: Vec<PaneNode> = []
+            let any_changed = false
+            for child in move children {
+                let (c2, ch) = resize_split_child_in_node(move child, target_split, child_idx, delta_bps)
+                if ch {
+                    any_changed = true
+                }
+                next.push(move c2)
+            }
+            (PaneNode.Split { id: id, axis: axis, children: move next, weights: move weights }, any_changed)
+        }
+    }
+}
+
+priv fn set_split_divider_in_node(
+    move node: PaneNode,
+    target_split: SplitId,
+    divider_index: u64,
+    pair_ratio_bps: u16,
+) -> (PaneNode, bool) {
+    match move node {
+        PaneNode.Leaf(id) => (PaneNode.Leaf(id), false)
+        PaneNode.Split { id, axis, children, weights } => {
+            if id == target_split && divider_index + 1 < children.len() {
+                let w = if weights.len() == children.len() { move weights } else { equal_split_weights(children.len()) }
+                let left_cur = w[divider_index].to_i64()
+                let right_cur = w[divider_index + 1].to_i64()
+                let pair_sum = left_cur + right_cur
+                let min_w = if pair_sum >= MIN_SPLIT_WEIGHT.to_i64() * 2 {
+                    MIN_SPLIT_WEIGHT.to_i64()
+                } else if pair_sum >= 4 {
+                    pair_sum / 4
+                } else {
+                    1
+                }
+                let max_w = if pair_sum > min_w { pair_sum - min_w } else { min_w }
+                let desired = (pair_sum * pair_ratio_bps.to_i64()) / SPLIT_WEIGHT_TOTAL.to_i64()
+                let next_left = if desired < min_w {
+                    min_w
+                } else if desired > max_w {
+                    max_w
+                } else {
+                    desired
+                }
+                let changed = next_left != left_cur
+                if changed {
+                    w[divider_index] = next_left.to_u16()
+                    w[divider_index + 1] = (pair_sum - next_left).to_u16()
+                }
+                return (PaneNode.Split { id: id, axis: axis, children: move children, weights: move w }, changed)
+            }
+            let next: Vec<PaneNode> = []
+            let any_changed = false
+            for child in move children {
+                let (c2, ch) = set_split_divider_in_node(move child, target_split, divider_index, pair_ratio_bps)
+                if ch {
+                    any_changed = true
+                }
+                next.push(move c2)
+            }
+            (PaneNode.Split { id: id, axis: axis, children: move next, weights: move weights }, any_changed)
+        }
+    }
+}
+
+priv fn balance_in_node(move node: PaneNode) -> (PaneNode, bool) {
+    match move node {
+        PaneNode.Leaf(id) => (PaneNode.Leaf(id), false)
+        PaneNode.Split { id, axis, children, weights } => {
+            let eq = equal_split_weights(children.len())
+            let changed = weights.len() != eq.len()
+            if !changed {
+                let i: u64 = 0
+                while i < eq.len() {
+                    if weights[i] != eq[i] {
+                        changed = true
+                        break
+                    }
+                    i = i + 1
+                }
+            }
+            let next: Vec<PaneNode> = []
+            for child in move children {
+                let (c2, ch) = balance_in_node(move child)
+                if ch {
+                    changed = true
+                }
+                next.push(move c2)
+            }
+            (PaneNode.Split { id: id, axis: axis, children: move next, weights: move eq }, changed)
         }
     }
 }
@@ -124,7 +518,7 @@ priv fn remove_leaf_in_node(move node: PaneNode, target: PaneId) -> Option<PaneN
 priv fn collect_leaf_order(node: PaneNode, mut out: Vec<PaneId>) {
     match node {
         PaneNode.Leaf(id) => out.push(id)
-        PaneNode.Split { axis: _, children } => {
+        PaneNode.Split { id: _, axis: _, children, weights: _ } => {
             for child in children {
                 collect_leaf_order(child, mut out)
             }
@@ -147,6 +541,8 @@ pub fn PaneLayout.split_active(mut l: PaneLayout, axis: SplitAxis) -> PaneId {
 
     let new_id = PaneId { raw: l.next_id }
     l.next_id = l.next_id + 1
+    let new_split_id = SplitId { raw: l.next_split_id }
+    l.next_split_id = l.next_split_id + 1
 
     let new_pane = Pane {
         id: new_id
@@ -162,9 +558,116 @@ pub fn PaneLayout.split_active(mut l: PaneLayout, axis: SplitAxis) -> PaneId {
     l.panes.push(move new_pane)
 
     let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(new_id))
-    l.root = split_leaf_in_node(move old_root, l.active, new_id, axis)
+    l.root = split_leaf_in_node(move old_root, l.active, new_id, new_split_id, axis)
     l.active = new_id
     new_id
+}
+
+/// Resize the active pane along `axis` (`Vertical` = width, `Horizontal` = height) by
+/// `delta_bps` basis points (positive grows active pane, negative shrinks it).
+/// Returns `true` if a matching ancestor split was resized.
+pub fn PaneLayout.resize_active(mut l: PaneLayout, axis: SplitAxis, delta_bps: i32) -> bool {
+    if l.panes.len() <= 1 || delta_bps == 0 {
+        return false
+    }
+    let found = find_deepest_axis_split(l.root, l.active, axis)
+    if found is .Some((split_id, child_idx)) {
+        let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(l.active))
+        let (next_root, changed) = resize_split_child_in_node(move old_root, split_id, child_idx, delta_bps)
+        l.root = move next_root
+        return changed
+    }
+    false
+}
+
+/// Set the proportional split point across divider `divider_index` of `split_id` (used by mouse drag).
+pub fn PaneLayout.set_split_divider(
+    mut l: PaneLayout,
+    split_id: SplitId,
+    divider_index: u64,
+    pair_ratio_bps: u16,
+) -> bool {
+    if l.panes.len() <= 1 {
+        return false
+    }
+    let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(l.active))
+    let (next_root, changed) = set_split_divider_in_node(move old_root, split_id, divider_index, pair_ratio_bps)
+    l.root = move next_root
+    changed
+}
+
+/// Reset every split in the layout tree to equal child weights (`C-x +`).
+pub fn PaneLayout.balance(mut l: PaneLayout) -> bool {
+    if l.panes.len() <= 1 {
+        return false
+    }
+    let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(l.active))
+    let (next_root, changed) = balance_in_node(move old_root)
+    l.root = move next_root
+    changed
+}
+
+/// Swap the positions of two panes in the split tree without disturbing split weights.
+pub fn PaneLayout.swap_panes(mut l: PaneLayout, a: PaneId, b: PaneId) -> bool {
+    if a == b || l.find_pane_index(a).is_none() || l.find_pane_index(b).is_none() {
+        return false
+    }
+    let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(l.active))
+    l.root = swap_leaves_in_node(move old_root, a, b)
+    true
+}
+
+/// Swap the active pane with the next pane in visual tree order.
+pub fn PaneLayout.swap_with_next(mut l: PaneLayout) -> bool {
+    let order = l.ordered_ids()
+    if order.len() <= 1 {
+        return false
+    }
+    let idx: u64 = 0
+    for id in order {
+        if id == l.active {
+            let next = (idx + 1) % order.len()
+            return l.swap_panes(l.active, order[next])
+        }
+        idx = idx + 1
+    }
+    false
+}
+
+/// Move `source` onto `target`: `.Center` swaps their slots; `.Left`/`.Right`/`.Top`/`.Bottom`
+/// detaches `source` and docks it as a new split on that side of `target`.
+pub fn PaneLayout.move_pane(mut l: PaneLayout, source: PaneId, target: PaneId, zone: PaneDropZone) -> bool {
+    if source == target || l.panes.len() <= 1 {
+        return false
+    }
+    if l.find_pane_index(source).is_none() || l.find_pane_index(target).is_none() {
+        return false
+    }
+    if zone == .Center {
+        let ok = l.swap_panes(source, target)
+        if ok {
+            l.active = source
+        }
+        return ok
+    }
+    let (axis, source_first) = match zone {
+        PaneDropZone.Left => (SplitAxis.Vertical, true)
+        PaneDropZone.Right => (SplitAxis.Vertical, false)
+        PaneDropZone.Top => (SplitAxis.Horizontal, true)
+        PaneDropZone.Bottom => (SplitAxis.Horizontal, false)
+        PaneDropZone.Center => (SplitAxis.Vertical, true)
+    }
+    let old_root = std.mem.replace(mut l.root, PaneNode.Leaf(source))
+    match remove_leaf_in_node(move old_root, source) {
+        .Some(without_source) => {
+            let new_split_id = SplitId { raw: l.next_split_id }
+            l.next_split_id = l.next_split_id + 1
+            l.root = insert_beside_leaf_in_node(move without_source, target, source, new_split_id, axis, source_first)
+            l.active = source
+            true
+        }
+        .None => false
+    }
 }
 
 /// Close the active pane if more than one pane exists. Returns `true` if closed.

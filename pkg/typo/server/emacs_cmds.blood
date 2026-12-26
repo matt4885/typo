@@ -427,11 +427,12 @@ priv fn run_fill_paragraph(mut s: Session) needs { std.sys.Fs } {
         s.message = "Nothing to fill"
         return
     }
-    let filled = fill_words_with_prefix(words, pfx, s.config.fill_column)
+    let fill_col = s.buffer_config(bidx).fill_column
+    let filled = fill_words_with_prefix(words, pfx, fill_col)
     let (lo, hi) = line_range_bytes(rope, sl, el)
     let new_end = lo + filled.len()
     if apply_single_range_edit(mut s, pidx, bidx, lo, hi, move filled, new_end) {
-        s.message = "Filled paragraph (col ${s.config.fill_column})"
+        s.message = "Filled paragraph (col ${fill_col})"
     }
 }
 
@@ -1222,7 +1223,8 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
     }
     let rope = s.buffers[bidx].rope
     let before = s.layout.panes[pidx].selections.clone_sels()
-    let tab_unit = s.config.tab_text()
+    let eff = s.buffer_config(bidx)
+    let tab_unit = eff.tab_text()
 
     let edits: Vec<typo.core.Edit> = []
     let after_items: Vec<typo.core.Selection> = []
@@ -1230,17 +1232,21 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
     for sel in before.items {
         let lo = sel.start()
         let hi = sel.end()
-        let line = rope.byte_to_line(lo) ?? 0
-        let ls = rope.line_to_byte(line) ?? 0
-        let prefix = rope.slice(ls, lo) ?? ""
-        let ind_len = leading_indent_len(prefix)
-        let indent_str = typo.core.slice_str(prefix, 0, ind_len)
-        let trimmed_pre = prefix.trim_end()
-        let add_extra = trimmed_pre.ends_with("{")
-            || trimmed_pre.ends_with("(")
-            || trimmed_pre.ends_with("[")
-            || trimmed_pre.ends_with(":")
-        let ins = if add_extra { "\n${indent_str}${tab_unit}" } else { "\n${indent_str}" }
+        let ins = if eff.auto_indent {
+            let line = rope.byte_to_line(lo) ?? 0
+            let ls = rope.line_to_byte(line) ?? 0
+            let prefix = rope.slice(ls, lo) ?? ""
+            let ind_len = leading_indent_len(prefix)
+            let indent_str = typo.core.slice_str(prefix, 0, ind_len)
+            let trimmed_pre = prefix.trim_end()
+            let add_extra = trimmed_pre.ends_with("{")
+                || trimmed_pre.ends_with("(")
+                || trimmed_pre.ends_with("[")
+                || trimmed_pre.ends_with(":")
+            if add_extra { "\n${indent_str}${tab_unit}" } else { "\n${indent_str}" }
+        } else {
+            "\n"
+        }
         let ins_len = ins.len()
         edits.push(typo.core.Edit { start: lo, end: hi, inserted: move ins })
         let new_head = (lo.to_i64() + delta + ins_len.to_i64()).to_u64()
@@ -1311,8 +1317,9 @@ priv fn run_indent_lines(mut s: Session, indent: bool) needs { std.sys.Fs } {
         if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
     }
 
-    let tab_unit = s.config.tab_text()
-    let tw = if s.config.tab_width == 0 { 4u64 } else { s.config.tab_width }
+    let eff = s.buffer_config(bidx)
+    let tab_unit = eff.tab_text()
+    let tw = if eff.tab_width == 0 { 4u64 } else { eff.tab_width }
     let edits: Vec<typo.core.Edit> = []
     for l in target_lines {
         let ls = rope.line_to_byte(l) ?? 0

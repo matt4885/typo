@@ -22,6 +22,16 @@ pub enum ClientEvent {
     Paste(str)
     SelectTab(typo.core.BufferId)
     FocusPane(typo.core.PaneId)
+    ResizeSplit {
+        split_id: typo.core.SplitId
+        divider_index: u64
+        pair_ratio_bps: u16
+    }
+    MovePane {
+        source: typo.core.PaneId
+        target: typo.core.PaneId
+        zone: typo.core.PaneDropZone
+    }
     PaneMouse {
         pane: typo.core.PaneId
         action: MouseAction
@@ -54,6 +64,7 @@ pub enum SpanKind {
     InactiveCursor
     JumpLabel
     JumpDim
+    Whitespace
 }
 
 @derive(Copy, Eq, bind.Pack)
@@ -95,6 +106,20 @@ pub enum LineNumbers {
 pub enum InlineDiagnosticsMode {
     None
     CursorLine
+    All
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum TabBarMode {
+    Multiple
+    Always
+    Never
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum WhitespaceMode {
+    None
+    Trailing
     All
 }
 
@@ -199,7 +224,12 @@ pub struct PaneView {
 @derive(bind.Pack)
 pub enum LayoutView {
     Leaf(PaneView)
-    Split { axis: typo.core.SplitAxis, children: Vec<LayoutView> }
+    Split {
+        id: typo.core.SplitId
+        axis: typo.core.SplitAxis
+        children: Vec<LayoutView>
+        weights: Vec<u16>
+    }
 }
 
 @derive(bind.Pack)
@@ -295,7 +325,10 @@ pub struct ViewFrame {
     pub rows: u32
     pub line_numbers: LineNumbers
     pub show_git_gutter: bool
+    pub show_diagnostics_gutter: bool = false
     pub cursorline: bool = true
+    pub transparent_bg: bool = false
+    pub whitespace: WhitespaceMode = .None
     pub theme_name: str
     pub tabs: Vec<BufferTab>
     pub layout: LayoutView
