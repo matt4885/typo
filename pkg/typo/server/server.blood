@@ -410,6 +410,11 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         typo.proto.TabBarMode.Always => 524287
         typo.proto.TabBarMode.Never => 1048573
     }
+    let ph_tag: u64 = match s.config.pane_headers {
+        typo.proto.PaneHeadersMode.Split => 0
+        typo.proto.PaneHeadersMode.Always => 2147483629
+        typo.proto.PaneHeadersMode.Never => 4294967291
+    }
     let ws_tag: u64 = match s.config.whitespace {
         typo.proto.WhitespaceMode.None => 0
         typo.proto.WhitespaceMode.Trailing => 2097143
@@ -419,6 +424,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + ln_tag
         + id_tag
         + tb_tag
+        + ph_tag
         + ws_tag
         + (if s.config.git_gutter { 2053 } else { 0 })
         + (if s.config.diagnostics_gutter { 8388593 } else { 0 })

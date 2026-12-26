@@ -970,6 +970,7 @@ priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
         || name == "set.git-gutter"
         || name == "set.diagnostics-gutter"
         || name == "set.tab-bar"
+        || name == "set.pane-headers"
         || name == "set.whitespace"
         || name == "set.transparent-bg"
         || name == "set.prefix-hints"

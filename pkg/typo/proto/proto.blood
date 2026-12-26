@@ -117,6 +117,13 @@ pub enum TabBarMode {
 }
 
 @derive(Copy, Eq, bind.Pack)
+pub enum PaneHeadersMode {
+    Split
+    Always
+    Never
+}
+
+@derive(Copy, Eq, bind.Pack)
 pub enum WhitespaceMode {
     None
     Trailing
@@ -326,6 +333,7 @@ pub struct ViewFrame {
     pub line_numbers: LineNumbers
     pub show_git_gutter: bool
     pub show_diagnostics_gutter: bool = false
+    pub pane_headers: PaneHeadersMode = .Split
     pub cursorline: bool = true
     pub transparent_bg: bool = false
     pub whitespace: WhitespaceMode = .None

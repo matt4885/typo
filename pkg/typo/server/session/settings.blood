@@ -24,6 +24,14 @@ priv fn format_tab_bar_mode(mode: typo.proto.TabBarMode) -> str {
     }
 }
 
+priv fn format_pane_headers_mode(mode: typo.proto.PaneHeadersMode) -> str {
+    match mode {
+        typo.proto.PaneHeadersMode.Split => "split"
+        typo.proto.PaneHeadersMode.Always => "always"
+        typo.proto.PaneHeadersMode.Never => "never"
+    }
+}
+
 priv fn format_whitespace_mode(mode: typo.proto.WhitespaceMode) -> str {
     match mode {
         typo.proto.WhitespaceMode.None => "none"
@@ -62,6 +70,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.diagnostics_gutter))
     } else if cmd_name == "set.tab-bar" {
         .Some(format_tab_bar_mode(cfg.tab_bar))
+    } else if cmd_name == "set.pane-headers" {
+        .Some(format_pane_headers_mode(cfg.pane_headers))
     } else if cmd_name == "set.whitespace" {
         .Some(format_whitespace_mode(cfg.whitespace))
     } else if cmd_name == "set.transparent-bg" {
@@ -155,6 +165,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "multiple | always | never"
         action: "Press Ret to cycle"
         doc: "Controls when the top buffer tab bar is displayed (multiple buffers, always, or never)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Pane headers"
+        toml_key: "pane_headers"
+        category: "Appearance"
+        current: format_pane_headers_mode(cfg.pane_headers)
+        default_val: "split"
+        values: "split | always | never"
+        action: "Press Ret to cycle"
+        doc: "Controls when per-pane title header bars are displayed (only in splits, always, or never)."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Transparent background"
@@ -566,6 +586,24 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         sync_pane_dimensions(mut s)
         ensure_cursor_visible(mut s)
         return true
+    } else if key == "pane_headers" {
+        match s.config.pane_headers {
+            typo.proto.PaneHeadersMode.Split => {
+                s.config.pane_headers = .Always
+                s.message = "Pane headers: always"
+            }
+            typo.proto.PaneHeadersMode.Always => {
+                s.config.pane_headers = .Never
+                s.message = "Pane headers: never"
+            }
+            typo.proto.PaneHeadersMode.Never => {
+                s.config.pane_headers = .Split
+                s.message = "Pane headers: split"
+            }
+        }
+        sync_pane_dimensions(mut s)
+        ensure_cursor_visible(mut s)
+        return true
     } else if key == "whitespace" {
         match s.config.whitespace {
             typo.proto.WhitespaceMode.None => {
@@ -943,6 +981,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.tab-bar" {
         let _ = toggle_or_cycle_setting(mut s, "tab_bar")
+        return .Done
+    } else if name == "set.pane-headers" {
+        let _ = toggle_or_cycle_setting(mut s, "pane_headers")
         return .Done
     } else if name == "set.whitespace" {
         let _ = toggle_or_cycle_setting(mut s, "whitespace")

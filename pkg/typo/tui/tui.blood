@@ -542,9 +542,18 @@ priv fn split_child_weight(weights: [u16], idx: u64, n: u64) -> u16 {
     }
 }
 
+priv fn show_pane_header(mode: typo.proto.PaneHeadersMode, is_split: bool) -> bool {
+    match mode {
+        typo.proto.PaneHeadersMode.Split => is_split
+        typo.proto.PaneHeadersMode.Always => true
+        typo.proto.PaneHeadersMode.Never => false
+    }
+}
+
 priv fn draw_layout(
     layout: typo.proto.LayoutView,
     is_split: bool,
+    pane_headers: typo.proto.PaneHeadersMode,
     avail_cols: u64,
     avail_rows: u64,
     line_numbers: typo.proto.LineNumbers,
@@ -560,7 +569,7 @@ priv fn draw_layout(
         typo.proto.LayoutView.Leaf(pane) => {
             draw_pane(
                 pane,
-                is_split,
+                show_pane_header(pane_headers, is_split),
                 avail_cols,
                 line_numbers,
                 show_git_gutter,
@@ -620,6 +629,7 @@ priv fn draw_layout(
                                 draw_layout(
                                     child,
                                     true,
+                                    pane_headers,
                                     avail_cols,
                                     ch,
                                     line_numbers,
@@ -679,6 +689,7 @@ priv fn draw_layout(
                                 draw_layout(
                                     child,
                                     true,
+                                    pane_headers,
                                     cw,
                                     avail_rows,
                                     line_numbers,
@@ -1171,6 +1182,7 @@ priv fn completion_badge_color(badge: str, palette: ThemePalette) -> tui.Color {
 priv fn find_active_cursor_screen_anchor(
     layout: typo.proto.LayoutView,
     is_split: bool,
+    pane_headers: typo.proto.PaneHeadersMode,
     x: u64,
     y: u64,
     w: u64,
@@ -1184,7 +1196,7 @@ priv fn find_active_cursor_screen_anchor(
             if !pane.active || pane.lines.is_empty() {
                 return .None
             }
-            let hdr_rows: u64 = if is_split { 1 } else { 0 }
+            let hdr_rows: u64 = if show_pane_header(pane_headers, is_split) { 1 } else { 0 }
             let gutter_cells = pane_gutter_cells(pane, line_numbers, show_git_gutter, show_diagnostics_gutter)
             let cur_row: u64 = 0
             let found_row = false
@@ -1219,7 +1231,7 @@ priv fn find_active_cursor_screen_anchor(
                     for child in children {
                         if idx > 0 { cur_y = cur_y + 1 }
                         let this_h = if idx < heights.len() { heights[idx] } else { 1 }
-                        if find_active_cursor_screen_anchor(child, true, x, cur_y, w, this_h, line_numbers, show_git_gutter, show_diagnostics_gutter) is .Some(pos) {
+                        if find_active_cursor_screen_anchor(child, true, pane_headers, x, cur_y, w, this_h, line_numbers, show_git_gutter, show_diagnostics_gutter) is .Some(pos) {
                             return .Some(pos)
                         }
                         cur_y = cur_y + this_h
@@ -1234,7 +1246,7 @@ priv fn find_active_cursor_screen_anchor(
                     for child in children {
                         if idx > 0 { cur_x = cur_x + 1 }
                         let this_w = if idx < widths.len() { widths[idx] } else { 1 }
-                        if find_active_cursor_screen_anchor(child, true, cur_x, y, this_w, h, line_numbers, show_git_gutter, show_diagnostics_gutter) is .Some(pos) {
+                        if find_active_cursor_screen_anchor(child, true, pane_headers, cur_x, y, this_w, h, line_numbers, show_git_gutter, show_diagnostics_gutter) is .Some(pos) {
                             return .Some(pos)
                         }
                         cur_x = cur_x + this_w
@@ -1522,6 +1534,7 @@ pub fn draw_frame_with_mouse(
         draw_layout(
             frame.layout,
             is_split,
+            frame.pane_headers,
             fc_cols,
             layout_h,
             frame.line_numbers,
@@ -1565,6 +1578,7 @@ pub fn draw_frame_with_mouse(
         let anchor_override = find_active_cursor_screen_anchor(
             frame.layout,
             is_split,
+            frame.pane_headers,
             0,
             tab_rows,
             fc_cols,

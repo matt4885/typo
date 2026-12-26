@@ -1496,3 +1496,103 @@ test "TestApp decouples diagnostics_gutter from git_gutter and renders Whitespac
     }
     assert app3.row(0).contains("····│···foo·→")
 }
+
+test "TestApp respects pane_headers = Always on single pane and Never on split panes" {
+    let sp1: Vec<typo.proto.StyledSpan> = []
+    sp1.push(span("hello body", .Normal))
+    let l1: Vec<typo.proto.VisibleLine> = []
+    l1.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move sp1 })
+
+    let f_always = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 40
+        rows: 5
+        line_numbers: .None
+        show_git_gutter: false
+        pane_headers: .Always
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("single.blood", true, move l1)
+        status: typo.proto.StatusModel {
+            buffer_name: "single.blood"
+            dirty: true
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app_a = tui.TestApp.new_mono<UiMsg>(40, 5)
+    let _ = app_a.draw { mut v => draw_frame(f_always, mut v) }
+    assert app_a.row(0).contains("> single.blood *")
+    assert app_a.row(1).contains("hello body")
+
+    let ls: Vec<typo.proto.StyledSpan> = []
+    ls.push(span("left text", .Normal))
+    let ll: Vec<typo.proto.VisibleLine> = []
+    ll.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move ls })
+    let rs: Vec<typo.proto.StyledSpan> = []
+    rs.push(span("right text", .Normal))
+    let rl: Vec<typo.proto.VisibleLine> = []
+    rl.push(typo.proto.VisibleLine { line_number: 1, gutter: .None, diag: .None, spans: move rs })
+    let kids: Vec<typo.proto.LayoutView> = []
+    kids.push(make_leaf_layout("left.blood", false, move ll))
+    kids.push(typo.proto.LayoutView.Leaf(typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 2 }
+        active: false
+        buffer_name: "right.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
+        lines: move rl
+    }))
+    let f_never = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 2 }
+        cols: 50
+        rows: 5
+        line_numbers: .None
+        show_git_gutter: false
+        pane_headers: .Never
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Split {
+            id: typo.core.SplitId { raw: 1 }
+            axis: .Vertical
+            children: move kids
+            weights: typo.core.equal_split_weights(2)
+        }
+        status: typo.proto.StatusModel {
+            buffer_name: "left.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app_n = tui.TestApp.new_mono<UiMsg>(50, 5)
+    let _ = app_n.draw { mut v => draw_frame(f_never, mut v) }
+    assert app_n.row(0).contains("left text")
+    assert app_n.row(0).contains("right text")
+    assert !app_n.row(0).contains("left.blood")
+}

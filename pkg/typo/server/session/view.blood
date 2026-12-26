@@ -30,16 +30,26 @@ priv fn root_layout_area(s: Session) -> (u64, u64) {
     (h, w)
 }
 
+priv fn show_pane_header_for(mode: typo.proto.PaneHeadersMode, is_split: bool) -> bool {
+    match mode {
+        typo.proto.PaneHeadersMode.Split => is_split
+        typo.proto.PaneHeadersMode.Always => true
+        typo.proto.PaneHeadersMode.Never => false
+    }
+}
+
 priv fn sync_node_dims(
     mut panes: Vec<typo.core.Pane>,
     node: typo.core.PaneNode,
     avail_rows: u64,
     avail_cols: u64,
     is_split: bool,
+    pane_headers: typo.proto.PaneHeadersMode,
 ) {
     match node {
         typo.core.PaneNode.Leaf(pid) => {
-            let body_rows = if is_split && avail_rows > 1 { avail_rows - 1 } else if avail_rows > 0 { avail_rows } else { 1 }
+            let has_hdr = show_pane_header_for(pane_headers, is_split)
+            let body_rows = if has_hdr && avail_rows > 1 { avail_rows - 1 } else if avail_rows > 0 { avail_rows } else { 1 }
             let body_cols = if avail_cols > 0 { avail_cols } else { 1 }
             let i: u64 = 0
             while i < panes.len() {
@@ -62,7 +72,7 @@ priv fn sync_node_dims(
                     let idx: u64 = 0
                     for child in children {
                         let ch = if idx < heights.len() { heights[idx] } else { 1 }
-                        sync_node_dims(mut panes, child, ch, avail_cols, true)
+                        sync_node_dims(mut panes, child, ch, avail_cols, true, pane_headers)
                         idx = idx + 1
                     }
                 }
@@ -71,7 +81,7 @@ priv fn sync_node_dims(
                     let idx: u64 = 0
                     for child in children {
                         let cw = if idx < widths.len() { widths[idx] } else { 1 }
-                        sync_node_dims(mut panes, child, avail_rows, cw, true)
+                        sync_node_dims(mut panes, child, avail_rows, cw, true, pane_headers)
                         idx = idx + 1
                     }
                 }
@@ -84,7 +94,7 @@ priv fn sync_pane_dimensions(mut s: Session) {
     let (h, w) = root_layout_area(s)
     let is_split = s.layout.pane_count() > 1
     let root_copy = s.layout.root
-    sync_node_dims(mut s.layout.panes, root_copy, h, w, is_split)
+    sync_node_dims(mut s.layout.panes, root_copy, h, w, is_split, s.config.pane_headers)
     sync_terminal_pane_sizes(mut s)
 }
 
@@ -1589,6 +1599,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         line_numbers: s.config.line_numbers
         show_git_gutter: s.config.git_gutter
         show_diagnostics_gutter: s.config.diagnostics_gutter
+        pane_headers: s.config.pane_headers
         cursorline: s.config.cursorline
         transparent_bg: s.config.transparent_bg
         whitespace: s.config.whitespace

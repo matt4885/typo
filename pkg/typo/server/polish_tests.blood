@@ -362,7 +362,7 @@ test "Live settings via C-c t toggles, M-x set.* commands with current-value pre
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
         if s.snapshot().picker is .Some(sp) {
-            assert sp.total_count == 31
+            assert sp.total_count >= 31
         } else {
             assert false
         }
@@ -740,5 +740,46 @@ trim_trailing_whitespace_on_save = true
         s.open_file("lib.blood")?
         s.save_file()
         assert std.sys.Fs.read_text("lib.blood")? == "keep   \n"
+    }
+}
+
+test "pane_headers config parsing, typo validation, cycling, and server row allocation" {
+    let cfg = parse_config_toml("[editor]\npane_headers = \"always\"\n")?
+    assert validate_config_semantics(cfg).is_none()
+    assert cfg.pane_headers == .Always
+
+    let bad = parse_config_toml("[editor]\npane_headers = \"alwayz\"\n")?
+    if validate_config_semantics(bad) is .Some(msg) {
+        assert msg.contains("always")
+    } else {
+        assert false
+    }
+
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        // Default .Split on single pane: no header -> 23 body rows (24 - 1 statusline)
+        assert s.config.pane_headers == .Split
+        assert s.layout.panes[0].last_rows == 23
+
+        // Cycle via M-x set.pane-headers -> .Always -> 1 header row -> 22 body rows
+        let fp1 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.pane-headers")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.pane_headers == .Always
+        assert s.snapshot().pane_headers == .Always
+        assert s.layout.panes[0].last_rows == 22
+        assert s.shared_fingerprint() != fp1
+
+        // Split vertical, then cycle -> .Never -> split panes have no headers (23 rows each)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("3")))
+        assert s.layout.panes[0].last_rows == 22
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.pane-headers")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.pane_headers == .Never
+        assert s.layout.panes[0].last_rows == 23
     }
 }

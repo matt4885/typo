@@ -193,6 +193,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "set.git-gutter", title: "Toggle Git gutter", doc: "Show or hide Git added/modified/deleted gutter markers", category: "Settings" })
     out.push(CommandInfo { name: "set.diagnostics-gutter", title: "Toggle diagnostics gutter", doc: "Show or hide LSP error/warning/info signs in the gutter", category: "Settings" })
     out.push(CommandInfo { name: "set.tab-bar", title: "Cycle tab bar visibility", doc: "Cycle top buffer tab bar between multiple, always, and never", category: "Settings" })
+    out.push(CommandInfo { name: "set.pane-headers", title: "Cycle pane headers", doc: "Cycle pane title header bars between split, always, and never", category: "Settings" })
     out.push(CommandInfo { name: "set.whitespace", title: "Cycle visible whitespace", doc: "Cycle whitespace markers between none, trailing, and all", category: "Settings" })
     out.push(CommandInfo { name: "set.transparent-bg", title: "Toggle transparent background", doc: "Use the terminal default background color instead of the theme background", category: "Settings" })
     out.push(CommandInfo { name: "set.prefix-hints", title: "Toggle prefix key hints", doc: "Show or hide the bottom-right floating key-hint popup on prefix chords", category: "Settings" })

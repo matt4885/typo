@@ -62,6 +62,8 @@ pub struct EditorConfig {
     pub invalid_line_numbers: Option<str> = .None
     pub tab_bar: typo.proto.TabBarMode = .Multiple
     pub invalid_tab_bar: Option<str> = .None
+    pub pane_headers: typo.proto.PaneHeadersMode = .Split
+    pub invalid_pane_headers: Option<str> = .None
     pub scroll_lines: u64 = 3
     pub fill_column: u64 = 80
     pub git_gutter: bool = true
@@ -98,6 +100,18 @@ pub struct EditorConfig {
 pub fn parse_tab_bar_mode(raw: str) -> Option<typo.proto.TabBarMode> {
     if raw == "multiple" {
         .Some(.Multiple)
+    } else if raw == "always" {
+        .Some(.Always)
+    } else if raw == "never" || raw == "none" {
+        .Some(.Never)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_pane_headers_mode(raw: str) -> Option<typo.proto.PaneHeadersMode> {
+    if raw == "split" {
+        .Some(.Split)
     } else if raw == "always" {
         .Some(.Always)
     } else if raw == "never" || raw == "none" {
@@ -355,6 +369,8 @@ scrolloff = 3
 line_numbers = "absolute"
 # Top buffer tab bar visibility: "multiple" | "always" | "never"
 tab_bar = "multiple"
+# Pane title header bars: "split" | "always" | "never"
+pane_headers = "split"
 scroll_lines = 3
 # Column width used by `M-q` (fill-paragraph):
 fill_column = 80
@@ -488,6 +504,17 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 }
                 .None => {
                     base.invalid_tab_bar = .Some(tb.clone())
+                }
+            }
+        }
+        if ed.get_str("pane_headers") is .Some(phm) {
+            match parse_pane_headers_mode(phm) {
+                .Some(mode) => {
+                    base.pane_headers = mode
+                    base.invalid_pane_headers = .None
+                }
+                .None => {
+                    base.invalid_pane_headers = .Some(phm.clone())
                 }
             }
         }
@@ -967,6 +994,17 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         return match suggest_closest(bad_tb, valid_tb, 3) {
             .Some(hint) => .Some("Unknown tab_bar '${bad_tb}' — did you mean '${hint}'?")
             .None => .Some("Unknown tab_bar '${bad_tb}' (expected \"multiple\", \"always\", or \"never\")")
+        }
+    }
+
+    if config.invalid_pane_headers is .Some(bad_ph) {
+        let valid_ph: Vec<str> = []
+        valid_ph.push("split")
+        valid_ph.push("always")
+        valid_ph.push("never")
+        return match suggest_closest(bad_ph, valid_ph, 3) {
+            .Some(hint) => .Some("Unknown pane_headers '${bad_ph}' — did you mean '${hint}'?")
+            .None => .Some("Unknown pane_headers '${bad_ph}' (expected \"split\", \"always\", or \"never\")")
         }
     }
 
