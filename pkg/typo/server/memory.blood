@@ -432,7 +432,7 @@ priv fn apply_file_frecency_to_candidates(mut cands: Vec<PickerCandidate>, mem: 
 }
 
 priv fn record_pane_cursor_memory(mut s: Session, pidx: u64) {
-    if pidx >= s.layout.panes.len() {
+    if !s.config.remember_cursor || pidx >= s.layout.panes.len() {
         return
     }
     let bid = s.layout.panes[pidx].buffer_id

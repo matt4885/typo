@@ -143,6 +143,8 @@ pub struct EditorConfig {
     pub auto_complete_min_chars: u64 = 2
     pub persistent_undo: bool = true
     pub crash_recovery: bool = true
+    pub remember_cursor: bool = true
+    pub frecency_ranking: bool = true
     pub confirm_exit: bool = true
     pub confirm_kill_dirty: bool = true
     pub search_case: typo.core.SearchCaseMode = .Smart
@@ -633,6 +635,9 @@ auto_complete_min_chars = 2
 # Persist Zstd-compressed undo trees across restarts and write dirty crash-recovery snapshots:
 persistent_undo = true
 crash_recovery = true
+# Remember per-file cursor/scroll positions and rank frequent/recent files & commands higher in pickers:
+remember_cursor = true
+frecency_ranking = true
 # Require double-press confirmation when exiting or killing dirty buffers:
 confirm_exit = true
 confirm_kill_dirty = true
@@ -963,6 +968,12 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("crash_recovery") is .Some(cr) {
             base.crash_recovery = cr
+        }
+        if ed.get_bool("remember_cursor") is .Some(rc) {
+            base.remember_cursor = rc
+        }
+        if ed.get_bool("frecency_ranking") is .Some(fr) {
+            base.frecency_ranking = fr
         }
         if ed.get_bool("confirm_exit") is .Some(ce) {
             base.confirm_exit = ce

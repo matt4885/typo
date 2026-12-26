@@ -773,18 +773,22 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
                 typo.core.Buffer.from_file(new_id, norm_path, "")
             }
             s.buffers.push(move buf)
-            if s.memory.cursor_for(s.workspace_root, norm_path) is .Some(cm) {
-                s.ui.saved_views.insert(new_id.raw, SavedView {
-                    selections: typo.core.Selections.single(cm.offset)
-                    scroll_line: cm.scroll_line
-                    scroll_col: cm.scroll_col
-                })
+            if s.config.remember_cursor {
+                if s.memory.cursor_for(s.workspace_root, norm_path) is .Some(cm) {
+                    s.ui.saved_views.insert(new_id.raw, SavedView {
+                        selections: typo.core.Selections.single(cm.offset)
+                        scroll_line: cm.scroll_line
+                        scroll_col: cm.scroll_col
+                    })
+                }
             }
             new_id
         }
     }
 
-    s.memory.record_file(s.workspace_root, norm_path)
+    if s.config.frecency_ranking {
+        s.memory.record_file(s.workspace_root, norm_path)
+    }
     switch_active_pane_to_buffer(mut s, target_id)
     refresh_editorconfig_for_buffer(mut s, s.active_buffer_index())
     s.pending_keys.clear()

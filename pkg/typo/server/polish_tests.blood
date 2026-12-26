@@ -1334,3 +1334,33 @@ test "watch_ignore parses from config.toml and filters watcher events cleanly" {
         assert s.buffers[s.active_buffer_index()].rope.to_str() == "old\n"
     }
 }
+
+test "remember_cursor and frecency_ranking gate cursor restoration and picker frecency boosts" {
+    let cfg = parse_config_toml("[editor]\nremember_cursor = false\nfrecency_ranking = false\n")?
+    assert !cfg.remember_cursor
+    assert !cfg.frecency_ranking
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.txt", "hello world\nsecond line\n")?
+        std.sys.write_text("z.txt", "z file\n")?
+        let s = Session.new_with_config(move cfg)
+        // Seed memory with saved cursor at offset 12 and high frecency for z.txt
+        s.memory.record_cursor(".", "a.txt", 12, 1, 0)
+        s.memory.record_file(".", "z.txt")
+        s.memory.record_file(".", "z.txt")
+
+        // With remember_cursor = false, opening a.txt starts at offset 0 (not 12)
+        s.open_file("a.txt")?
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 0
+
+        // With frecency_ranking = false, C-x p f stays alphabetical (a.txt before z.txt)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("f")))
+        if s.snapshot().picker is .Some(p) {
+            assert p.rows[0].label == "a.txt"
+        } else {
+            assert false
+        }
+    }
+}
