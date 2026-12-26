@@ -16,10 +16,10 @@ priv struct TuiClientState {
     last_rows: u32
 }
 
-priv fn default_tui_run_config(title: str) -> tui.RunConfig {
+priv fn default_tui_run_config(title: str, mouse: bool) -> tui.RunConfig {
     tui.RunConfig {
         alt_screen: true
-        mouse: true
+        mouse: mouse
         kitty: true
         probes: true
         title: title.clone()
@@ -179,6 +179,12 @@ priv fn tui_poll_and_translate(
     let modal_open = frame.picker.is_some() || frame.prompt.is_some()
     let prev_visual = ui.mouse.visual_state()
     for ev in ui.events {
+        if !frame.mouse_enabled {
+            match ev {
+                terminal.Event.Mouse { .. } => continue
+                _ => {}
+            }
+        }
         let client_ev: Option<typo.proto.ClientEvent> = match ui.rt.route_event(ev) {
             .Some(ix) => match ui.rt.msg_at(ix) {
                 .Some(ui_msg) => ui.mouse.resolve_ui_msg(ui_msg, picker_scroll, now)

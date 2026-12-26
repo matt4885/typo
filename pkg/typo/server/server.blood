@@ -441,6 +441,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.use_tabs { 262139 } else { 0 })
         + (if s.config.transparent_bg { 16777213 } else { 0 })
         + (if s.config.show_prefix_hints { 33554393 } else { 0 })
+        + (if s.config.mouse { 50331653 } else { 0 })
         + (if s.config.auto_indent { 67108859 } else { 0 })
         + (if s.config.clipboard_sync { 134217689 } else { 0 })
         + (if s.config.auto_reload { 268435399 } else { 0 })

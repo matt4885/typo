@@ -342,6 +342,7 @@ pub struct ViewFrame {
     pub show_diagnostics_gutter: bool = false
     pub pane_headers: PaneHeadersMode = .Split
     pub cursor_shape: CursorShapeMode = .Block
+    pub mouse_enabled: bool = true
     pub cursorline: bool = true
     pub transparent_bg: bool = false
     pub whitespace: WhitespaceMode = .None

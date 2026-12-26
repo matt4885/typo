@@ -809,3 +809,22 @@ test "cursor_shape config parsing, typo validation, and live M-x cycling" {
         assert s.shared_fingerprint() != fp0
     }
 }
+
+test "mouse config setting parses cleanly, toggles live, and updates ViewFrame + fingerprint" {
+    let cfg = parse_config_toml("[editor]\nmouse = false\n")?
+    assert !cfg.mouse
+
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        assert s.config.mouse
+        assert s.snapshot().mouse_enabled
+        let fp0 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.mouse")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.mouse
+        assert !s.snapshot().mouse_enabled
+        assert s.shared_fingerprint() != fp0
+    }
+}

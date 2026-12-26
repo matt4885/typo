@@ -82,6 +82,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_pane_headers_mode(cfg.pane_headers))
     } else if cmd_name == "set.cursor-shape" {
         .Some(format_cursor_shape_mode(cfg.cursor_shape))
+    } else if cmd_name == "set.mouse" {
+        .Some(format_on_off(cfg.mouse))
     } else if cmd_name == "set.whitespace" {
         .Some(format_whitespace_mode(cfg.whitespace))
     } else if cmd_name == "set.transparent-bg" {
@@ -423,6 +425,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         doc: "Number of lines scrolled per mouse wheel tick in editor and terminal panes."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Mouse support"
+        toml_key: "mouse"
+        category: "Navigation"
+        current: format_on_off(cfg.mouse)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Enable terminal mouse clicks, drags, split resizing, and wheel scrolling (disable in config.toml for native terminal selection)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
         title: "Jump label alphabet"
         toml_key: "jump_label_alphabet"
         category: "Navigation"
@@ -663,6 +675,10 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
     } else if key == "show_prefix_hints" {
         s.config.show_prefix_hints = !s.config.show_prefix_hints
         s.message = if s.config.show_prefix_hints { "Prefix key hints enabled" } else { "Prefix key hints disabled" }
+        return true
+    } else if key == "mouse" {
+        s.config.mouse = !s.config.mouse
+        s.message = if s.config.mouse { "Mouse support enabled" } else { "Mouse support disabled" }
         return true
     } else if key == "cursorline" {
         s.config.cursorline = !s.config.cursorline
@@ -1023,6 +1039,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.cursor-shape" {
         let _ = toggle_or_cycle_setting(mut s, "cursor_shape")
+        return .Done
+    } else if name == "set.mouse" {
+        let _ = toggle_or_cycle_setting(mut s, "mouse")
         return .Done
     } else if name == "set.whitespace" {
         let _ = toggle_or_cycle_setting(mut s, "whitespace")

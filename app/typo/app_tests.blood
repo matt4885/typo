@@ -28,5 +28,7 @@ test "resolve_terminal_cursor_shape respects ViewFrame.cursor_shape and forces B
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
         let f2 = s.snapshot()
         assert resolve_terminal_cursor_shape(f2) == terminal.CursorShape.Bar
+        assert !default_tui_run_config("typo", false).mouse
+        assert default_tui_run_config("typo", true).mouse
     }
 }
