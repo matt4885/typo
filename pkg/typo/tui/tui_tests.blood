@@ -1596,3 +1596,45 @@ test "TestApp respects pane_headers = Always on single pane and Never on split p
     assert app_n.row(0).contains("right text")
     assert !app_n.row(0).contains("left.blood")
 }
+
+test "TestApp renders custom soft_wrap_indicator on continuation rows" {
+    let l1a: Vec<typo.proto.StyledSpan> = []
+    l1a.push(span("first part", .Normal))
+    let l1b: Vec<typo.proto.StyledSpan> = []
+    l1b.push(span("second part", .Normal))
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine { line_number: 1, is_continuation: false, gutter: .None, diag: .None, spans: move l1a })
+    lines.push(typo.proto.VisibleLine { line_number: 1, is_continuation: true, gutter: .None, diag: .None, spans: move l1b })
+
+    let f = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 40
+        rows: 4
+        line_numbers: .Absolute
+        show_git_gutter: false
+        soft_wrap_indicator: "» "
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: make_leaf_layout("wrap.txt", false, move lines)
+        status: typo.proto.StatusModel {
+            buffer_name: "wrap.txt"
+            dirty: false
+            mode_name: "fundamental"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 1 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app = tui.TestApp.new_mono<UiMsg>(40, 4)
+    let _ = app.draw { mut v => draw_frame(f, mut v) }
+    assert app.row(1).starts_with("   » second part")
+}

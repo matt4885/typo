@@ -808,6 +808,8 @@ priv struct LineRenderMeta {
     line_idx: u64
     line_end: u64
     trailing_ws_byte: u64
+    ws_space: str
+    ws_tab: str
     is_cursor_line: bool
     gutter: typo.proto.GutterMark
     diag_sev: typo.proto.DiagSeverity
@@ -912,7 +914,7 @@ priv fn emit_line_cluster(
                     push_styled_piece(mut spans, std.text.repeat(" ", count - 1), rest_kind, .Plain)
                 }
             } else if show_ws && vis_lo == 0 {
-                push_styled_piece(mut spans, "→", .Whitespace, .Plain)
+                push_styled_piece(mut spans, meta.ws_tab, .Whitespace, .Plain)
                 if count > 1 {
                     push_styled_piece(mut spans, std.text.repeat(" ", count - 1), .Normal, .Plain)
                 }
@@ -922,7 +924,7 @@ priv fn emit_line_cluster(
         }
     } else if col >= win_start {
         if show_ws && g == " " {
-            push_styled_piece(mut spans, "·", .Whitespace, .Plain)
+            push_styled_piece(mut spans, meta.ws_space, .Whitespace, .Plain)
         } else {
             push_styled_piece(mut spans, g, kind, tone)
         }
@@ -1244,6 +1246,8 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             line_idx: line_idx
             line_end: line_end
             trailing_ws_byte: line_end
+            ws_space: s.config.whitespace_space.clone()
+            ws_tab: s.config.whitespace_tab.clone()
             is_cursor_line: is_cur_line
             gutter: gutter
             diag_sev: diag_sev
@@ -1611,6 +1615,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         cursorline: s.config.cursorline
         transparent_bg: s.config.transparent_bg
         whitespace: s.config.whitespace
+        soft_wrap_indicator: s.config.soft_wrap_indicator.clone()
         theme_name: s.config.theme.clone()
         tabs: move tabs
         layout: move layout_view

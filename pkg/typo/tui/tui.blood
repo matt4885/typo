@@ -245,7 +245,7 @@ priv fn draw_visible_line_spans(
                 if next <= pos { break }
                 let g: view str = clean[pos..next]
                 let gw = std.text.grapheme_width(g)
-                let at_guide = hits_guide && col < line.indent_cols && col > 0 && col % tw == 0 && (g == " " || g == "·")
+                let at_guide = hits_guide && col < line.indent_cols && col > 0 && col % tw == 0 && (g == " " || sp.kind == .Whitespace)
                 let at_ruler = hits_ruler && col == ruler_col
                 if at_guide || at_ruler {
                     if pos > run_start {
@@ -342,6 +342,7 @@ priv fn draw_pane(
     show_git_gutter: bool,
     show_diagnostics_gutter: bool,
     cursorline: bool,
+    soft_wrap_indicator: str,
     palette: ThemePalette,
     visual: MouseVisualState,
     mut v: tui.View<UiMsg>,
@@ -493,8 +494,9 @@ priv fn draw_pane(
                     }
                     if gw_digits > 0 {
                         if line.is_continuation {
+                            let ind = if soft_wrap_indicator.is_empty() { "↪ " } else { soft_wrap_indicator }
                             v.text(
-                                "↪ ",
+                                ind,
                                 tui.TextOptions {
                                     width: .Fixed { cells: (gw_digits + 1).to_u16() }
                                     align: .End
@@ -560,6 +562,7 @@ priv fn draw_layout(
     show_git_gutter: bool,
     show_diagnostics_gutter: bool,
     cursorline: bool,
+    soft_wrap_indicator: str,
     palette: ThemePalette,
     visual: MouseVisualState,
     mut v: tui.View<UiMsg>,
@@ -575,6 +578,7 @@ priv fn draw_layout(
                 show_git_gutter,
                 show_diagnostics_gutter,
                 cursorline,
+                soft_wrap_indicator,
                 palette,
                 visual,
                 mut v,
@@ -636,6 +640,7 @@ priv fn draw_layout(
                                     show_git_gutter,
                                     show_diagnostics_gutter,
                                     cursorline,
+                                    soft_wrap_indicator,
                                     palette,
                                     visual,
                                     mut v,
@@ -696,6 +701,7 @@ priv fn draw_layout(
                                     show_git_gutter,
                                     show_diagnostics_gutter,
                                     cursorline,
+                                    soft_wrap_indicator,
                                     palette,
                                     visual,
                                     mut v,
@@ -1541,6 +1547,7 @@ pub fn draw_frame_with_mouse(
             frame.show_git_gutter,
             frame.show_diagnostics_gutter,
             frame.cursorline,
+            frame.soft_wrap_indicator,
             palette,
             visual,
             mut v,

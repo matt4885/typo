@@ -75,8 +75,11 @@ pub struct EditorConfig {
     pub diagnostics_gutter: bool = true
     pub soft_wrap: bool = false
     pub soft_wrap_at_fill_column: bool = false
+    pub soft_wrap_indicator: str = "↪ "
     pub whitespace: typo.proto.WhitespaceMode = .None
     pub invalid_whitespace: Option<str> = .None
+    pub whitespace_space: str = "·"
+    pub whitespace_tab: str = "→"
     pub transparent_bg: bool = false
     pub show_prefix_hints: bool = true
     pub auto_pairs: bool = true
@@ -405,8 +408,13 @@ diagnostics_gutter = true
 # Soft-wrap long lines at the pane width (or cap at fill_column) instead of scrolling horizontally:
 soft_wrap = false
 soft_wrap_at_fill_column = false
+# Gutter indicator shown on soft-wrapped continuation rows:
+# soft_wrap_indicator = "↪ "
 # Render visible whitespace markers (· for spaces, → for tabs): "none" | "trailing" | "all"
 whitespace = "none"
+# Customize visible whitespace glyphs (single-cell characters):
+# whitespace_space = "·"
+# whitespace_tab = "→"
 # Use the terminal's default/transparent background instead of the theme background:
 transparent_bg = false
 # Show the bottom-right floating key-hint popup on prefix chords (C-x, M-s, M-g, C-c):
@@ -581,6 +589,11 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         if ed.get_bool("soft_wrap_at_fill_column") is .Some(swfc) {
             base.soft_wrap_at_fill_column = swfc
         }
+        if ed.get_str("soft_wrap_indicator") is .Some(swi) {
+            if !swi.is_empty() && ui.tokens.str_width_with(swi, .Unicode) <= 4 {
+                base.soft_wrap_indicator = swi.clone()
+            }
+        }
         if ed.get_str("whitespace") is .Some(ws) {
             match parse_whitespace_mode(ws) {
                 .Some(mode) => {
@@ -589,6 +602,28 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 }
                 .None => {
                     base.invalid_whitespace = .Some(ws.clone())
+                }
+            }
+        }
+        if ed.get_str("whitespace_space") is .Some(wsp) {
+            if !wsp.is_empty() && ui.tokens.str_width_with(wsp, .Unicode) == 1 {
+                base.whitespace_space = wsp.clone()
+            }
+        }
+        if ed.get_str("whitespace_tab") is .Some(wtb) {
+            if !wtb.is_empty() && ui.tokens.str_width_with(wtb, .Unicode) == 1 {
+                base.whitespace_tab = wtb.clone()
+            }
+        }
+        if ed.get_table("whitespace_chars") is .Some(wsc) {
+            if wsc.get_str("space") is .Some(wsp) {
+                if !wsp.is_empty() && ui.tokens.str_width_with(wsp, .Unicode) == 1 {
+                    base.whitespace_space = wsp.clone()
+                }
+            }
+            if wsc.get_str("tab") is .Some(wtb) {
+                if !wtb.is_empty() && ui.tokens.str_width_with(wtb, .Unicode) == 1 {
+                    base.whitespace_tab = wtb.clone()
                 }
             }
         }

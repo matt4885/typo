@@ -346,6 +346,7 @@ pub struct ViewFrame {
     pub cursorline: bool = true
     pub transparent_bg: bool = false
     pub whitespace: WhitespaceMode = .None
+    pub soft_wrap_indicator: str = "↪ "
     pub theme_name: str
     pub tabs: Vec<BufferTab>
     pub layout: LayoutView

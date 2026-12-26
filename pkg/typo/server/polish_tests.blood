@@ -905,3 +905,38 @@ test "soft_wrap_at_fill_column caps wrapped width to fill_column (and works per-
         }
     }
 }
+
+test "soft_wrap_indicator and whitespace_chars (flat and [editor.whitespace_chars]) customize glyphs" {
+    let toml_text = r#"
+[editor]
+soft_wrap_indicator = "> "
+whitespace = "all"
+
+[editor.whitespace_chars]
+space = "."
+tab = ">"
+"#
+    let cfg = parse_config_toml(toml_text)?
+    assert cfg.soft_wrap_indicator == "> "
+    assert cfg.whitespace_space == "."
+    assert cfg.whitespace_tab == ">"
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("g.txt", " \ta\n")?
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 10 })
+        s.open_file("g.txt")?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let snap = s.snapshot()
+        assert snap.soft_wrap_indicator == "> "
+        if snap.layout is typo.proto.LayoutView.Leaf(pv) {
+            let ws_seen = ""
+            for sp in pv.lines[0].spans {
+                if sp.kind == .Whitespace { ws_seen.push(sp.text) }
+            }
+            assert ws_seen == ".>"
+        } else {
+            assert false
+        }
+    }
+}

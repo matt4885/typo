@@ -243,6 +243,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         doc: "When soft_wrap is enabled, cap wrap width to fill_column instead of the full pane width."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Soft wrap indicator"
+        toml_key: "soft_wrap_indicator"
+        category: "Appearance"
+        current: cfg.soft_wrap_indicator.clone()
+        default_val: "↪ "
+        values: "1-4 column string (empty = default)"
+        action: "Press Ret to edit indicator"
+        doc: "Gutter glyph shown on soft-wrapped continuation rows."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
         title: "Visible whitespace"
         toml_key: "whitespace"
         category: "Appearance"
@@ -251,6 +261,26 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "none | trailing | all"
         action: "Press Ret to cycle"
         doc: "Render subtle markers (· for spaces, → for tabs) on trailing whitespace or all whitespace."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Whitespace space glyph"
+        toml_key: "whitespace_space"
+        category: "Appearance"
+        current: cfg.whitespace_space.clone()
+        default_val: "·"
+        values: "1-column character (empty = default)"
+        action: "Press Ret to edit space glyph"
+        doc: "Glyph used to render visible spaces when whitespace is trailing or all."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Whitespace tab glyph"
+        toml_key: "whitespace_tab"
+        category: "Appearance"
+        current: cfg.whitespace_tab.clone()
+        default_val: "→"
+        values: "1-column character (empty = default)"
+        action: "Press Ret to edit tab glyph"
+        doc: "Glyph used to render visible tab stops when whitespace is trailing or all."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Cursorline highlight"
@@ -854,6 +884,12 @@ priv fn open_setting_prompt(mut s: Session, key: str) {
         ("Terminal shell (empty = $$SHELL): ", s.config.shell.clone())
     } else if key == "jump_label_alphabet" {
         ("Jump label alphabet (empty = default): ", s.config.jump_label_alphabet.clone())
+    } else if key == "soft_wrap_indicator" {
+        ("Soft wrap indicator (1-4 cols, empty = default): ", s.config.soft_wrap_indicator.clone())
+    } else if key == "whitespace_space" {
+        ("Whitespace space glyph (1 col, empty = default): ", s.config.whitespace_space.clone())
+    } else if key == "whitespace_tab" {
+        ("Whitespace tab glyph (1 col, empty = default): ", s.config.whitespace_tab.clone())
     } else {
         return
     }
@@ -985,6 +1021,36 @@ priv fn apply_setting_prompt_value(mut s: Session, key: str, raw: str) {
         } else {
             s.config.jump_label_alphabet = trimmed.clone()
             s.message = "Jump label alphabet updated (session only)"
+        }
+    } else if key == "soft_wrap_indicator" {
+        if raw.is_empty() {
+            s.config.soft_wrap_indicator = "↪ "
+            s.message = "Soft wrap indicator reset to default (session only)"
+        } else if ui.tokens.str_width_with(raw, .Unicode) <= 4 {
+            s.config.soft_wrap_indicator = raw.clone()
+            s.message = "Soft wrap indicator updated (session only)"
+        } else {
+            s.message = "Soft wrap indicator must be at most 4 display columns"
+        }
+    } else if key == "whitespace_space" {
+        if raw.is_empty() {
+            s.config.whitespace_space = "·"
+            s.message = "Whitespace space glyph reset to default (session only)"
+        } else if ui.tokens.str_width_with(raw, .Unicode) == 1 {
+            s.config.whitespace_space = raw.clone()
+            s.message = "Whitespace space glyph updated (session only)"
+        } else {
+            s.message = "Whitespace space glyph must be a single-column character"
+        }
+    } else if key == "whitespace_tab" {
+        if raw.is_empty() {
+            s.config.whitespace_tab = "→"
+            s.message = "Whitespace tab glyph reset to default (session only)"
+        } else if ui.tokens.str_width_with(raw, .Unicode) == 1 {
+            s.config.whitespace_tab = raw.clone()
+            s.message = "Whitespace tab glyph updated (session only)"
+        } else {
+            s.message = "Whitespace tab glyph must be a single-column character"
         }
     }
 }

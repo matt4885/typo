@@ -12,6 +12,7 @@ All notable changes to Typo are documented in this file.
     - `mouse` (`bool`, default `true`, `M-x set.mouse`) to enable or disable terminal mouse capture and event handling.
     - `match_brackets` (`bool`, default `true`, `M-x set.match-brackets`) to toggle matching `()`/`[]`/`{}` delimiter highlighting.
     - `soft_wrap_at_fill_column` (`bool`, default `false`, `M-x set.soft-wrap-at-fill-column`, also per-language in `[languages.<lang>]`) to cap soft-wrap width at `fill_column`.
+    - `soft_wrap_indicator` (`str`, default `"↪ "`) and `whitespace_space` / `whitespace_tab` (or `[editor.whitespace_chars]`, defaults `"·"` / `"→"`) to customize wrap and whitespace glyphs.
     - `tab_bar` (`"multiple"` | `"always"` | `"never"`, default `"multiple"`, `C-c t b`) to keep the top buffer tab bar visible even with 1 tab or hide it completely.
     - `whitespace` (`"none"` | `"trailing"` | `"all"`, default `"none"`, `C-c t s`) rendering subtle `·` space and `→` tab markers (`SpanKind.Whitespace`) while preserving `│` indent guides.
     - `transparent_bg` (`bool`, default `false`, `C-c t B`) to let the terminal's default/transparent background show through while keeping floating surfaces, cursorline, and statusline crisp.
