@@ -1279,3 +1279,35 @@ test "search_case (smart/sensitive/insensitive) and search_wrap_around control C
         assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 0
     }
 }
+
+test "picker_hidden, picker_respect_gitignore, and picker_ignore filter project files and grep" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("dist")?
+        std.sys.write_text(".gitignore", "ignored.log\n")?
+        std.sys.write_text(".env", "SECRET=1\n")?
+        std.sys.write_text("ignored.log", "log entry\n")?
+        std.sys.write_text("dist/bundle.min.js", "minified\n")?
+        std.sys.write_text("main.blood", "pub fn main() {}\n")?
+
+        let toml_text = r#"
+[editor]
+picker_hidden = false
+picker_respect_gitignore = true
+picker_ignore = ["dist", "*.min.js"]
+"#
+        let cfg = parse_config_toml(toml_text)?
+        let files1 = walk_workspace_files_with_options(".", cfg.picker_walk_options())
+        assert files1.contains("main.blood")
+        assert !files1.contains(".env")
+        assert !files1.contains("ignored.log")
+        assert !files1.contains("dist/bundle.min.js")
+
+        // Turning off gitignore and enabling hidden reveals .env and ignored.log while still excluding picker_ignore
+        cfg.picker_hidden = true
+        cfg.picker_respect_gitignore = false
+        let files2 = walk_workspace_files_with_options(".", cfg.picker_walk_options())
+        assert files2.contains(".env")
+        assert files2.contains("ignored.log")
+        assert !files2.contains("dist/bundle.min.js")
+    }
+}

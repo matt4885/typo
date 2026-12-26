@@ -148,6 +148,9 @@ pub struct EditorConfig {
     pub search_case: typo.core.SearchCaseMode = .Smart
     pub invalid_search_case: Option<str> = .None
     pub search_wrap_around: bool = true
+    pub picker_hidden: bool = true
+    pub picker_respect_gitignore: bool = true
+    pub picker_ignore: Vec<str> = []
     pub compile_command: str = ""
     pub shell: str = ""
     pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
@@ -299,6 +302,18 @@ pub fn EditorConfig.default_config() -> EditorConfig {
         tree_sitter_grammars: []
         language_overrides: []
         file_types: []
+    }
+}
+
+pub fn EditorConfig.picker_walk_options(config: EditorConfig) -> PickerWalkOptions {
+    let extra: Vec<str> = []
+    for pat in config.picker_ignore {
+        extra.push(pat.clone())
+    }
+    PickerWalkOptions {
+        include_hidden: config.picker_hidden
+        respect_gitignore: config.picker_respect_gitignore
+        extra_ignore: move extra
     }
 }
 
@@ -623,6 +638,11 @@ confirm_kill_dirty = true
 # Incremental search (C-s / C-r) case sensitivity ("smart" | "sensitive" | "insensitive") and wrap-around:
 search_case = "smart"
 search_wrap_around = true
+# File picker & project grep walking filters:
+picker_hidden = true
+picker_respect_gitignore = true
+# Extra directory/file glob patterns to exclude from C-x p f and M-s g:
+# picker_ignore = ["dist", "build", "*.min.js"]
 # Default command pre-filled by `M-x compile` (auto-detects blood/cargo/go/pytest/npm/make if empty):
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
@@ -960,6 +980,25 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("search_wrap_around") is .Some(swa) {
             base.search_wrap_around = swa
+        }
+        if ed.get_bool("picker_hidden") is .Some(phid) {
+            base.picker_hidden = phid
+        }
+        if ed.get_bool("picker_respect_gitignore") is .Some(prg) {
+            base.picker_respect_gitignore = prg
+        }
+        if ed.get_array("picker_ignore") is .Some(pi_arr) {
+            for item in pi_arr {
+                match item {
+                    toml.Value.Str { v } => {
+                        let pat = v.trim()
+                        if !pat.is_empty() {
+                            base.picker_ignore.push(move pat)
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         if ed.get_str("compile_command") is .Some(cc) {
             base.compile_command = cc.trim()

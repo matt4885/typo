@@ -165,6 +165,10 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_search_case_mode(cfg.search_case))
     } else if cmd_name == "set.search-wrap-around" {
         .Some(format_on_off(cfg.search_wrap_around))
+    } else if cmd_name == "set.picker-hidden" {
+        .Some(format_on_off(cfg.picker_hidden))
+    } else if cmd_name == "set.picker-gitignore" {
+        .Some(format_on_off(cfg.picker_respect_gitignore))
     } else {
         .None
     }
@@ -673,6 +677,26 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         action: "Press Ret to toggle"
         doc: "Wrap around buffer start/end when no further match is found during C-s / C-r."
     })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Picker: include hidden files"
+        toml_key: "picker_hidden"
+        category: "Navigation"
+        current: format_on_off(cfg.picker_hidden)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Include dotfiles and dot-directories in file pickers (C-x p f) and project grep (M-s g)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Picker: respect .gitignore"
+        toml_key: "picker_respect_gitignore"
+        category: "Navigation"
+        current: format_on_off(cfg.picker_respect_gitignore)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Filter files using workspace .gitignore rules in file pickers and project grep."
+    })
 
     // Tools & Persistence
     push_setting_candidate(mut out, SettingEntrySpec {
@@ -1153,6 +1177,16 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         s.config.search_wrap_around = !s.config.search_wrap_around
         s.message = if s.config.search_wrap_around { "Search wrap-around enabled" } else { "Search wrap-around disabled" }
         return true
+    } else if key == "picker_hidden" {
+        s.config.picker_hidden = !s.config.picker_hidden
+        s.cached_workspace_files = .None
+        s.message = if s.config.picker_hidden { "Picker hidden files enabled" } else { "Picker hidden files disabled" }
+        return true
+    } else if key == "picker_respect_gitignore" {
+        s.config.picker_respect_gitignore = !s.config.picker_respect_gitignore
+        s.cached_workspace_files = .None
+        s.message = if s.config.picker_respect_gitignore { "Picker .gitignore filtering enabled" } else { "Picker .gitignore filtering disabled" }
+        return true
     }
     false
 }
@@ -1565,6 +1599,12 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.search-wrap-around" {
         let _ = toggle_or_cycle_setting(mut s, "search_wrap_around")
+        return .Done
+    } else if name == "set.picker-hidden" {
+        let _ = toggle_or_cycle_setting(mut s, "picker_hidden")
+        return .Done
+    } else if name == "set.picker-gitignore" {
+        let _ = toggle_or_cycle_setting(mut s, "picker_respect_gitignore")
         return .Done
     }
     .NotHandled

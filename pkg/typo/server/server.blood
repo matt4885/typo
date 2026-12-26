@@ -1045,6 +1045,7 @@ priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
             apply_key_overrides(mut km, s.config)
             s.keymap = move km
             s.ast_ctx.reset_probed_grammars()
+            s.cached_workspace_files = .None
             refresh_all_editorconfigs(mut s)
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)

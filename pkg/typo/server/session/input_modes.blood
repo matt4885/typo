@@ -286,7 +286,7 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     if s.async_picker_enabled {
                         queue_async_project_grep(mut s, mut p)
                     } else {
-                        p.refresh_project_grep(s.workspace_root)
+                        p.refresh_project_grep_with_options(s.workspace_root, s.config.picker_walk_options())
                     }
                 } else {
                     p.refilter()

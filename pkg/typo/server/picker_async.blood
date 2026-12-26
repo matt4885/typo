@@ -2,8 +2,8 @@ namespace typo.server
 
 /// Requests sent from a `Session` (or `DaemonHub`) to the background picker search actor.
 pub enum PickerSearchReq {
-    IndexWorkspace { req_id: u64, root: str }
-    GrepWorkspace { req_id: u64, root: str, query: str, files_hint: Option<Vec<str>> }
+    IndexWorkspace { req_id: u64, root: str, options: PickerWalkOptions = PickerWalkOptions {} }
+    GrepWorkspace { req_id: u64, root: str, query: str, files_hint: Option<Vec<str>>, options: PickerWalkOptions = PickerWalkOptions {} }
     Cancel { req_id: u64 }
     Shutdown
 }
@@ -186,8 +186,8 @@ priv fn execute_picker_job(
         return
     }
     match move job.req {
-        PickerSearchReq.IndexWorkspace { req_id, root } => {
-            if walk_workspace_files_cancellable(root, tok, ASYNC_MAX_WALK_FILES) is .Some(files) {
+        PickerSearchReq.IndexWorkspace { req_id, root, options } => {
+            if walk_workspace_files_cancellable_with_options(root, tok, ASYNC_MAX_WALK_FILES, options) is .Some(files) {
                 if !tok.is_cancelled() {
                     let _ = done_tx.try_send(PickerSearchEvent.WorkspaceIndexed {
                         req_id: req_id
@@ -196,7 +196,7 @@ priv fn execute_picker_job(
                 }
             }
         }
-        PickerSearchReq.GrepWorkspace { req_id, root, query, files_hint } => {
+        PickerSearchReq.GrepWorkspace { req_id, root, query, files_hint, options } => {
             if query.is_empty() {
                 if !tok.is_cancelled() {
                     let _ = done_tx.try_send(PickerSearchEvent.GrepResults {
@@ -209,7 +209,7 @@ priv fn execute_picker_job(
             }
             let files_opt: Option<Vec<str>> = match move files_hint {
                 .Some(hint) => .Some(move hint)
-                .None => walk_workspace_files_cancellable(root, tok, ASYNC_MAX_WALK_FILES)
+                .None => walk_workspace_files_cancellable_with_options(root, tok, ASYNC_MAX_WALK_FILES, options)
             }
             let files = match move files_opt {
                 .Some(f) => f

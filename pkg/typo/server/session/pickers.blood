@@ -90,6 +90,7 @@ priv fn queue_async_project_grep(mut s: Session, mut p: PickerState) {
         root: s.workspace_root.clone()
         query: p.query.clone()
         files_hint: move hint
+        options: s.config.picker_walk_options()
     })
 }
 
@@ -235,6 +236,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
         s.picker_outbox.push(PickerSearchReq.IndexWorkspace {
             req_id: rid
             root: s.workspace_root.clone()
+            options: s.config.picker_walk_options()
         })
         let (cands, display_title): (Vec<PickerCandidate>, str) = match s.cached_workspace_files {
             .Some(cached) => {
@@ -266,7 +268,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
         refresh_picker_disk_preview(mut s)
         return
     }
-    let files = walk_workspace_files(s.workspace_root)
+    let files = walk_workspace_files_with_options(s.workspace_root, s.config.picker_walk_options())
     let cands = build_file_picker_candidates(s.workspace_root, files)
     apply_file_frecency_to_candidates(mut cands, s.memory, s.workspace_root)
     let p = PickerState {

@@ -118,6 +118,25 @@ pub struct PickerState {
     pub cached_preview_text: Option<str> = .None
 }
 
+pub struct PickerWalkOptions {
+    pub include_hidden: bool = true
+    pub respect_gitignore: bool = true
+    pub extra_ignore: Vec<str> = []
+}
+
+priv fn matches_extra_ignore(name: str, rel: str, patterns: Vec<str>) -> bool {
+    for pat in patterns {
+        if pat.contains("/") {
+            if wildcard_match(pat, rel) {
+                return true
+            }
+        } else if wildcard_match(pat, name) || wildcard_match(pat, rel) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn should_skip_dir_default(name: str) -> bool {
     name == ".git"
         || name == ".blood"
@@ -132,6 +151,7 @@ priv fn walk_dir_impl(
     depth: u64,
     max_depth: u64,
     max_files: u64,
+    opts: PickerWalkOptions,
     mut ig: walk.Ignore,
     mut out: Vec<str>,
     mut cancelled: bool,
@@ -145,15 +165,17 @@ priv fn walk_dir_impl(
         return
     }
     let mark = ig.mark()
-    let gi_path = if dir == "." { ".gitignore" } else { "${dir}/.gitignore" }
-    if (std.sys.Fs.exists(gi_path) ?? false) {
-        let gi_opt: Option<str> = try {
-            .Some(std.sys.Fs.read_text(gi_path)?)
-        } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => .None
-        }
-        if gi_opt is .Some(gi_text) {
-            ig.add(prefix, gi_text)
+    if opts.respect_gitignore {
+        let gi_path = if dir == "." { ".gitignore" } else { "${dir}/.gitignore" }
+        if (std.sys.Fs.exists(gi_path) ?? false) {
+            let gi_opt: Option<str> = try {
+                .Some(std.sys.Fs.read_text(gi_path)?)
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => .None
+            }
+            if gi_opt is .Some(gi_text) {
+                ig.add(prefix, gi_text)
+            }
         }
     }
 
@@ -174,23 +196,31 @@ priv fn walk_dir_impl(
         if cancelled || out.len() >= max_files {
             break
         }
+        if !opts.include_hidden && entry.name.starts_with(".") {
+            continue
+        }
         let rel = if prefix.is_empty() {
             entry.name.clone()
         } else {
             "${prefix}/${entry.name}"
         }
+        if matches_extra_ignore(entry.name, rel, opts.extra_ignore) {
+            continue
+        }
         match entry.kind {
             std.sys.FileKind.Dir => {
-                if !should_skip_dir_default(entry.name) && !ig.ignored(rel, .Dir) {
+                let gi_skip = opts.respect_gitignore && ig.ignored(rel, .Dir)
+                if !should_skip_dir_default(entry.name) && !gi_skip {
                     let sub_dir = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
-                    walk_dir_impl(sub_dir, rel, depth + 1, max_depth, max_files, mut ig, mut out, mut cancelled, is_cancelled)
+                    walk_dir_impl(sub_dir, rel, depth + 1, max_depth, max_files, opts, mut ig, mut out, mut cancelled, is_cancelled)
                     if cancelled {
                         break
                     }
                 }
             }
             std.sys.FileKind.File => {
-                if !ig.ignored(rel, .File) {
+                let gi_skip = opts.respect_gitignore && ig.ignored(rel, .File)
+                if !gi_skip {
                     out.push(move rel)
                 }
             }
@@ -200,21 +230,26 @@ priv fn walk_dir_impl(
     ig.rewind(mark)
 }
 
-pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+pub fn walk_workspace_files_with_options(root: str, options: PickerWalkOptions) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let ig = walk.Ignore.empty()
     let cancelled = false
-    walk_dir_impl(root, "", 0, 12, MAX_WALK_FILES, mut ig, mut out, mut cancelled) { false }
+    walk_dir_impl(root, "", 0, 12, MAX_WALK_FILES, options, mut ig, mut out, mut cancelled) { false }
     out.sort()
     out
 }
 
+pub fn walk_workspace_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    walk_workspace_files_with_options(root, PickerWalkOptions {})
+}
+
 /// `.gitignore`-aware workspace file walker that periodically checks `token.is_cancelled()`,
 /// returning `.None` promptly on cancellation and deterministically sorted paths on completion.
-pub fn walk_workspace_files_cancellable(
+pub fn walk_workspace_files_cancellable_with_options(
     root: str,
     token: std.tasks.CancelToken,
     max_files: u64,
+    options: PickerWalkOptions,
 ) -> Option<Vec<str>> needs { std.sys.Fs, std.tasks.Tasks } {
     if token.is_cancelled() {
         return .None
@@ -222,7 +257,7 @@ pub fn walk_workspace_files_cancellable(
     let out: Vec<str> = []
     let ig = walk.Ignore.empty()
     let cancelled = false
-    walk_dir_impl(root, "", 0, 16, max_files, mut ig, mut out, mut cancelled) { token.is_cancelled() }
+    walk_dir_impl(root, "", 0, 16, max_files, options, mut ig, mut out, mut cancelled) { token.is_cancelled() }
     if cancelled || token.is_cancelled() {
         return .None
     }
@@ -231,6 +266,14 @@ pub fn walk_workspace_files_cancellable(
         return .None
     }
     .Some(move out)
+}
+
+pub fn walk_workspace_files_cancellable(
+    root: str,
+    token: std.tasks.CancelToken,
+    max_files: u64,
+) -> Option<Vec<str>> needs { std.sys.Fs, std.tasks.Tasks } {
+    walk_workspace_files_cancellable_with_options(root, token, max_files, PickerWalkOptions {})
 }
 
 priv fn contains_fold(line: str, needle: str) -> bool {
@@ -367,7 +410,7 @@ pub fn PickerState.refilter(mut p: PickerState) {
     p.scroll_offset = 0
 }
 
-pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { std.sys.Fs } {
+pub fn PickerState.refresh_project_grep_with_options(mut p: PickerState, root: str, options: PickerWalkOptions) needs { std.sys.Fs } {
     p.candidates.clear()
     p.filtered.clear()
     p.selected = 0
@@ -375,7 +418,7 @@ pub fn PickerState.refresh_project_grep(mut p: PickerState, root: str) needs { s
     if p.query.is_empty() {
         return
     }
-    let files = walk_workspace_files(root)
+    let files = walk_workspace_files_with_options(root, options)
     let compiled: Option<regex.Matcher> = try {
         .Some(regex.Matcher.compile(p.query, regex.CompileOptions {})?)
     } catch {
