@@ -12,7 +12,7 @@ priv fn kill_current_buffer(mut s: Session) {
         log_message(mut s, "Cannot kill *messages*")
         return
     }
-    if s.buffers[bidx].is_dirty() && !s.ui.confirm_kill_pending {
+    if s.config.confirm_kill_dirty && s.buffers[bidx].is_dirty() && !s.ui.confirm_kill_pending {
         s.ui.confirm_kill_pending = true
         s.message = "Buffer ${doomed_name} has unsaved changes — press C-x k again to force kill"
         return
@@ -914,7 +914,7 @@ priv fn dispatch_lifecycle_command(
             return .Done
         }
         let dirty_count = count_dirty_buffers(s)
-        if dirty_count > 0 && !s.ui.confirm_exit_pending {
+        if s.config.confirm_exit && dirty_count > 0 && !s.ui.confirm_exit_pending {
             s.ui.confirm_exit_pending = true
             s.message = "Unsaved changes in ${dirty_count} buffer(s) — press C-x C-c again to quit, or C-x s to save all"
             return .Done

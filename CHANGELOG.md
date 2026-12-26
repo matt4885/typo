@@ -20,6 +20,7 @@ All notable changes to Typo are documented in this file.
     - `lsp_enabled` (`bool`, default `true`, `M-x set.lsp-enabled`) global kill switch for all language server features.
     - `lsp_debounce_ms` (`u64`, default `150`, range `20..2000`, `M-x set.lsp-debounce-ms`) to configure the idle debounce timer for LSP `didChange` and Git gutter refreshes.
     - `default_line_ending` (`"lf"` | `"crlf"`, default `"lf"`, `M-x set.default-line-ending`, also per-language in `[languages.<lang>]`) for new buffers while preserving existing files' EOLs.
+    - `confirm_exit` and `confirm_kill_dirty` (`bool`, default `true`, `M-x set.confirm-exit` / `set.confirm-kill-dirty`) to configure double-press confirmation on unsaved buffers.
     - `tab_bar` (`"multiple"` | `"always"` | `"never"`, default `"multiple"`, `C-c t b`) to keep the top buffer tab bar visible even with 1 tab or hide it completely.
     - `whitespace` (`"none"` | `"trailing"` | `"all"`, default `"none"`, `C-c t s`) rendering subtle `·` space and `→` tab markers (`SpanKind.Whitespace`) while preserving `│` indent guides.
     - `transparent_bg` (`bool`, default `false`, `C-c t B`) to let the terminal's default/transparent background show through while keeping floating surfaces, cursorline, and statusline crisp.

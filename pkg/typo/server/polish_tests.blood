@@ -1143,3 +1143,29 @@ test "default_line_ending configures CRLF/LF for new buffers while preserving ex
         assert std.sys.Fs.read_text("unix.txt")? == "a\nb\n"
     }
 }
+
+test "confirm_exit and confirm_kill_dirty disable double-press guards when set to false" {
+    let cfg = parse_config_toml("[editor]\nconfirm_exit = false\nconfirm_kill_dirty = false\n")?
+    assert !cfg.confirm_exit
+    assert !cfg.confirm_kill_dirty
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("d1.txt", "abc\n")?
+        let s = Session.new_with_config(move cfg)
+        s.open_file("d1.txt")?
+        polish_type_ascii(mut s, "x")
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+
+        // Single C-x k kills dirty buffer immediately when confirm_kill_dirty = false
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("k")))
+        assert s.buffers.len() == 2
+
+        // Dirty *scratch*, single C-x C-c exits immediately when confirm_exit = false
+        polish_type_ascii(mut s, "dirty")
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        assert s.closed
+    }
+}

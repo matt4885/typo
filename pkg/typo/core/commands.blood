@@ -211,6 +211,8 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "set.auto-indent", title: "Toggle auto-indent on newline", doc: "Enable or disable smart automatic indentation when pressing Enter", category: "Settings" })
     out.push(CommandInfo { name: "set.clipboard-sync", title: "Toggle system clipboard sync", doc: "Enable or disable OSC 52 copying of kill-ring text to the system clipboard", category: "Settings" })
     out.push(CommandInfo { name: "set.auto-reload", title: "Toggle auto-reload on disk change", doc: "Automatically reload unmodified buffers when changed externally on disk", category: "Settings" })
+    out.push(CommandInfo { name: "set.confirm-exit", title: "Toggle confirm exit with unsaved buffers", doc: "Require pressing C-x C-c twice when exiting with unsaved buffers", category: "Settings" })
+    out.push(CommandInfo { name: "set.confirm-kill-dirty", title: "Toggle confirm killing dirty buffer", doc: "Require pressing C-x k twice when killing a buffer with unsaved changes", category: "Settings" })
     out.push(CommandInfo { name: "set.trim-trailing-whitespace", title: "Toggle trim whitespace on save", doc: "Strip trailing spaces and tabs automatically whenever saving a buffer", category: "Settings" })
     out.push(CommandInfo { name: "set.insert-final-newline", title: "Toggle final newline on save", doc: "Ensure non-empty buffers end with a trailing newline on save", category: "Settings" })
     out.push(CommandInfo { name: "set.default-line-ending", title: "Toggle default line ending", doc: "Toggle default line ending for new buffers between LF and CRLF", category: "Settings" })

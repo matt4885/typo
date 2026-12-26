@@ -137,6 +137,8 @@ pub struct EditorConfig {
     pub auto_complete_min_chars: u64 = 2
     pub persistent_undo: bool = true
     pub crash_recovery: bool = true
+    pub confirm_exit: bool = true
+    pub confirm_kill_dirty: bool = true
     pub compile_command: str = ""
     pub shell: str = ""
     pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
@@ -507,6 +509,9 @@ auto_complete_min_chars = 2
 # Persist Zstd-compressed undo trees across restarts and write dirty crash-recovery snapshots:
 persistent_undo = true
 crash_recovery = true
+# Require double-press confirmation when exiting or killing dirty buffers:
+confirm_exit = true
+confirm_kill_dirty = true
 # Default command pre-filled by `M-x compile` (auto-detects blood/cargo/go/pytest/npm/make if empty):
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
@@ -816,6 +821,12 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("crash_recovery") is .Some(cr) {
             base.crash_recovery = cr
+        }
+        if ed.get_bool("confirm_exit") is .Some(ce) {
+            base.confirm_exit = ce
+        }
+        if ed.get_bool("confirm_kill_dirty") is .Some(ckd) {
+            base.confirm_kill_dirty = ckd
         }
         if ed.get_str("compile_command") is .Some(cc) {
             base.compile_command = cc.trim()
