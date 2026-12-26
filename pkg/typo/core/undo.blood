@@ -173,3 +173,256 @@ pub fn UndoTree.redo(mut tree: UndoTree, mut rope: Rope) -> Option<Selections> f
     tree.current = next_idx
     .Some(move restored)
 }
+
+pub struct UndoTreeEntry {
+    pub node_id: u64
+    pub depth: u64
+    pub is_current: bool
+    pub is_saved: bool
+    pub child_count: u64
+    pub tree_prefix: str
+    pub summary: str
+}
+
+priv fn sanitize_undo_snippet(s: str, max_chars: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(max_chars + 4)
+    let count: u64 = 0
+    for ch in s.chars() {
+        if count >= max_chars {
+            out.push_str("…")
+            break
+        }
+        if ch == 10u32 {
+            out.push_str("\\n")
+        } else if ch == 13u32 {
+            // skip CR
+        } else if ch == 9u32 {
+            out.push_str("\\t")
+        } else if ch >= 32u32 {
+            let tmp = std.text.from_scalar(ch)
+            out.push_str(tmp)
+        }
+        count = count + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn summarize_undo_node(node: UndoNode, node_id: u64) -> str {
+    if node_id == 0 {
+        return "Initial state"
+    }
+    let ins_bytes: u64 = 0
+    let del_bytes: u64 = 0
+    let first_ins = ""
+    for e in node.forward.edits {
+        if e.end > e.start {
+            del_bytes = del_bytes + (e.end - e.start)
+        }
+        if !e.inserted.is_empty() {
+            if first_ins.is_empty() {
+                first_ins = sanitize_undo_snippet(e.inserted, 24)
+            }
+            ins_bytes = ins_bytes + e.inserted.len()
+        }
+    }
+    let kind_tag = match node.group {
+        EditGroup.Typing => "type"
+        EditGroup.Delete => "del"
+        EditGroup.Command => "cmd"
+    }
+    if ins_bytes > 0 && del_bytes == 0 {
+        "+${ins_bytes}B \"${first_ins}\" (${kind_tag})"
+    } else if del_bytes > 0 && ins_bytes == 0 {
+        "-${del_bytes}B (${kind_tag})"
+    } else if ins_bytes > 0 && del_bytes > 0 {
+        "-${del_bytes}B/+${ins_bytes}B \"${first_ins}\" (${kind_tag})"
+    } else {
+        "Edit #${node_id} (${kind_tag})"
+    }
+}
+
+priv fn collect_undo_entries_dfs(
+    tree: UndoTree,
+    node_id: u64,
+    depth: u64,
+    prefix: str,
+    is_last: bool,
+    mut out: Vec<UndoTreeEntry>,
+) {
+    if node_id >= tree.nodes.len() {
+        return
+    }
+    let node = tree.nodes[node_id]
+    let connector = if depth == 0 {
+        ""
+    } else if is_last {
+        "└─ "
+    } else {
+        "├─ "
+    }
+    let tree_prefix = "${prefix}${connector}"
+    out.push(UndoTreeEntry {
+        node_id: node_id
+        depth: depth
+        is_current: node_id == tree.current
+        is_saved: node_id == tree.saved_node
+        child_count: node.children.len()
+        tree_prefix: move tree_prefix
+        summary: summarize_undo_node(node, node_id)
+    })
+    let child_prefix = if depth == 0 {
+        ""
+    } else if is_last {
+        "${prefix}   "
+    } else {
+        "${prefix}│  "
+    }
+    let n_children = node.children.len()
+    let i: u64 = 0
+    while i < n_children {
+        let cid = node.children[i]
+        collect_undo_entries_dfs(tree, cid, depth + 1, child_prefix, i + 1 == n_children, mut out)
+        i = i + 1
+    }
+}
+
+/// Produce a flattened DFS tree view of every node in `UndoTree` (including alternate redo branches).
+pub fn UndoTree.describe_entries(tree: UndoTree) -> Vec<UndoTreeEntry> {
+    let out: Vec<UndoTreeEntry> = []
+    if !tree.nodes.is_empty() {
+        collect_undo_entries_dfs(tree, 0, 0, "", true, mut out)
+    }
+    out
+}
+
+/// Compute `(undo_steps_up, redo_steps_down)` from `from_id` to `to_id` via their lowest common ancestor.
+pub fn UndoTree.path_between(tree: UndoTree, from_id: u64, to_id: u64) -> Option<(Vec<u64>, Vec<u64>)> {
+    let n = tree.nodes.len()
+    if from_id >= n || to_id >= n {
+        return .None
+    }
+    let from_anc: Vec<u64> = []
+    let cur = from_id
+    let guard: u64 = 0
+    loop {
+        from_anc.push(cur)
+        match tree.nodes[cur].parent {
+            .Some(p) => {
+                cur = p
+                guard = guard + 1
+                if guard > n {
+                    return .None
+                }
+            }
+            .None => break
+        }
+    }
+    let to_anc: Vec<u64> = []
+    cur = to_id
+    guard = 0
+    loop {
+        to_anc.push(cur)
+        match tree.nodes[cur].parent {
+            .Some(p) => {
+                cur = p
+                guard = guard + 1
+                if guard > n {
+                    return .None
+                }
+            }
+            .None => break
+        }
+    }
+    // Walk from root down to find lowest common ancestor
+    let fi = from_anc.len()
+    let ti = to_anc.len()
+    while fi > 0 && ti > 0 && from_anc[fi - 1] == to_anc[ti - 1] {
+        fi = fi - 1
+        ti = ti - 1
+    }
+    // Undo nodes from `from_id` up to (excluding) LCA
+    let undo_nodes: Vec<u64> = []
+    let i: u64 = 0
+    while i < fi {
+        undo_nodes.push(from_anc[i])
+        i = i + 1
+    }
+    // Redo nodes from (excluding) LCA down to `to_id`
+    let redo_nodes: Vec<u64> = []
+    let j = ti
+    while j > 0 {
+        j = j - 1
+        redo_nodes.push(to_anc[j])
+    }
+    .Some((move undo_nodes, move redo_nodes))
+}
+
+/// Jump `tree` and `rope` directly to any `target_id` across branches via LCA traversal,
+/// updating `last_child` along the target branch so subsequent redo follows it.
+pub fn UndoTree.jump_to(mut tree: UndoTree, target_id: u64, mut rope: Rope) -> Option<Selections> fails { Error } {
+    if target_id >= tree.nodes.len() {
+        return .None
+    }
+    if target_id == tree.current {
+        return .Some(tree.nodes[target_id].after_sels.clone_sels())
+    }
+    let path = match tree.path_between(tree.current, target_id) {
+        .Some(p) => p
+        .None => return .None
+    }
+    let restored: Option<Selections> = .None
+    for uid in path.0 {
+        let _ = rope.apply_changeset(tree.nodes[uid].inverse)?
+        restored = .Some(tree.nodes[uid].before_sels.clone_sels())
+    }
+    for rid in path.1 {
+        let _ = rope.apply_changeset(tree.nodes[rid].forward)?
+        if tree.nodes[rid].parent is .Some(p) {
+            tree.nodes[p].last_child = .Some(rid)
+        }
+        restored = .Some(tree.nodes[rid].after_sels.clone_sels())
+    }
+    tree.current = target_id
+    match move restored {
+        .Some(sels) => .Some(move sels)
+        .None => .Some(tree.nodes[target_id].after_sels.clone_sels())
+    }
+}
+
+/// Reconstruct the buffer text at `target_id` on a temporary scratch rope (bounded by `max_bytes`)
+/// without mutating `tree` or the live buffer.
+pub fn UndoTree.preview_text_at(tree: UndoTree, current_rope: Rope, target_id: u64, max_bytes: u64) -> Option<str> {
+    if target_id >= tree.nodes.len() || current_rope.byte_len() > max_bytes {
+        return .None
+    }
+    if target_id == tree.current {
+        return .Some(current_rope.to_str())
+    }
+    let path = match tree.path_between(tree.current, target_id) {
+        .Some(p) => p
+        .None => return .None
+    }
+    let scratch = Rope.from_str(current_rope.to_str())
+    let ok = try {
+        for uid in path.0 {
+            let _ = scratch.apply_changeset(tree.nodes[uid].inverse)?
+            if scratch.byte_len() > max_bytes {
+                return .None
+            }
+        }
+        for rid in path.1 {
+            let _ = scratch.apply_changeset(tree.nodes[rid].forward)?
+            if scratch.byte_len() > max_bytes {
+                return .None
+            }
+        }
+        true
+    } catch {
+        Error.OutOfBounds { .. }
+        | Error.InvalidRange { .. }
+        | Error.InvalidCharBoundary { .. }
+        | Error.UnsortedEdits
+        | Error.OverlappingEdits => false
+    }
+    if ok { .Some(scratch.to_str()) } else { .None }
+}

@@ -24,6 +24,8 @@ priv enum PromptKind {
     ShellPipe
     ShellInsert
     SetSetting
+    KeepMatching
+    DropMatching
 }
 
 @derive(Copy, Eq)
@@ -93,6 +95,9 @@ priv struct ClientUiState {
     macro_playing: bool
     macro_repeat_e_armed: bool
     jump_stack: Vec<JumpMark>
+    jump_forward_stack: Vec<JumpMark>
+    describe_key_mode: bool
+    describe_key_trail: Vec<typo.core.KeyEvent>
     ast_selection_stacks: Map<u64, Vec<typo.core.Selections>>
     saved_views: Map<u64, SavedView>
     confirm_exit_pending: bool
@@ -123,6 +128,9 @@ priv fn ClientUiState.new() -> ClientUiState {
         macro_playing: false
         macro_repeat_e_armed: false
         jump_stack: []
+        jump_forward_stack: []
+        describe_key_mode: false
+        describe_key_trail: []
         ast_selection_stacks: Map.new<u64, Vec<typo.core.Selections>>()
         saved_views: Map.new<u64, SavedView>()
         confirm_exit_pending: false
@@ -345,6 +353,8 @@ priv fn dismiss_transient_modes(mut s: Session) {
     s.ui.prompt = .None
     s.ui.jump = .None
     s.ui.pending_op = .None
+    s.ui.describe_key_mode = false
+    s.ui.describe_key_trail.clear()
     s.ui.confirm_exit_pending = false
     s.ui.confirm_kill_pending = false
     s.ui.confirm_overwrite_pending = false
@@ -806,7 +816,176 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     s.rev = typo.core.Revision.next(s.rev)
 }
 
-priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) -> u64 {
+pub struct FileTargetSpec {
+    pub path: str
+    pub line: Option<u64> = .None
+    pub col: Option<u64> = .None
+}
+
+priv fn parse_positive_u64(raw: str) -> Option<u64> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(t)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None
+    }
+    match parsed {
+        .Some(n) => if n > 0 { .Some(n) } else { .None }
+        .None => .None
+    }
+}
+
+priv fn find_last_colon(s: str) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i = i - 1
+        if s.byte(i) == 58u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parse a CLI or open-file argument supporting `file:line` and `file:line:col` syntax
+/// (without breaking literal filenames containing colons if the full path already exists).
+pub fn parse_file_target(arg: str, literal_exists: bool) -> FileTargetSpec {
+    if literal_exists || arg.is_empty() {
+        return FileTargetSpec { path: arg.clone() }
+    }
+    let c1 = match find_last_colon(arg) {
+        .Some(pos) => pos
+        .None => return FileTargetSpec { path: arg.clone() }
+    }
+    let tail1 = typo.core.slice_str(arg, c1 + 1, arg.len())
+    let n1 = match parse_positive_u64(tail1) {
+        .Some(v) => v
+        .None => return FileTargetSpec { path: arg.clone() }
+    }
+    let head1 = typo.core.slice_str(arg, 0, c1)
+    if head1.is_empty() {
+        return FileTargetSpec { path: arg.clone() }
+    }
+    if find_last_colon(head1) is .Some(c2) {
+        let tail2 = typo.core.slice_str(head1, c2 + 1, head1.len())
+        let head2 = typo.core.slice_str(head1, 0, c2)
+        if !head2.is_empty() {
+            if parse_positive_u64(tail2) is .Some(line_num) {
+                return FileTargetSpec { path: move head2, line: .Some(line_num), col: .Some(n1) }
+            }
+        }
+    }
+    FileTargetSpec { path: move head1, line: .Some(n1), col: .None }
+}
+
+/// Open a file and optionally jump to 1-based `line` and 1-based `col`.
+pub fn Session.open_file_at(
+    mut s: Session,
+    path: str,
+    line: Option<u64>,
+    col: Option<u64>,
+) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    s.open_file(path)?
+    if line is .Some(line_no) {
+        let _ = jump_active_pane_to_line_col(mut s, line_no, col ?? 1)
+    }
+}
+
+/// Switch `workspace_root` to `dir_path`, reload project config & Git state, and optionally
+/// immediately pop open the Project Files picker (`C-x p f`).
+pub fn Session.open_directory(mut s: Session, dir_path: str, open_picker: bool) -> bool needs { std.sys.Fs } {
+    let norm = std.path.normalize(dir_path)
+    let is_dir = try {
+        std.sys.Fs.stat(norm)?.kind == .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !is_dir {
+        return false
+    }
+    s.workspace_root = norm.clone()
+    s.watch_root = norm.clone()
+    s.cached_workspace_files = .None
+    if !s.user_config_path.is_empty() {
+        let cfg_res = load_layered_config(s.user_config_path, s.workspace_root)
+        s.config = move cfg_res.config
+        let km = typo.core.default_emacs_keymap()
+        apply_extension_keybindings(mut km, s.extensions)
+        apply_key_overrides(mut km, s.config)
+        s.keymap = move km
+    }
+    s.git_ctx.refresh(s.workspace_root)
+    refresh_all_editorconfigs(mut s)
+    refresh_visible_git_diffs(mut s)
+    if open_picker {
+        open_file_picker(mut s, .ProjectFiles, "Project Files (C-x p f)")
+    }
+    log_message(mut s, "Opened directory ${norm}")
+    s.rev = typo.core.Revision.next(s.rev)
+    true
+}
+
+/// Open piped stdin content in a new `*stdin*` buffer and focus it.
+pub fn Session.open_stdin_buffer(mut s: Session, content: str) {
+    let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+    s.next_buffer_id = s.next_buffer_id + 1
+    let buf = typo.core.Buffer {
+        id: new_id
+        name: "*stdin*"
+        path: .None
+        rope: typo.core.Rope.from_str(content)
+        undo: typo.core.UndoTree.new()
+        rev: typo.core.Revision.zero()
+        read_only: false
+    }
+    s.buffers.push(move buf)
+    switch_active_pane_to_buffer(mut s, new_id)
+    sync_pane_dimensions(mut s)
+    ensure_cursor_visible(mut s)
+    log_message(mut s, "Loaded stdin (${content.len()} bytes)")
+    s.rev = typo.core.Revision.next(s.rev)
+}
+
+/// Open a path specification (`dir`, `file`, `file:line`, or `file:line:col`).
+/// Directories switch the workspace root and optionally pop open the Project Files picker.
+pub fn Session.open_path_spec(
+    mut s: Session,
+    arg: str,
+    open_picker_for_dir: bool,
+) -> bool needs { std.sys.Fs } {
+    let norm_raw = std.path.normalize(arg)
+    let is_dir = try {
+        std.sys.Fs.stat(norm_raw)?.kind == .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if is_dir {
+        return s.open_directory(norm_raw, open_picker_for_dir)
+    }
+    let lit_exists = try {
+        std.sys.Fs.exists(arg)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let spec = parse_file_target(arg, lit_exists)
+    try {
+        s.open_file_at(spec.path, spec.line, spec.col)?
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            log_message(mut s, "Error opening ${spec.path}")
+            false
+        }
+        std.Malformed { .. } => {
+            log_message(mut s, "Invalid UTF-8 in ${spec.path}")
+            false
+        }
+    }
+}
+
+priv fn jump_active_pane_to_line_col(mut s: Session, one_based_line: u64, one_based_col: u64) -> u64 {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     let lc = s.buffers[bidx].rope.line_count()
@@ -817,10 +996,20 @@ priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) -> u64 {
     } else {
         one_based_line - 1
     }
-    let off = s.buffers[bidx].rope.line_to_byte(target_line) ?? 0
+    let tw = s.buffer_config(bidx).tab_width
+    let col_0 = if one_based_col > 0 { one_based_col - 1 } else { 0 }
+    let off = if col_0 > 0 {
+        s.buffers[bidx].rope.display_col_to_byte(target_line, col_0, tw) ?? (s.buffers[bidx].rope.line_to_byte(target_line) ?? 0)
+    } else {
+        s.buffers[bidx].rope.line_to_byte(target_line) ?? 0
+    }
     s.layout.panes[pidx].selections = typo.core.Selections.single(off)
     ensure_cursor_visible(mut s)
     target_line + 1
+}
+
+priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) -> u64 {
+    jump_active_pane_to_line_col(mut s, one_based_line, 1)
 }
 
 pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {

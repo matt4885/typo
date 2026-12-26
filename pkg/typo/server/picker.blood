@@ -69,6 +69,9 @@ pub enum PickerKind {
     CodeActions
     Registers
     Settings
+    UndoTree
+    Keybindings
+    HelpCommands
     Extension
 }
 
@@ -76,6 +79,7 @@ pub enum PickerTarget {
     File { path: str, line: u64 = 0, col_u16: u64 = 0 }
     Buffer { id: typo.core.BufferId, line: u64 = 0 }
     Command(str)
+    DescribeCommand(str)
     Theme(str)
     Language { name: str, buffer_id: typo.core.BufferId, line: u64 = 0 }
     KillRing(u64)
@@ -83,6 +87,7 @@ pub enum PickerTarget {
     RegisterText(u32)
     Bookmark(u32)
     Setting(str)
+    UndoNode { buffer_id: typo.core.BufferId, node_id: u64 }
     Extension(str)
     ReadOnlyPreview
 }
@@ -114,6 +119,7 @@ pub struct PickerState {
     pub scroll_offset: u64
     pub prev_theme: Option<str> = .None
     pub prev_language: Option<LanguageBeforePicker> = .None
+    pub open_in_split: Option<typo.core.SplitAxis> = .None
     pub cached_preview_path: str = ""
     pub cached_preview_text: Option<str> = .None
 }
@@ -766,6 +772,24 @@ pub fn build_picker_overlay(
                                 .None
                             }
                         }
+                    }
+                }
+                PickerTarget.UndoNode { buffer_id: bid, node_id } => {
+                    let found_idx: Option<u64> = for idx: u64 in 0..buffers.len() {
+                        if buffers[idx].id == bid { break .Some(idx) }
+                    } else { .None }
+                    match found_idx {
+                        .Some(bidx) => {
+                            let preview_text = buffers[bidx].undo.preview_text_at(buffers[bidx].rope, node_id, MAX_PREVIEW_BYTES)
+                            match move preview_text {
+                                .Some(txt) => {
+                                    let preview_title = "${buffers[bidx].name} (node #${node_id})"
+                                    .Some(build_text_preview(preview_title, txt, 1, vis, tab_width))
+                                }
+                                .None => .Some(build_text_preview(buffers[bidx].name.clone(), "(buffer too large for live undo preview)", 1, vis, tab_width))
+                            }
+                        }
+                        .None => .None
                     }
                 }
                 _ => .None

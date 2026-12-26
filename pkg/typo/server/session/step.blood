@@ -16,19 +16,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
         typo.proto.ClientEvent.OpenFile(path) => {
-            let _ = try {
-                s.open_file(path)?
-                true
-            } catch {
-                std.sys.IoError { .. } => {
-                    log_message(mut s, "Error opening ${path}")
-                    false
-                }
-                std.Malformed { .. } => {
-                    log_message(mut s, "Invalid UTF-8 in ${path}")
-                    false
-                }
-            }
+            let _ = s.open_path_spec(path, true)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot()))
         }
         typo.proto.ClientEvent.Resize { cols, rows } => {

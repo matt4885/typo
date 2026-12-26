@@ -389,6 +389,47 @@ priv fn find_best_binding_in(
     }
 }
 
+pub struct KeyBindingEntry {
+    pub sequence: str
+    pub command: str
+    pub title: str
+    pub hidden: bool
+}
+
+priv fn collect_all_bindings_in(
+    map: std.OrderedMap<KeyEvent, KeyBinding>,
+    prefix_str: str,
+    mut out: Vec<KeyBindingEntry>,
+) {
+    map.for_each { k, v =>
+        let label = if prefix_str.is_empty() {
+            k.format_label()
+        } else {
+            "${prefix_str} ${k.format_label()}"
+        }
+        match v {
+            KeyBinding.Command { name, title, hidden } => {
+                out.push(KeyBindingEntry {
+                    sequence: move label
+                    command: name.clone()
+                    title: title.clone()
+                    hidden: hidden
+                })
+            }
+            KeyBinding.Prefix { title: _, children } => {
+                collect_all_bindings_in(children, label, mut out)
+            }
+        }
+    }
+}
+
+/// Enumerate every leaf binding currently registered in the keymap trie (including user/extension overrides).
+pub fn KeymapTrie.all_bindings(km: KeymapTrie) -> Vec<KeyBindingEntry> {
+    let out: Vec<KeyBindingEntry> = []
+    collect_all_bindings_in(km.root, "", mut out)
+    out
+}
+
 /// Find the primary (shortest, non-hidden, canonical) key sequence bound to `command_name`
 /// (resolving legacy command aliases; used to annotate `M-x`).
 pub fn KeymapTrie.binding_for_command(km: KeymapTrie, command_name: str) -> Option<str> {
@@ -446,6 +487,22 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent { code: .Left, mods: KeyMods { meta: true } }, "cursor.word-backward", "Backward word")
     km.bind(KeyEvent { code: .Home, mods: KeyMods { ctrl: true } }, "cursor.buffer-start", "Buffer start")
     km.bind(KeyEvent { code: .End, mods: KeyMods { ctrl: true } }, "cursor.buffer-end", "Buffer end")
+
+    // Shift+Arrow / Home / End selection extension
+    km.bind_hidden(KeyEvent { code: .Right, mods: KeyMods { shift: true } }, "selection.extend-char-forward", "Extend forward char")
+    km.bind_hidden(KeyEvent { code: .Left, mods: KeyMods { shift: true } }, "selection.extend-char-backward", "Extend backward char")
+    km.bind_hidden(KeyEvent { code: .Down, mods: KeyMods { shift: true } }, "selection.extend-line-down", "Extend down")
+    km.bind_hidden(KeyEvent { code: .Up, mods: KeyMods { shift: true } }, "selection.extend-line-up", "Extend up")
+    km.bind_hidden(KeyEvent { code: .Home, mods: KeyMods { shift: true } }, "selection.extend-line-start", "Extend line start")
+    km.bind_hidden(KeyEvent { code: .End, mods: KeyMods { shift: true } }, "selection.extend-line-end", "Extend line end")
+    km.bind_hidden(KeyEvent { code: .Right, mods: KeyMods { ctrl: true, shift: true } }, "selection.extend-word-forward", "Extend forward word")
+    km.bind_hidden(KeyEvent { code: .Left, mods: KeyMods { ctrl: true, shift: true } }, "selection.extend-word-backward", "Extend backward word")
+
+    // Move lines up/down (M-Up / M-Down) and vertical multi-cursors (C-M-Up / C-M-Down)
+    km.bind(KeyEvent { code: .Up, mods: KeyMods { meta: true } }, "edit.move-lines-up", "Move line(s) up")
+    km.bind(KeyEvent { code: .Down, mods: KeyMods { meta: true } }, "edit.move-lines-down", "Move line(s) down")
+    km.bind_hidden(KeyEvent { code: .Up, mods: KeyMods { ctrl: true, meta: true } }, "cursor.add-above", "Add cursor above")
+    km.bind_hidden(KeyEvent { code: .Down, mods: KeyMods { ctrl: true, meta: true } }, "cursor.add-below", "Add cursor below")
 
     // Editing, mark, kill ring, undo
     km.bind(KeyEvent.plain(.Enter), "edit.newline", "Newline")
@@ -524,6 +581,12 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cxr.insert(KeyEvent.ch("i"), KeyBinding.Command { name: "register.insert-text", title: "Insert text reg" })
     cxr.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "register.list", title: "Registers picker" })
 
+    // Nested C-x 4 Other-window (split) submenu
+    let cx4 = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    cx4.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "window.find-file-other-window", title: "Find file in split" })
+    cx4.insert(KeyEvent.ch("p"), KeyBinding.Command { name: "window.find-project-file-other-window", title: "Project file in split" })
+    cx4.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "window.switch-buffer-other-window", title: "Buffer in split" })
+
     // C-x global prefix
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cx.insert(KeyEvent.ctrl_ch("f"), KeyBinding.Command { name: "file.find", title: "Find file" })
@@ -532,8 +595,12 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "file.save-all", title: "Save all buffers" })
     cx.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "buffer.switch", title: "Switch buffer" })
     cx.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "buffer.kill", title: "Kill buffer" })
+    cx.insert(KeyEvent.ctrl_ch("q"), KeyBinding.Command { name: "buffer.read-only-mode", title: "Toggle read-only" })
+    cx.insert(KeyEvent.plain(.Right), KeyBinding.Command { name: "buffer.next", title: "Next buffer", hidden: true })
+    cx.insert(KeyEvent.plain(.Left), KeyBinding.Command { name: "buffer.prev", title: "Previous buffer", hidden: true })
     cx.insert(KeyEvent.ch("2"), KeyBinding.Command { name: "window.split-horizontal", title: "Split horizontal" })
     cx.insert(KeyEvent.ch("3"), KeyBinding.Command { name: "window.split-vertical", title: "Split vertical" })
+    cx.insert(KeyEvent.ch("4"), KeyBinding.Prefix { title: "Other window", children: move cx4 })
     cx.insert(KeyEvent.ch("0"), KeyBinding.Command { name: "window.close", title: "Close pane" })
     cx.insert(KeyEvent.ch("1"), KeyBinding.Command { name: "window.only", title: "Only this pane" })
     cx.insert(KeyEvent.ch("o"), KeyBinding.Command { name: "window.other", title: "Other pane" })
@@ -552,6 +619,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ch("."), KeyBinding.Command { name: "config.settings", title: "Settings picker" })
     cx.insert(KeyEvent.ctrl_ch("x"), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.ch("u"), KeyBinding.Command { name: "edit.undo", title: "Undo", hidden: true })
+    cx.insert(KeyEvent.ch("U"), KeyBinding.Command { name: "edit.undo-tree", title: "Undo tree" })
     cx.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "selection.select-all", title: "Select whole buffer" })
     cx.insert(KeyEvent.ch("`"), KeyBinding.Command { name: "compile.next-error", title: "Next compile error" })
     cx.insert(KeyEvent.ch("("), KeyBinding.Command { name: "macro.start", title: "Start macro" })
@@ -560,6 +628,13 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ctrl_ch("c"), KeyBinding.Command { name: "editor.exit", title: "Exit typo" })
     km.bind_prefix(KeyEvent.ctrl_ch("x"), "Global (C-x)", move cx)
 
+    // C-h Help & Introspection prefix
+    let ch = std.OrderedMap.new<KeyEvent, KeyBinding>()
+    ch.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "help.describe-key", title: "Describe key" })
+    ch.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "help.describe-command", title: "Describe command" })
+    ch.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "help.keybindings", title: "All keybindings" })
+    km.bind_prefix(KeyEvent.ctrl_ch("h"), "Help (C-h)", move ch)
+
     // M-s search & multi-cursor prefix
     let ms = std.OrderedMap.new<KeyEvent, KeyBinding>()
     ms.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "project.grep", title: "Project grep" })
@@ -567,6 +642,14 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     ms.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "search.query-replace", title: "Query replace" })
     ms.insert(KeyEvent.ch("R"), KeyBinding.Command { name: "search.query-replace-regex", title: "Query replace regex" })
     ms.insert(KeyEvent.ch("n"), KeyBinding.Command { name: "cursor.add-next-match", title: "Add cursor next match" })
+    ms.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "cursor.skip-next-match", title: "Skip next match" })
+    ms.insert(KeyEvent.ch("u"), KeyBinding.Command { name: "cursor.add-above", title: "Add cursor above" })
+    ms.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "cursor.add-below", title: "Add cursor below" })
+    ms.insert(KeyEvent.ch("x"), KeyBinding.Command { name: "cursor.remove-primary", title: "Remove primary cursor" })
+    ms.insert(KeyEvent.ch("("), KeyBinding.Command { name: "cursor.cycle-primary-prev", title: "Prev primary cursor" })
+    ms.insert(KeyEvent.ch(")"), KeyBinding.Command { name: "cursor.cycle-primary", title: "Next primary cursor" })
+    ms.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "cursor.keep-matching", title: "Keep matching regex" })
+    ms.insert(KeyEvent.ch("K"), KeyBinding.Command { name: "cursor.drop-matching", title: "Drop matching regex" })
     ms.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "cursor.select-regex", title: "Select regex matches" })
     ms.insert(KeyEvent.ch("l"), KeyBinding.Command { name: "cursor.split-lines", title: "Split region into lines" })
     ms.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "cursor.jump-add", title: "Jump add cursor" })
@@ -578,6 +661,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     mg.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "goto.word", title: "Jump to word" })
     mg.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "lsp.definition", title: "Goto definition" })
     mg.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "lsp.jump-back", title: "Jump back" })
+    mg.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "lsp.jump-forward", title: "Jump forward" })
     mg.insert(KeyEvent.ch("r"), KeyBinding.Command { name: "lsp.references", title: "References" })
     mg.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "lsp.document-symbols", title: "Document symbols" })
     mg.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "lsp.workspace-symbols", title: "Workspace symbols" })
@@ -640,6 +724,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cc.insert(KeyEvent.ch("t"), KeyBinding.Prefix { title: "Toggles & Settings", children: move cct })
     cc.insert(KeyEvent.ch(">"), KeyBinding.Command { name: "edit.indent-region", title: "Indent lines" })
     cc.insert(KeyEvent.ch("<"), KeyBinding.Command { name: "edit.dedent-region", title: "Dedent lines" })
+    cc.insert(KeyEvent.ch("?"), KeyBinding.Command { name: "help.keybindings", title: "Keybindings help" })
     km.bind_prefix(KeyEvent.ctrl_ch("c"), "LSP & Code (C-c)", move cc)
 
     km

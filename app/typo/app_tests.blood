@@ -35,3 +35,15 @@ test "resolve_terminal_cursor_shape respects ViewFrame.cursor_shape and forces B
         assert compute_window_title(s.snapshot(), "").is_none()
     }
 }
+
+test "parse_cli handles +line[:col], file:line:col, directory, and stdin '-' flags" {
+    let args: Vec<str> = []
+    args.push("+42:5")
+    args.push("src/main.blood")
+    args.push("-")
+    let parsed = parse_cli(args)
+    assert parsed.mode == "standalone"
+    assert parsed.read_stdin
+    assert parsed.files.len() == 1
+    assert parsed.files[0] == "src/main.blood:42:5"
+}

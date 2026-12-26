@@ -1,0 +1,260 @@
+namespace typo.server
+
+priv fn ergo_type(mut s: Session, text: str) needs { std.sys.Fs } {
+    for ch in text.chars() {
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+    }
+}
+
+test "Section 2 CLI ergonomics: file:line:col parsing, directory opens Project Files picker, and stdin buffer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj/sub")?
+        std.sys.write_text("/proj/alpha.blood", "line one\nline two\nline three target\n")?
+        std.sys.write_text("/proj/sub/beta.blood", "fn beta() -> u64 { 2 }\n")?
+        std.sys.write_text("/proj/.typo.toml", "[editor]\ntab_width = 2\n")?
+
+        // file:line and file:line:col parsing + literal-colon safety
+        let sp1 = parse_file_target("/proj/alpha.blood:3:6", false)
+        assert sp1.path == "/proj/alpha.blood"
+        assert sp1.line == .Some(3)
+        assert sp1.col == .Some(6)
+
+        let sp2 = parse_file_target("/proj/alpha.blood:2", false)
+        assert sp2.path == "/proj/alpha.blood"
+        assert sp2.line == .Some(2)
+        assert sp2.col == .None
+
+        let sp_lit = parse_file_target("weird:12", true)
+        assert sp_lit.path == "weird:12"
+        assert sp_lit.line == .None
+
+        // Opening a directory sets workspace_root, loads project .typo.toml, and immediately pops open Project Files picker!
+        let s = Session.new()
+        s.user_config_path = "/nonexistent/config.toml"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        assert s.open_path_spec("/proj", true)
+        assert s.workspace_root == "/proj"
+        assert s.config.tab_width == 2
+        let snap = s.snapshot()
+        match snap.picker {
+            .Some(ov) => {
+                assert ov.title.contains("Project Files")
+                assert ov.total_count >= 2
+            }
+            .None => assert false
+        }
+
+        // Opening file:line:col lands cursor at exact line & column
+        assert s.open_path_spec("/proj/alpha.blood:3:6", false)
+        let f2 = s.snapshot()
+        assert f2.status.cursor.line == 3
+        assert f2.status.cursor.col == 6
+
+        // Stdin buffer loads cleanly
+        s.open_stdin_buffer("piped line 1\npiped line 2\n")
+        assert s.buffers[s.active_buffer_index()].name == "*stdin*"
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "piped line 1\npiped line 2\n"
+    }
+}
+
+test "Section 2 undo-tree branch picker (C-x U) previews and jumps across diverging undo branches" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+
+        // Branch A: insert "branch_A"
+        let _ = s.step(typo.proto.ClientEvent.Paste("branch_A"))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "branch_A"
+
+        // Undo back to root, then create diverging Branch B: insert "branch_B"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == ""
+        let _ = s.step(typo.proto.ClientEvent.Paste("branch_B"))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "branch_B"
+
+        // Open Undo Tree picker (C-x U)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("U")))
+
+        // Filter for branch_A and verify live preview shows "branch_A" while live buffer is still "branch_B"
+        ergo_type(mut s, "branch_A")
+        let snap = s.snapshot()
+        match snap.picker {
+            .Some(ov) => {
+                assert ov.matched_count >= 1
+                match ov.preview {
+                    .Some(pv) => {
+                        assert !pv.lines.is_empty()
+                        assert pv.lines[0].spans[0].text.contains("branch_A")
+                    }
+                    .None => assert false
+                }
+            }
+            .None => assert false
+        }
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "branch_B"
+
+        // Press Enter -> jumps across LCA to branch_A!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "branch_A"
+
+        // Undo -> "" and Redo -> follows newly active branch_A!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == ""
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("_")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "branch_A"
+    }
+}
+
+test "Section 2 move lines up/down (M-Up / M-Down), multi-cursor ops, and Shift+Arrow selection" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = s.step(typo.proto.ClientEvent.Paste("alpha\nbeta\ngamma\ndelta\n"))
+
+        // Move to line 2 ("beta"), col 2, then M-Down -> swaps beta and gamma
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("<")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Down)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Right)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Down, mods: typo.core.KeyMods { meta: true } }))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha\ngamma\nbeta\ndelta\n"
+        assert s.snapshot().status.cursor.line == 3
+        assert s.snapshot().status.cursor.col == 2
+
+        // M-Up moves it back, and C-/ undoes atomically
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Up, mods: typo.core.KeyMods { meta: true } }))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha\nbeta\ngamma\ndelta\n"
+
+        // Shift+Right extends selection without explicit C-Space
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("<")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Right, mods: typo.core.KeyMods { shift: true } }))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Right, mods: typo.core.KeyMods { shift: true } }))
+        let sel = s.layout.panes[s.layout.active_index()].selections.primary_sel()
+        assert sel.active
+        assert sel.start() == 0
+        assert sel.end() == 2
+
+        // Multi-cursor vertical add (M-s d), cycle primary (M-s )), remove primary (M-s x)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("g")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("d")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("d")))
+        assert s.layout.panes[s.layout.active_index()].selections.len() == 3
+
+        let p_before = s.layout.panes[s.layout.active_index()].selections.primary
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(")")))
+        assert s.layout.panes[s.layout.active_index()].selections.primary != p_before
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("x")))
+        assert s.layout.panes[s.layout.active_index()].selections.len() == 2
+
+        // Skip match (M-s s): select "foo", add second, skip second to third!
+        let s2 = Session.new()
+        let _ = s2.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = s2.step(typo.proto.ClientEvent.Paste("foo bar foo baz foo\n"))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("<")))
+        // Select first "foo"
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("n")))
+        // Add second "foo"
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("n")))
+        assert s2.layout.panes[s2.layout.active_index()].selections.len() == 2
+        // Skip second "foo" -> moves primary to third "foo" (still 2 cursors, at offsets 0..3 and 16..19!)
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s2.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("s")))
+        let sels2 = s2.layout.panes[s2.layout.active_index()].selections
+        assert sels2.len() == 2
+        assert sels2.items[0].start() == 0
+        assert sels2.items[1].start() == 16
+
+        // Keep matching regex (M-s k): split lines & keep only lines containing "keep"
+        let s3 = Session.new()
+        let _ = s3.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = s3.step(typo.proto.ClientEvent.Paste("keep one\ndrop me\nkeep two\n"))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("h")))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        assert s3.layout.panes[s3.layout.active_index()].selections.len() == 3
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("k")))
+        ergo_type(mut s3, "keep")
+        let _ = s3.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s3.layout.panes[s3.layout.active_index()].selections.len() == 2
+    }
+}
+
+test "Section 2 picker open-in-split (C-o / M-o / C-x 4), C-h help introspection, read-only & buffer cycling" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("one.blood", "fn one() {}\n")?
+        std.sys.write_text("two.blood", "fn two() {}\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("one.blood")?
+        assert s.layout.pane_count() == 1
+
+        // Open Project Files picker (C-x p f), filter "two.blood", press C-o -> opens in vertical split!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("f")))
+        ergo_type(mut s, "two.blood")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("o")))
+        assert s.layout.pane_count() == 2
+        assert s.buffers[s.active_buffer_index()].name == "two.blood"
+
+        // C-x C-q toggles read-only mode
+        assert !s.buffers[s.active_buffer_index()].read_only
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("q")))
+        assert s.buffers[s.active_buffer_index()].read_only
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("x")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "fn two() {}\n"
+
+        // C-x Right cycles to next buffer
+        let prev_name = s.buffers[s.active_buffer_index()].name.clone()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Right)))
+        assert s.buffers[s.active_buffer_index()].name != prev_name
+
+        // C-h k (describe key) on multi-key prefix C-x p f shows Help overlay
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("h")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("k")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("f")))
+        let snap_h = s.snapshot()
+        match snap_h.hover {
+            .Some(h) => {
+                assert h.title.contains("C-x p f")
+            }
+            .None => assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // C-h b opens searchable Keybindings picker with all bindings
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("h")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        match s.snapshot().picker {
+            .Some(ov) => {
+                assert ov.title.contains("Keybindings")
+                assert ov.total_count > 50
+            }
+            .None => assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // Bidirectional jump back (M-,) and jump forward (M-g f)
+        s.open_file("one.blood")?
+        jump_to_lsp_location(mut s, "two.blood", 0, 0)
+        assert s.buffers[s.active_buffer_index()].name == "two.blood"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch(",")))
+        assert s.buffers[s.active_buffer_index()].name == "one.blood"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("f")))
+        assert s.buffers[s.active_buffer_index()].name == "two.blood"
+    }
+}

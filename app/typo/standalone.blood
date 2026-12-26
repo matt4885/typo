@@ -1,11 +1,38 @@
 namespace typo
 
+priv const MAX_STDIN_BYTES: u64 = 33554432
+
+priv fn read_stdin_bounded() -> str needs { std.sys.Stdio } {
+    let acc = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.with_capacity(8192)
+    while acc.len() < MAX_STDIN_BYTES {
+        chunk.clear()
+        let n = try {
+            std.sys.Stdio.read_in(mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if n == 0 {
+            break
+        }
+        let rem = MAX_STDIN_BYTES - acc.len()
+        if chunk.len() <= rem {
+            acc.push_bytes(chunk.view_of())
+        } else {
+            acc.push_bytes(chunk.view_of()[0..rem])
+            break
+        }
+    }
+    std.text.from_utf8_lossy(acc.view_of())
+}
+
 /// Run the standalone in-process TUI editor (`typo [FILES...]`) using the shared
 /// `typo.server.run_actor_supervisor` backend and shared `TuiClientState` terminal loop.
-priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.ExtensionRegistry) -> i32 needs {
+priv fn run_live_tui(initial_files: Vec<str>, read_stdin: bool, move extensions: typo.std.ExtensionRegistry) -> i32 needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
+    std.sys.Stdio,
     std.sys.Clock,
     std.tasks.Tasks,
     terminal.HostSys,
@@ -15,11 +42,45 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     std.os.Libc,
     std.os.ExitCleanup,
 } {
+    let stdin_content: Option<str> = if read_stdin {
+        .Some(read_stdin_bounded())
+    } else {
+        .None
+    }
+
+    let pwd = std.sys.Env.var("PWD") ?? "."
+    let initial_dir: Option<str> = .None
+    let file_specs: Vec<str> = []
+    for raw in initial_files {
+        let resolved = if raw.starts_with("/") {
+            std.path.normalize(raw)
+        } else {
+            std.path.normalize(std.path.join(pwd, raw))
+        }
+        let is_dir = try {
+            std.sys.Fs.stat(resolved)?.kind == .Dir
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if is_dir {
+            initial_dir = .Some(move resolved)
+        } else {
+            file_specs.push(raw.clone())
+        }
+    }
+
+    let workspace_abs = match initial_dir {
+        .Some(ref_dir) => ref_dir.clone()
+        .None => pwd
+    }
+    let open_project_picker_on_start = initial_dir.is_some() && file_specs.is_empty() && stdin_content.is_none()
+
     let user_cfg = typo.server.user_config_path()
-    let cfg_res = typo.server.load_layered_config(user_cfg, ".")
+    let cfg_res = typo.server.load_layered_config(user_cfg, workspace_abs)
     let session = typo.server.Session.new_with_config_and_extensions(move cfg_res.config, move extensions)
     let user_cfg_watch = user_cfg.clone()
     session.user_config_path = move user_cfg
+    session.workspace_root = if initial_dir.is_some() { workspace_abs.clone() } else { "." }
     session.home_dir = std.sys.Env.var("HOME") ?? ""
     session.shell_program = std.sys.Env.var("SHELL") ?? ""
     session.memory_dir = typo.server.default_memory_dir()
@@ -30,20 +91,11 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     if cfg_res.warning is .Some(warn) {
         session.message = move warn
     }
-    for path in initial_files {
-        let _ = try {
-            session.open_file(path)?
-            true
-        } catch {
-            std.sys.IoError { .. } => {
-                session.message = "Error opening ${path}"
-                false
-            }
-            std.Malformed { .. } => {
-                session.message = "Invalid UTF-8 in ${path}"
-                false
-            }
-        }
+    if stdin_content is .Some(txt) {
+        session.open_stdin_buffer(txt)
+    }
+    for spec in file_specs {
+        let _ = session.open_path_spec(spec, false)
     }
 
     let caps = terminal.caps_from_env()
@@ -59,7 +111,6 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
 
-    let workspace_abs = std.sys.Env.var("PWD") ?? "."
     let home_dir = session.home_dir.clone()
     session.watch_root = workspace_abs.clone()
 
@@ -70,6 +121,13 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     }) {
         .Some(typo.proto.ServerMsg.Frame(f)) => f
         _ => session.snapshot()
+    }
+    if open_project_picker_on_start {
+        if initial_dir is .Some(dir_path) {
+            let _ = session.open_directory(dir_path, true)
+            frame = session.snapshot()
+            ui.rt.mark_dirty()
+        }
     }
 
     let blood_lsp = session.config.lsp_for_lang("blood")

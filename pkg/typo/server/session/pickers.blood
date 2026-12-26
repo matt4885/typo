@@ -204,7 +204,7 @@ priv fn open_command_palette(mut s: Session) {
     s.ui.picker = .Some(move p)
 }
 
-priv fn open_buffer_picker(mut s: Session) {
+priv fn open_buffer_picker_with_split(mut s: Session, split: Option<typo.core.SplitAxis>) {
     let cands: Vec<PickerCandidate> = []
     for b in s.buffers {
         let dirty_badge = if b.is_dirty() { "[modified]" } else if b.read_only { "[ro]" } else { "" }
@@ -217,20 +217,29 @@ priv fn open_buffer_picker(mut s: Session) {
             target: PickerTarget.Buffer { id: b.id }
         })
     }
+    let title = match split {
+        .Some(_) => "Switch Buffer in Split (C-x 4 b)"
+        .None => "Switch Buffer (C-x b · C-o vsplit · M-o hsplit)"
+    }
     let p = PickerState {
         kind: .Buffers
-        title: "Switch Buffer (C-x b)"
+        title: move title
         query: ""
         candidates: move cands
         filtered: []
         selected: 0
         scroll_offset: 0
+        open_in_split: split
     }
     p.refilter()
     s.ui.picker = .Some(move p)
 }
 
-priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { std.sys.Fs } {
+priv fn open_buffer_picker(mut s: Session) {
+    open_buffer_picker_with_split(mut s, .None)
+}
+
+priv fn open_file_picker_with_split(mut s: Session, kind: PickerKind, title: str, split: Option<typo.core.SplitAxis>) needs { std.sys.Fs } {
     cancel_active_picker_search(mut s, false)
     if s.async_picker_enabled {
         let rid = next_async_picker_req_id(mut s)
@@ -266,6 +275,7 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
             filtered: []
             selected: 0
             scroll_offset: 0
+            open_in_split: split
         }
         p.refilter()
         s.ui.picker = .Some(move p)
@@ -285,10 +295,15 @@ priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { s
         filtered: []
         selected: 0
         scroll_offset: 0
+        open_in_split: split
     }
     p.refilter()
     s.ui.picker = .Some(move p)
     refresh_picker_disk_preview(mut s)
+}
+
+priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { std.sys.Fs } {
+    open_file_picker_with_split(mut s, kind, title, .None)
 }
 
 priv fn open_project_grep_picker(mut s: Session) {
@@ -697,10 +712,183 @@ priv fn apply_live_picker_preview(mut s: Session) needs { std.sys.Fs } {
     refresh_picker_disk_preview(mut s)
 }
 
+priv fn open_undo_tree_picker(mut s: Session) {
+    cancel_active_picker_search(mut s, false)
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let entries = s.buffers[bidx].undo.describe_entries()
+    if entries.is_empty() {
+        s.message = "No undo history for ${s.buffers[bidx].name}"
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    let current_row: u64 = 0
+    let i: u64 = 0
+    for e in move entries {
+        if e.is_current {
+            current_row = i
+        }
+        let badge = if e.is_current && e.is_saved {
+            "[current · saved]"
+        } else if e.is_current {
+            "[current]"
+        } else if e.is_saved {
+            "[saved]"
+        } else if e.child_count > 1 {
+            "[${e.child_count} branches]"
+        } else {
+            ""
+        }
+        let marker = if e.is_current { "● " } else if e.is_saved { "★ " } else { "○ " }
+        let label = "${e.tree_prefix}${marker}#${e.node_id} ${e.summary}"
+        cands.push(PickerCandidate {
+            label: move label
+            detail: "depth ${e.depth}"
+            badge: move badge
+            search_text: "#${e.node_id} ${e.summary} ${if e.is_current { "current" } else { "" }} ${if e.is_saved { "saved" } else { "" }}"
+            target: PickerTarget.UndoNode { buffer_id: bid, node_id: e.node_id }
+        })
+        i = i + 1
+    }
+    let p = PickerState {
+        kind: .UndoTree
+        title: "Undo Tree: ${s.buffers[bidx].name} (C-x U)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    if current_row > 0 {
+        let vis = picker_visible_rows(s.rows)
+        p.move_selection(current_row.to_i64(), vis)
+    }
+    s.ui.picker = .Some(move p)
+}
+
+priv fn find_command_info_for(s: Session, raw_name: str) -> Option<typo.core.CommandInfo> {
+    let canonical = typo.core.resolve_command_alias(raw_name)
+    for c in move typo.core.builtin_commands() {
+        if c.name == canonical {
+            return .Some(move c)
+        }
+    }
+    for ec in move s.extensions.command_infos() {
+        if ec.name == canonical {
+            return .Some(move ec)
+        }
+    }
+    .None
+}
+
+priv fn build_command_doc_markdown(s: Session, cmd_name: str, chord_override: Option<str>) -> str {
+    let canonical = typo.core.resolve_command_alias(cmd_name)
+    let chord = match chord_override {
+        .Some(c) => c
+        .None => s.keymap.binding_for_command(canonical) ?? "(unbound)"
+    }
+    match find_command_info_for(s, canonical) {
+        .Some(info) => {
+            let cur_line = match setting_value_for_command(s.config, info.name) {
+                .Some(v) => "\nCurrent value: `${v}`"
+                .None => ""
+            }
+            "**${info.title}** (`${info.name}`)\n\nCategory: ${info.category}\nKeybinding: `${chord}`${cur_line}\n\n${info.doc}"
+        }
+        .None => {
+            "**${canonical}**\n\nKeybinding: `${chord}`\n\n(No description available)"
+        }
+    }
+}
+
+priv fn open_describe_command_picker(mut s: Session) {
+    cancel_active_picker_search(mut s, false)
+    let cmds = typo.core.builtin_commands()
+    let ext_cmds = s.extensions.command_infos()
+    for ec in move ext_cmds {
+        cmds.push(move ec)
+    }
+    let cands: Vec<PickerCandidate> = []
+    for c in cmds {
+        let badge = s.keymap.binding_for_command(c.name) ?? ""
+        let preview = "${c.title} (${c.name})\nCategory: ${c.category}\nKeybinding: ${if badge.is_empty() { "(unbound)" } else { badge }}\n\n${c.doc}"
+        cands.push(PickerCandidate {
+            label: c.name.clone()
+            detail: c.title.clone()
+            badge: move badge
+            search_text: "${c.name} ${c.title} ${c.category} ${c.doc}"
+            target: PickerTarget.DescribeCommand(c.name.clone())
+            preview_text: .Some(move preview)
+        })
+    }
+    let p = PickerState {
+        kind: .HelpCommands
+        title: "Describe Command (C-h f)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+}
+
+priv fn open_keybindings_picker(mut s: Session) {
+    cancel_active_picker_search(mut s, false)
+    let entries = s.keymap.all_bindings()
+    let cmd_map = Map.new<str, typo.core.CommandInfo>()
+    for c in move typo.core.builtin_commands() {
+        let key = c.name.clone()
+        cmd_map.insert(move key, move c)
+    }
+    for ec in move s.extensions.command_infos() {
+        let key = ec.name.clone()
+        cmd_map.insert(move key, move ec)
+    }
+    let cands: Vec<PickerCandidate> = []
+    for e in move entries {
+        let canonical = typo.core.resolve_command_alias(e.command)
+        let (doc_str, cat_str, title_str) = match cmd_map.get_view(canonical) {
+            .Some(info) => (info.doc.clone(), info.category.clone(), info.title.clone())
+            .None => ("", "Keymap", e.title.clone())
+        }
+        let preview = "Keybinding: ${e.sequence}\nCommand: ${canonical}\nTitle: ${title_str}\nCategory: ${cat_str}\n\n${doc_str}"
+        cands.push(PickerCandidate {
+            label: e.sequence.clone()
+            detail: title_str.clone()
+            badge: canonical.clone()
+            search_text: "${e.sequence} ${canonical} ${title_str} ${cat_str} ${doc_str}"
+            target: PickerTarget.Command(move canonical)
+            preview_text: .Some(move preview)
+        })
+    }
+    let p = PickerState {
+        kind: .Keybindings
+        title: "Keybindings (C-h b · Ret runs command)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+}
+
 priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
+    confirm_picker_with_split(mut s, .None)
+}
+
+priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.core.SplitAxis>) needs { std.sys.Fs } {
     let p = match std.mem.take(mut s.ui.picker) {
         .Some(v) => v
         .None => return
+    }
+    let eff_split: Option<typo.core.SplitAxis> = match split_override {
+        .Some(ax) => .Some(ax)
+        .None => p.open_in_split
     }
     cancel_active_picker_search(mut s, is_async_picker_kind(p.kind))
     if p.selected_candidate_index() is .Some(cidx) {
@@ -726,6 +914,28 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             PickerTarget.Setting(setting_key) => {
                 let key_owned = setting_key.clone()
                 apply_settings_picker_action(mut s, key_owned, move p)
+            }
+            PickerTarget.DescribeCommand(cmd_name) => {
+                let md = build_command_doc_markdown(s, cmd_name, .None)
+                s.ui.ext_overlay = .Some(build_markdown_hover_overlay("Help: ${cmd_name}", md, 18, s.config.tab_width))
+                s.message = "Help: ${cmd_name}"
+            }
+            PickerTarget.UndoNode { buffer_id: bid, node_id } => {
+                if s.find_buffer_index(bid) is .Some(bidx) {
+                    let pidx = s.layout.active_index()
+                    let active_pid = s.layout.active
+                    let jumped = s.buffers[bidx].jump_to_undo_node(node_id) ?? .None
+                    if jumped is .Some(restored) {
+                        s.layout.panes[pidx].selections = move restored
+                        clamp_pane_selections(mut s, pidx)
+                        clamp_sibling_panes(mut s, bid, active_pid)
+                        mark_buffer_mutated(mut s, bidx)
+                        ensure_cursor_visible(mut s)
+                        s.message = "Undo tree: jumped to node #${node_id}"
+                    } else {
+                        s.message = "Could not jump to undo node #${node_id}"
+                    }
+                }
             }
             PickerTarget.Theme(th) => {
                 s.config.theme = th.clone()
@@ -771,6 +981,10 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
                 }
             }
             PickerTarget.Buffer { id: bid, line } => {
+                if eff_split is .Some(axis) {
+                    let _ = s.layout.split_active(axis)
+                    sync_pane_dimensions(mut s)
+                }
                 switch_active_pane_to_buffer(mut s, bid)
                 if line > 0 {
                     let _ = jump_active_pane_to_line(mut s, line)
@@ -779,6 +993,19 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
                 }
             }
             PickerTarget.File { path, line, col_u16 } => {
+                let is_dir = try {
+                    std.sys.Fs.stat(path)?.kind == .Dir
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+                if is_dir {
+                    let _ = s.open_directory(path, true)
+                    return
+                }
+                if eff_split is .Some(axis) {
+                    let _ = s.layout.split_active(axis)
+                    sync_pane_dimensions(mut s)
+                }
                 if p.kind == .Locations || p.kind == .Symbols {
                     let line_0 = if line > 0 { line - 1 } else { 0 }
                     jump_to_lsp_location(mut s, path, line_0, col_u16)
@@ -800,6 +1027,10 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             PickerTarget.ReadOnlyPreview => {
                 if p.kind == .GitLog {
                     if cand.preview_text is .Some(commit_text) {
+                        if eff_split is .Some(axis) {
+                            let _ = s.layout.split_active(axis)
+                            sync_pane_dimensions(mut s)
+                        }
                         let buf_name = "*commit: ${cand.label}*"
                         let new_id = typo.core.BufferId { raw: s.next_buffer_id }
                         s.next_buffer_id = s.next_buffer_id + 1
@@ -811,15 +1042,11 @@ priv fn confirm_picker(mut s: Session) needs { std.sys.Fs } {
             }
         }
     } else if p.kind == .FindFile && !p.query.is_empty() {
-        let _ = try {
-            s.open_file(p.query)?
-            true
-        } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => {
-                log_message(mut s, "Could not open ${p.query}")
-                false
-            }
+        if eff_split is .Some(axis) {
+            let _ = s.layout.split_active(axis)
+            sync_pane_dimensions(mut s)
         }
+        let _ = s.open_path_spec(p.query, true)
     } else {
         if p.prev_theme is .Some(prev_theme) {
             s.config.theme = move prev_theme

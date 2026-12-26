@@ -140,7 +140,7 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(mg_only.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Goto (M-g)"
-            assert hints.len() == 13
+            assert hints.len() == 14
             for h in hints {
                 assert h.chord != "M-g"
                 assert h.chord != "M-n"

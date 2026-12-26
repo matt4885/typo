@@ -19,12 +19,35 @@ priv struct ParsedCli {
     mode: str
     session_name: str
     files: Vec<str>
+    read_stdin: bool = false
+}
+
+priv fn is_plus_line_arg(s: str) -> bool {
+    if !s.starts_with("+") || s.len() <= 1 {
+        return false
+    }
+    let i: u64 = 1
+    let digits: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            digits = digits + 1
+        } else if b == 58u8 && digits > 0 {
+            // allow +line:col
+        } else {
+            return false
+        }
+        i = i + 1
+    }
+    digits > 0
 }
 
 priv fn parse_cli(args: Vec<str>) -> ParsedCli {
     let mode = "standalone"
     let session_name = "default"
     let files: Vec<str> = []
+    let read_stdin = false
+    let pending_pos: Option<str> = .None
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -45,12 +68,23 @@ priv fn parse_cli(args: Vec<str>) -> ParsedCli {
         } else if (a == "--session" || a == "-s") && i + 1 < args.len() {
             session_name = args[i + 1].clone()
             i = i + 1
+        } else if a == "-" {
+            read_stdin = true
+        } else if is_plus_line_arg(a) {
+            let suffix = a.strip_prefix("+") ?? ""
+            if !suffix.is_empty() {
+                pending_pos = .Some(move suffix)
+            }
         } else {
-            files.push(a.clone())
+            if std.mem.take(mut pending_pos) is .Some(pos) {
+                files.push("${a}:${pos}")
+            } else {
+                files.push(a.clone())
+            }
         }
         i = i + 1
     }
-    ParsedCli { mode: move mode, session_name: move session_name, files: move files }
+    ParsedCli { mode: move mode, session_name: move session_name, files: move files, read_stdin: read_stdin }
 }
 
 /// Return the default built-in extension registry (including the `M-x hello-world` proof of concept).
@@ -86,7 +120,7 @@ pub fn run_cli_with_extensions(
         return write_out_quiet(banner())
     }
     if parsed.mode == "help" {
-        let help = "${banner()}Usage:\n  typo [FILES...]                           Standalone TUI editor\n  typo --health [LANG]                      Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]            Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]   Attach TUI client to running daemon\n  typo --stop [--session NAME]              Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion (M-{/} paragraphs, M-m indent, M-r window line, M-] bracket)\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  M-;  M-q  M-^  M-l/u/c      Comment DWIM, fill paragraph, join line, case transforms (C-t transpose, C-o open line, M-|/! shell pipe/insert)\n  C-/  M-_ / C-M-/            Persistent Zstd undo / redo\n  C-s  C-r  M-%  C-M-%        Incremental search & interactive query-replace (or M-s r / M-s R)\n  M-x                         Floating command palette (all commands + live set.* settings with current values)\n  C-x                         Global prefix (C-x C-f file, C-x C-s/C-w save/as, C-x b buffer, C-x t theme, C-x , config, C-x . settings, C-x 2/3/0/1/o splits, C-x r registers, C-x ` next error, C-x (/)/e macros)\n  C-x p                       Project menu (f files, g grep, b buffers, c/d/r/k/e/s compile, t/T/m/K terminal)\n  C-x r                       Registers & bookmarks (Space/m save point, j jump, s copy text, i insert text, l picker)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, l commit log, m 3-way merge, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP, Code & Toggles (c complete, h hover, d diagnostics, a actions, f format, r rename, m surround/text-objects, t live toggles, e/E AST, L language, D duplicate, >/< indent, k kill compile, l restart LSP)\n  C-c t                       Live toggles & settings (w wrap, l line-numbers, c cursorline, i indent-guides, r ruler, d inline-diags, p auto-pairs, g git-gutter, a auto-complete, Tab tabs/spaces, t theme, , all settings, R reload)\n  M-.  M-,                    Goto definition / jump back (xref stack)\n  M-j                         Amp-like jump to word across all split panes (M-g j, M-s j add cursor)\n  M-s                         Search & multi-cursor (g grep, o occur, r/R query-replace, n next-match, m regex, l lines, j jump add cursor)\n  M-g                         Goto menu (g line, j jump word, d def, b back, r refs, s doc symbols, w workspace symbols, n/p diagnostics, e/E compile errors)\n  C-g                         Cancel popup/macro / collapse multi-cursors\n"
+        let help = "${banner()}Usage:\n  typo [FILES | DIR | FILE:LINE[:COL] | +LINE FILE | -]   Standalone TUI editor\n  typo --health [LANG]                                    Check config, terminal & LSP servers on PATH\n  typo --daemon [--session NAME]                          Start background multi-client daemon\n  typo attach [--session NAME] [FILES...]                 Attach TUI client to running daemon\n  typo --stop [--session NAME]                            Stop running daemon\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion (M-{/} paragraphs, M-m indent, M-r window line, M-] bracket, Shift+Arrows select)\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  M-;  M-q  M-^  M-l/u/c      Comment DWIM, fill paragraph, join line, case transforms (M-Up/Down move lines, C-t transpose, C-o open line, M-|/! shell pipe/insert)\n  C-/  M-_ / C-M-/  C-x U     Persistent Zstd undo / redo / undo-tree branch picker\n  C-s  C-r  M-%  C-M-%        Incremental search & interactive query-replace (or M-s r / M-s R)\n  M-x                         Floating command palette (all commands + live set.* settings with current values)\n  C-h                         Help prefix (k describe key, f describe command, b all keybindings; fallback C-c ?)\n  C-x                         Global prefix (C-x C-f file, C-x C-s/C-w save/as, C-x b buffer, C-x C-q read-only, C-x t theme, C-x , config, C-x . settings, C-x 2/3/4/0/1/o splits, C-x U undo tree, C-x r registers, C-x ` next error, C-x (/)/e macros)\n  C-x p                       Project menu (f files, g grep, b buffers, c/d/r/k/e/s compile, t/T/m/K terminal)\n  C-x r                       Registers & bookmarks (Space/m save point, j jump, s copy text, i insert text, l picker)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, l commit log, m 3-way merge, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP, Code & Toggles (c complete, h hover, d diagnostics, a actions, f format, r rename, m surround/text-objects, t live toggles, e/E AST, L language, D duplicate, >/< indent, k kill compile, l restart LSP, ? help)\n  C-c t                       Live toggles & settings (w wrap, l line-numbers, c cursorline, i indent-guides, r ruler, d inline-diags, p auto-pairs, g git-gutter, a auto-complete, Tab tabs/spaces, t theme, , all settings, R reload)\n  M-.  M-,  M-g f             Goto definition / jump back / jump forward (bidirectional xref stack)\n  M-j                         Amp-like jump to word across all split panes (M-g j, M-s j add cursor)\n  M-s                         Search & multi-cursor (g grep, o occur, r/R query-replace, n next, s skip, u/d above/below, x remove, (/)/k/K cycle/filter, m regex, l lines, j jump add)\n  M-g                         Goto menu (g line, j jump word, d def, b back, f fwd, r refs, s doc symbols, w workspace symbols, n/p diagnostics, e/E compile errors)\n  C-g                         Cancel popup/macro / collapse multi-cursors\n"
         return write_out_quiet(help)
     }
     if parsed.mode == "health" {
@@ -102,7 +136,7 @@ pub fn run_cli_with_extensions(
     if parsed.mode == "attach" {
         return run_attach_tui(parsed.session_name, parsed.files)
     }
-    let code = run_live_tui(parsed.files, move extensions)
+    let code = run_live_tui(parsed.files, parsed.read_stdin, move extensions)
     if code == 0i32 { 0u8 } else { 1u8 }
 }
 

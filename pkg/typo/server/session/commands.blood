@@ -171,6 +171,9 @@ priv fn dispatch_lsp_command(
     } else if name == "lsp.jump-back" {
         jump_back(mut s)
         return .Done
+    } else if name == "lsp.jump-forward" {
+        jump_forward(mut s)
+        return .Done
     } else if name == "lsp.references" {
         if require_buffer_lsp(mut s, bidx, "References require a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
@@ -314,6 +317,60 @@ priv fn dispatch_workspace_ui_command(
         return .Done
     } else if name == "buffer.switch" {
         open_buffer_picker(mut s)
+        return .Done
+    } else if name == "buffer.next" || name == "buffer.prev" {
+        let delta: i64 = if name == "buffer.next" { 1 } else { -1 }
+        let user_bufs: Vec<typo.core.BufferId> = []
+        for b in s.buffers {
+            if b.name != "*messages*" {
+                user_bufs.push(b.id)
+            }
+        }
+        if user_bufs.len() <= 1 {
+            s.message = "Only one buffer open"
+        } else {
+            let cur_id = s.active_buffer_id()
+            let cur_pos: u64 = for i: u64 in 0..user_bufs.len() {
+                if user_bufs[i] == cur_id { break i }
+            } else { 0 }
+            let n = user_bufs.len().to_i64()
+            let next_pos = (((cur_pos.to_i64() + delta) % n) + n) % n
+            switch_active_pane_to_buffer(mut s, user_bufs[next_pos.to_u64()])
+            sync_pane_dimensions(mut s)
+            ensure_cursor_visible(mut s)
+            s.message = "Buffer: ${s.buffers[s.active_buffer_index()].name}"
+        }
+        return .Done
+    } else if name == "buffer.read-only-mode" {
+        let bidx = s.active_buffer_index()
+        let next_ro = !s.buffers[bidx].read_only
+        s.buffers[bidx].read_only = next_ro
+        s.message = if next_ro {
+            "Read-only mode enabled for ${s.buffers[bidx].name}"
+        } else {
+            "Read-only mode disabled for ${s.buffers[bidx].name}"
+        }
+        return .Done
+    } else if name == "help.describe-key" {
+        dismiss_transient_modes(mut s)
+        s.ui.describe_key_mode = true
+        s.ui.describe_key_trail.clear()
+        s.message = "Describe key: press any key or chord sequence (Esc/C-g to cancel)..."
+        return .Done
+    } else if name == "help.describe-command" {
+        open_describe_command_picker(mut s)
+        return .Done
+    } else if name == "help.keybindings" {
+        open_keybindings_picker(mut s)
+        return .Done
+    } else if name == "window.find-file-other-window" {
+        open_file_picker_with_split(mut s, .FindFile, "Find File in Split (C-x 4 f)", .Some(.Vertical))
+        return .Done
+    } else if name == "window.find-project-file-other-window" {
+        open_file_picker_with_split(mut s, .ProjectFiles, "Project Files in Split (C-x 4 p)", .Some(.Vertical))
+        return .Done
+    } else if name == "window.switch-buffer-other-window" {
+        open_buffer_picker_with_split(mut s, .Some(.Vertical))
         return .Done
     } else if name == "buffer.set-language" {
         open_language_picker(mut s)
@@ -579,9 +636,96 @@ priv fn dispatch_view_and_motion_command(
         s.layout.panes[pidx].selections = s.buffers[bidx].add_cursor_next_match(sels)
         s.message = "${s.layout.panes[pidx].selections.len()} selection(s)"
         return .CursorMoved
+    } else if name == "cursor.skip-next-match" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].skip_cursor_next_match(sels)
+        s.message = "${s.layout.panes[pidx].selections.len()} selection(s)"
+        return .CursorMoved
+    } else if name == "cursor.add-above" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].add_cursor_vertical(sels, -1, tw)
+        s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
+        return .CursorMoved
+    } else if name == "cursor.add-below" {
+        s.layout.panes[pidx].selections = s.buffers[bidx].add_cursor_vertical(sels, 1, tw)
+        s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
+        return .CursorMoved
+    } else if name == "cursor.remove-primary" {
+        if s.layout.panes[pidx].selections.remove_primary() {
+            s.message = "${s.layout.panes[pidx].selections.len()} cursor(s) remaining"
+        } else {
+            s.message = "Only 1 cursor active"
+        }
+        return .CursorMoved
+    } else if name == "cursor.cycle-primary" {
+        if s.layout.panes[pidx].selections.cycle_primary(1) {
+            s.message = "Primary cursor ${s.layout.panes[pidx].selections.primary + 1}/${s.layout.panes[pidx].selections.len()}"
+        } else {
+            s.message = "Only 1 cursor active"
+        }
+        return .CursorMoved
+    } else if name == "cursor.cycle-primary-prev" {
+        if s.layout.panes[pidx].selections.cycle_primary(-1) {
+            s.message = "Primary cursor ${s.layout.panes[pidx].selections.primary + 1}/${s.layout.panes[pidx].selections.len()}"
+        } else {
+            s.message = "Only 1 cursor active"
+        }
+        return .CursorMoved
+    } else if name == "cursor.keep-matching" {
+        s.ui.prompt = .Some(PromptState { kind: .KeepMatching, label: "Keep selections matching regex: ", input: "" })
+        return .Done
+    } else if name == "cursor.drop-matching" {
+        s.ui.prompt = .Some(PromptState { kind: .DropMatching, label: "Drop selections matching regex: ", input: "" })
+        return .Done
     } else if name == "cursor.split-lines" {
         s.layout.panes[pidx].selections = s.buffers[bidx].split_region_into_lines(sels)
         s.message = "${s.layout.panes[pidx].selections.len()} line cursor(s)"
+        return .CursorMoved
+    } else if name == "selection.extend-char-forward" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_char_forward(ext, s.buffers[bidx].rope)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-char-backward" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_char_backward(ext, s.buffers[bidx].rope)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-line-down" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(ext, s.buffers[bidx].rope, 1, tw)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-line-up" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(ext, s.buffers[bidx].rope, -1, tw)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-line-start" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_line_start(ext, s.buffers[bidx].rope)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-line-end" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_line_end(ext, s.buffers[bidx].rope)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-word-forward" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_word_forward(ext, s.buffers[bidx].rope)
+        s.message = ""
+        return .CursorMoved
+    } else if name == "selection.extend-word-backward" {
+        let ext = sels.clone_sels()
+        ext.activate_mark_if_inactive()
+        s.layout.panes[pidx].selections = typo.core.move_word_backward(ext, s.buffers[bidx].rope)
+        s.message = ""
         return .CursorMoved
     }
     .NotHandled
@@ -835,6 +979,35 @@ priv fn dispatch_edit_and_selection_command(
         }
         s.message = "No further redo information"
         return .CursorMoved
+    } else if name == "edit.undo-tree" {
+        open_undo_tree_picker(mut s)
+        return .Done
+    } else if name == "edit.move-lines-up" {
+        if s.buffers[bidx].read_only {
+            s.message = "Buffer is read-only"
+            return .Done
+        }
+        let moved = s.buffers[bidx].move_lines(sels, -1) ?? .None
+        if moved is .Some(next_sels) {
+            s.layout.panes[pidx].selections = move next_sels
+            s.message = ""
+            return .BufferMutated
+        }
+        s.message = "Cannot move line(s) up further"
+        return .CursorMoved
+    } else if name == "edit.move-lines-down" {
+        if s.buffers[bidx].read_only {
+            s.message = "Buffer is read-only"
+            return .Done
+        }
+        let moved = s.buffers[bidx].move_lines(sels, 1) ?? .None
+        if moved is .Some(next_sels) {
+            s.layout.panes[pidx].selections = move next_sels
+            s.message = ""
+            return .BufferMutated
+        }
+        s.message = "Cannot move line(s) down further"
+        return .CursorMoved
     } else if name == "selection.toggle-mark" {
         s.layout.panes[pidx].selections.toggle_mark()
         s.message = if s.layout.panes[pidx].selections.has_active_region() { "Mark set" } else { "Mark deactivated" }
@@ -1070,6 +1243,10 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
             s.message = ""
             return
         }
+    }
+    if s.ui.describe_key_mode {
+        handle_describe_key_mode(mut s, key)
+        return
     }
     if s.ui.picker.is_some() {
         handle_picker_key(mut s, key)

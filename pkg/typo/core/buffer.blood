@@ -785,3 +785,263 @@ pub fn Buffer.split_region_into_lines(b: Buffer, sels: Selections) -> Selections
     }
     Selections.normalize(move out, new_primary)
 }
+
+/// Multi-cursor `M-s s`: skip the primary cursor's current match and advance it to the next
+/// non-overlapping occurrence of the same text (replacing the primary cursor instead of keeping it).
+pub fn Buffer.skip_cursor_next_match(b: Buffer, sels: Selections) -> Selections {
+    let primary = sels.primary_sel()
+    if !primary.active || primary.start() == primary.end() {
+        return b.add_cursor_next_match(sels)
+    }
+    let needle = b.rope.slice(primary.start(), primary.end()) ?? ""
+    if needle.is_empty() {
+        return sels.clone_sels()
+    }
+    let doc_len = b.rope.byte_len()
+    let search_from = primary.end()
+    let tried: u64 = 0
+    let max_tries = sels.items.len() + 2
+    while tried < max_tries {
+        let hit: Option<(u64, u64)> = match find_first_in_range(b.rope, needle, search_from, doc_len, true) {
+            .Some(idx) => .Some((idx, idx + needle.len()))
+            .None => match find_first_in_range(b.rope, needle, 0, search_from, true) {
+                .Some(idx) => .Some((idx, idx + needle.len()))
+                .None => .None
+            }
+        }
+        match hit {
+            .None => break
+            .Some((ms, me)) => {
+                if !overlaps_any(sels, ms, me) {
+                    let next: Vec<Selection> = []
+                    let i: u64 = 0
+                    for sel in sels.items {
+                        if i == sels.primary {
+                            next.push(Selection { anchor: ms, head: me, active: true, sticky_col: 0 })
+                        } else {
+                            next.push(sel)
+                        }
+                        i = i + 1
+                    }
+                    return Selections.normalize(move next, sels.primary)
+                }
+                search_from = if me >= doc_len { 0 } else { me }
+            }
+        }
+        tried = tried + 1
+    }
+    sels.clone_sels()
+}
+
+/// Add a new cursor on the line immediately above (`delta < 0`) the top-most cursor or
+/// immediately below (`delta > 0`) the bottom-most cursor, preserving its display column.
+pub fn Buffer.add_cursor_vertical(b: Buffer, sels: Selections, delta: i64, tab_width: u64) -> Selections {
+    if sels.items.is_empty() {
+        return sels.clone_sels()
+    }
+    let lc = b.rope.line_count()
+    let seed = if delta < 0 { sels.items[0] } else { sels.items[sels.items.len() - 1] }
+    let seed_line = b.rope.byte_to_line(seed.head) ?? 0
+    let raw_target = seed_line.to_i64() + delta
+    if raw_target < 0 || raw_target.to_u64() >= lc {
+        return sels.clone_sels()
+    }
+    let target_line = raw_target.to_u64()
+    let disp_col = if seed.sticky_col > 0 {
+        seed.sticky_col.to_u64()
+    } else {
+        b.rope.byte_to_display_col(seed.head, tab_width)
+    }
+    let new_head = b.rope.display_col_to_byte(target_line, disp_col, tab_width) ?? seed.head
+    let keep_col = if disp_col > 0 { disp_col.to_u32() } else { 0u32 }
+    sels.add_selection(Selection { anchor: new_head, head: new_head, active: false, sticky_col: keep_col })
+}
+
+/// Jump this buffer's undo tree and rope directly to `target_id` across branches.
+pub fn Buffer.jump_to_undo_node(mut b: Buffer, target_id: u64) -> Option<Selections> fails { Error } {
+    if b.read_only {
+        return .None
+    }
+    let restored = b.undo.jump_to(target_id, mut b.rope)?
+    if restored.is_some() {
+        b.rev = Revision.next(b.rev)
+    }
+    restored
+}
+
+priv fn line_with_eol_end(r: Rope, line_idx: u64) -> u64 {
+    let lc = r.line_count()
+    if line_idx + 1 < lc {
+        r.line_to_byte(line_idx + 1) ?? r.byte_len()
+    } else {
+        r.byte_len()
+    }
+}
+
+priv fn detect_eol_for_move(r: Rope) -> str {
+    let lc = r.line_count()
+    if lc > 1 {
+        let le = r.line_end_byte(0) ?? 0
+        let next_ls = r.line_to_byte(1) ?? le
+        if next_ls >= le + 2 {
+            let b0 = r.byte_at(le) ?? 0u8
+            let b1 = r.byte_at(le + 1) ?? 0u8
+            if b0 == 13u8 && b1 == 10u8 {
+                return "\r\n"
+            }
+        }
+    }
+    "\n"
+}
+
+/// Move the line(s) covered by every cursor/region up (`delta < 0`) or down (`delta > 0`) by 1 line
+/// as a single atomic undoable edit, preserving each cursor's and anchor's column offset.
+pub fn Buffer.move_lines(mut b: Buffer, sels: Selections, delta: i64) -> Option<Selections> fails { Error } {
+    if b.read_only || delta == 0 {
+        return .None
+    }
+    let lc = b.rope.line_count()
+    if lc <= 1 {
+        return .None
+    }
+    let move_up = delta < 0
+    // Collect inclusive (start_line, end_line) blocks across all selections and merge overlapping/adjacent ones
+    let raw_blocks: Vec<(u64, u64)> = []
+    for sel in sels.items {
+        let sl = b.rope.byte_to_line(sel.start()) ?? 0
+        let el = if sel.active && sel.start() < sel.end() {
+            let raw_el = b.rope.byte_to_line(sel.end()) ?? (lc - 1)
+            let el_start = b.rope.line_to_byte(raw_el) ?? 0
+            if raw_el > sl && sel.end() == el_start { raw_el - 1 } else { raw_el }
+        } else {
+            sl
+        }
+        raw_blocks.push((sl, el))
+    }
+    raw_blocks.sort_by { a, b_blk =>
+        if a.0 < b_blk.0 { Ordering.Less }
+        else if a.0 > b_blk.0 { Ordering.Greater }
+        else if a.1 < b_blk.1 { Ordering.Less }
+        else if a.1 > b_blk.1 { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    let blocks: Vec<(u64, u64)> = []
+    for blk in move raw_blocks {
+        if blocks.is_empty() {
+            blocks.push(blk)
+        } else {
+            let last = blocks.len() - 1
+            if blk.0 <= blocks[last].1 + 1 {
+                if blk.1 > blocks[last].1 {
+                    blocks[last] = (blocks[last].0, blk.1)
+                }
+            } else {
+                blocks.push(blk)
+            }
+        }
+    }
+
+    // Check bounds: if any block cannot move in the requested direction, bail cleanly (no partial shift)
+    for blk in blocks {
+        if move_up && blk.0 == 0 {
+            return .None
+        }
+        if !move_up && blk.1 + 1 >= lc {
+            return .None
+        }
+    }
+
+    let eol = detect_eol_for_move(b.rope)
+    let edits: Vec<Edit> = []
+    let line_deltas: Vec<(u64, u64, i64)> = []
+
+    for blk in blocks {
+        let sl = blk.0
+        let el = blk.1
+        if move_up {
+            let prev_line = sl - 1
+            let lo = b.rope.line_to_byte(prev_line) ?? 0
+            let hi = line_with_eol_end(b.rope, el)
+            let prev_content_end = b.rope.line_end_byte(prev_line) ?? lo
+            let prev_text = b.rope.slice(lo, prev_content_end) ?? ""
+            let blk_start = b.rope.line_to_byte(sl) ?? lo
+            let blk_content_end = b.rope.line_end_byte(el) ?? blk_start
+            let blk_text = b.rope.slice(blk_start, blk_content_end) ?? ""
+            let trailing_eol = if el + 1 < lc {
+                b.rope.slice(blk_content_end, hi) ?? eol
+            } else {
+                ""
+            }
+            let replacement = "${blk_text}${eol}${prev_text}${trailing_eol}"
+            edits.push(Edit { start: lo, end: hi, inserted: move replacement })
+            line_deltas.push((sl, el, -1i64))
+        } else {
+            let next_line = el + 1
+            let lo = b.rope.line_to_byte(sl) ?? 0
+            let hi = line_with_eol_end(b.rope, next_line)
+            let blk_content_end = b.rope.line_end_byte(el) ?? lo
+            let blk_text = b.rope.slice(lo, blk_content_end) ?? ""
+            let next_start = b.rope.line_to_byte(next_line) ?? blk_content_end
+            let next_content_end = b.rope.line_end_byte(next_line) ?? next_start
+            let next_text = b.rope.slice(next_start, next_content_end) ?? ""
+            let trailing_eol = if next_line + 1 < lc {
+                b.rope.slice(next_content_end, hi) ?? eol
+            } else {
+                ""
+            }
+            let replacement = "${next_text}${eol}${blk_text}${trailing_eol}"
+            edits.push(Edit { start: lo, end: hi, inserted: move replacement })
+            line_deltas.push((sl, el, 1i64))
+        }
+    }
+
+    if edits.is_empty() {
+        return .None
+    }
+
+    // Record (line, byte_col_in_line) for each anchor and head before mutating
+    let sel_coords: Vec<(u64, u64, u64, u64, bool, u32)> = []
+    for sel in sels.items {
+        let al = b.rope.byte_to_line(sel.anchor) ?? 0
+        let a_ls = b.rope.line_to_byte(al) ?? 0
+        let acol = if sel.anchor >= a_ls { sel.anchor - a_ls } else { 0 }
+        let hl = b.rope.byte_to_line(sel.head) ?? 0
+        let h_ls = b.rope.line_to_byte(hl) ?? 0
+        let hcol = if sel.head >= h_ls { sel.head - h_ls } else { 0 }
+        sel_coords.push((al, acol, hl, hcol, sel.active, sel.sticky_col))
+    }
+
+    let cs = ChangeSet { edits: move edits }
+    let inv = b.rope.apply_changeset(cs)?
+
+    let new_items: Vec<Selection> = []
+    for sc in sel_coords {
+        let al_new = shift_moved_line(sc.0, line_deltas, move_up)
+        let hl_new = shift_moved_line(sc.2, line_deltas, move_up)
+        let a_ls = b.rope.line_to_byte(al_new) ?? 0
+        let a_le = b.rope.line_end_byte(al_new) ?? a_ls
+        let new_anchor = if a_ls + sc.1 <= a_le { a_ls + sc.1 } else { a_le }
+        let h_ls = b.rope.line_to_byte(hl_new) ?? 0
+        let h_le = b.rope.line_end_byte(hl_new) ?? h_ls
+        let new_head = if h_ls + sc.3 <= h_le { h_ls + sc.3 } else { h_le }
+        new_items.push(Selection {
+            anchor: b.rope.floor_char_boundary(new_anchor)
+            head: b.rope.floor_char_boundary(new_head)
+            active: sc.4
+            sticky_col: sc.5
+        })
+    }
+    let after = Selections.normalize(move new_items, sels.primary)
+    b.undo.record(move cs, move inv, sels.clone_sels(), after.clone_sels(), .Command)
+    b.rev = Revision.next(b.rev)
+    .Some(move after)
+}
+
+priv fn shift_moved_line(line: u64, deltas: Vec<(u64, u64, i64)>, move_up: bool) -> u64 {
+    for d in deltas {
+        if line >= d.0 && line <= d.1 {
+            return if move_up { line - 1 } else { line + 1 }
+        }
+    }
+    line
+}

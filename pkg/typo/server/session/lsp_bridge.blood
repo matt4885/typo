@@ -121,16 +121,53 @@ pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
     }
 }
 
-priv fn push_jump_mark(mut s: Session) {
+priv fn current_jump_mark(s: Session) -> JumpMark {
     let pidx = s.layout.active_index()
     let pid = s.layout.active
     let bid = s.layout.panes[pidx].buffer_id
     let off = s.layout.panes[pidx].selections.primary_sel().head
     let sc = s.layout.panes[pidx].scroll_line
+    JumpMark { pane_id: .Some(pid), buffer_id: bid, offset: off, scroll_line: sc }
+}
+
+priv fn push_jump_mark(mut s: Session) {
+    let mark = current_jump_mark(s)
     if s.ui.jump_stack.len() >= 64 {
-        let _ = s.ui.jump_stack.remove(0) ?? JumpMark { pane_id: .None, buffer_id: bid, offset: 0, scroll_line: 0 }
+        let _ = s.ui.jump_stack.remove(0) ?? mark
     }
-    s.ui.jump_stack.push(JumpMark { pane_id: .Some(pid), buffer_id: bid, offset: off, scroll_line: sc })
+    s.ui.jump_stack.push(mark)
+    s.ui.jump_forward_stack.clear()
+}
+
+priv fn apply_jump_mark(mut s: Session, mark: JumpMark) -> bool {
+    if s.find_buffer_index(mark.buffer_id).is_none() {
+        return false
+    }
+    let restored_pane = match mark.pane_id {
+        .Some(pid) => {
+            match s.layout.find_pane_index(pid) {
+                .Some(orig_pidx) => {
+                    if s.layout.panes[orig_pidx].buffer_id == mark.buffer_id {
+                        s.layout.active = pid
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .None => false
+            }
+        }
+        .None => false
+    }
+    if !restored_pane {
+        switch_active_pane_to_buffer(mut s, mark.buffer_id)
+    }
+    let pidx = s.layout.active_index()
+    s.layout.panes[pidx].selections = typo.core.Selections.single(mark.offset)
+    s.layout.panes[pidx].scroll_line = mark.scroll_line
+    clamp_pane_selections(mut s, pidx)
+    ensure_cursor_visible(mut s)
+    true
 }
 
 priv fn jump_back(mut s: Session) {
@@ -138,34 +175,34 @@ priv fn jump_back(mut s: Session) {
     match mark_opt {
         .None => s.message = "Jump stack is empty"
         .Some(mark) => {
-            if s.find_buffer_index(mark.buffer_id).is_some() {
-                let restored_pane = match mark.pane_id {
-                    .Some(pid) => {
-                        match s.layout.find_pane_index(pid) {
-                            .Some(orig_pidx) => {
-                                if s.layout.panes[orig_pidx].buffer_id == mark.buffer_id {
-                                    s.layout.active = pid
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            .None => false
-                        }
-                    }
-                    .None => false
+            let cur = current_jump_mark(s)
+            if apply_jump_mark(mut s, mark) {
+                if s.ui.jump_forward_stack.len() >= 64 {
+                    let _ = s.ui.jump_forward_stack.remove(0) ?? cur
                 }
-                if !restored_pane {
-                    switch_active_pane_to_buffer(mut s, mark.buffer_id)
-                }
-                let pidx = s.layout.active_index()
-                s.layout.panes[pidx].selections = typo.core.Selections.single(mark.offset)
-                s.layout.panes[pidx].scroll_line = mark.scroll_line
-                clamp_pane_selections(mut s, pidx)
-                ensure_cursor_visible(mut s)
-                s.message = "Jumped back (${s.ui.jump_stack.len()} left)"
+                s.ui.jump_forward_stack.push(cur)
+                s.message = "Jumped back (${s.ui.jump_stack.len()} back, ${s.ui.jump_forward_stack.len()} fwd)"
             } else {
                 s.message = "Previous buffer was closed"
+            }
+        }
+    }
+}
+
+priv fn jump_forward(mut s: Session) {
+    let mark_opt: Option<JumpMark> = try { .Some(s.ui.jump_forward_stack.pop()?) } catch { NotFound => .None }
+    match mark_opt {
+        .None => s.message = "No forward jump location"
+        .Some(mark) => {
+            let cur = current_jump_mark(s)
+            if apply_jump_mark(mut s, mark) {
+                if s.ui.jump_stack.len() >= 64 {
+                    let _ = s.ui.jump_stack.remove(0) ?? cur
+                }
+                s.ui.jump_stack.push(cur)
+                s.message = "Jumped forward (${s.ui.jump_stack.len()} back, ${s.ui.jump_forward_stack.len()} fwd)"
+            } else {
+                s.message = "Forward buffer was closed"
             }
         }
     }

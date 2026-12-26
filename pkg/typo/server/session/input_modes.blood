@@ -262,6 +262,30 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
         confirm_picker(mut s)
         return
     }
+    if key == typo.core.KeyEvent.ctrl_ch("o") {
+        let can_split = match s.ui.picker {
+            .Some(p) => p.kind == .FindFile || p.kind == .ProjectFiles || p.kind == .ProjectGrep
+                || p.kind == .Buffers || p.kind == .BufferOccur || p.kind == .GitStatus
+                || p.kind == .GitLog || p.kind == .Diagnostics || p.kind == .Locations || p.kind == .Symbols
+            .None => false
+        }
+        if can_split {
+            confirm_picker_with_split(mut s, .Some(.Vertical))
+            return
+        }
+    }
+    if key == typo.core.KeyEvent.meta_ch("o") {
+        let can_split = match s.ui.picker {
+            .Some(p) => p.kind == .FindFile || p.kind == .ProjectFiles || p.kind == .ProjectGrep
+                || p.kind == .Buffers || p.kind == .BufferOccur || p.kind == .GitStatus
+                || p.kind == .GitLog || p.kind == .Diagnostics || p.kind == .Locations || p.kind == .Symbols
+            .None => false
+        }
+        if can_split {
+            confirm_picker_with_split(mut s, .Some(.Horizontal))
+            return
+        }
+    }
     let vis = picker_visible_rows(s.rows)
     let ctrl_home = typo.core.KeyEvent { code: .Home, mods: typo.core.KeyMods { ctrl: true } }
     let ctrl_end = typo.core.KeyEvent { code: .End, mods: typo.core.KeyMods { ctrl: true } }
@@ -384,6 +408,99 @@ priv fn apply_select_regex(mut s: Session, pattern: str) {
         s.layout.panes[pidx].selections = typo.core.Selections.normalize(move spawned, 0)
         ensure_cursor_visible(mut s)
         log_message(mut s, "Selected ${count} match(es)")
+    }
+}
+
+priv fn apply_filter_selections_regex(mut s: Session, pattern: str, keep: bool) {
+    if pattern.is_empty() {
+        return
+    }
+    let compiled: Option<regex.Matcher> = try {
+        .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+    let m = match move compiled {
+        .Some(v) => v
+        .None => {
+            log_message(mut s, "Invalid regex: ${pattern}")
+            return
+        }
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let cur = s.layout.panes[pidx].selections.clone_sels()
+    let filtered: Vec<typo.core.Selection> = []
+    let new_primary: u64 = 0
+    let idx: u64 = 0
+    for sel in cur.items {
+        let txt = if sel.active && sel.start() < sel.end() {
+            s.buffers[bidx].rope.slice(sel.start(), sel.end()) ?? ""
+        } else {
+            let line = s.buffers[bidx].rope.byte_to_line(sel.head) ?? 0
+            let ls = s.buffers[bidx].rope.line_to_byte(line) ?? 0
+            let le = s.buffers[bidx].rope.line_end_byte(line) ?? ls
+            s.buffers[bidx].rope.slice(ls, le) ?? ""
+        }
+        let matched = regex.find_all(m, txt).len() > 0
+        if (keep && matched) || (!keep && !matched) {
+            if idx == cur.primary {
+                new_primary = filtered.len()
+            }
+            filtered.push(sel)
+        }
+        idx = idx + 1
+    }
+    if filtered.is_empty() {
+        s.message = if keep {
+            "No selections matched '${pattern}' (kept unchanged)"
+        } else {
+            "All selections matched '${pattern}' (kept unchanged)"
+        }
+    } else {
+        let count = filtered.len()
+        s.layout.panes[pidx].selections = typo.core.Selections.normalize(move filtered, new_primary)
+        ensure_cursor_visible(mut s)
+        s.message = "${count} selection(s) remaining"
+    }
+}
+
+priv fn handle_describe_key_mode(mut s: Session, key: typo.core.KeyEvent) {
+    if key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape) {
+        if s.ui.describe_key_trail.is_empty() {
+            s.ui.describe_key_mode = false
+            s.message = "Describe key cancelled"
+            return
+        }
+    }
+    s.ui.describe_key_trail.push(key)
+    let trail_str = format_trail(s.ui.describe_key_trail)
+    match s.keymap.resolve(s.ui.describe_key_trail.view_of()) {
+        typo.core.KeyLookup.Prefix { title, hints: _ } => {
+            s.message = "Describe key: ${trail_str} (${title}) — press next key..."
+        }
+        typo.core.KeyLookup.Command { name, title: _ } => {
+            s.ui.describe_key_mode = false
+            s.ui.describe_key_trail.clear()
+            let md = build_command_doc_markdown(s, name, .Some(trail_str.clone()))
+            s.ui.ext_overlay = .Some(build_markdown_hover_overlay("Key: ${trail_str}", md, 18, s.config.tab_width))
+            s.message = "${trail_str} runs ${name}"
+        }
+        typo.core.KeyLookup.Unbound => {
+            let was_single = s.ui.describe_key_trail.len() == 1
+            s.ui.describe_key_mode = false
+            s.ui.describe_key_trail.clear()
+            let body = if was_single && !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+                match key.code {
+                    typo.core.KeyCode.Char(_) => "**${trail_str}**\n\nSelf-inserting character (inserts text at cursor(s))."
+                    _ => "**${trail_str}**\n\nNot bound to any command."
+                }
+            } else {
+                "**${trail_str}**\n\nNot bound to any command."
+            }
+            s.ui.ext_overlay = .Some(build_markdown_hover_overlay("Key: ${trail_str}", body, 12, s.config.tab_width))
+            s.message = "${trail_str} is undefined"
+        }
     }
 }
 
@@ -575,6 +692,12 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 }
                 PromptKind.SetSetting => {
                     apply_setting_prompt_value(mut s, pr.setting_key, pr.input)
+                }
+                PromptKind.KeepMatching => {
+                    apply_filter_selections_regex(mut s, pr.input, true)
+                }
+                PromptKind.DropMatching => {
+                    apply_filter_selections_regex(mut s, pr.input, false)
                 }
             }
         }

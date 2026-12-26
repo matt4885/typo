@@ -147,6 +147,45 @@ pub fn Selections.collapse_to_primary(mut s: Selections) {
     s.primary = 0
 }
 
+/// Activate region selection on any inactive cursor (keeping existing active anchors intact),
+/// used for Shift+Arrow selection extension.
+pub fn Selections.activate_mark_if_inactive(mut s: Selections) {
+    let next: Vec<Selection> = []
+    for sel in s.items {
+        if sel.active {
+            next.push(sel)
+        } else {
+            next.push(Selection { anchor: sel.head, head: sel.head, active: true, sticky_col: sel.sticky_col })
+        }
+    }
+    s.items = move next
+}
+
+/// Remove the primary cursor when more than one selection is active, promoting the next selection.
+pub fn Selections.remove_primary(mut s: Selections) -> bool {
+    if s.items.len() <= 1 {
+        return false
+    }
+    let _ = s.items.remove(s.primary) ?? Selection.caret(0)
+    if s.primary >= s.items.len() {
+        s.primary = s.items.len() - 1
+    }
+    true
+}
+
+/// Rotate the primary cursor index forward (`delta > 0`) or backward (`delta < 0`).
+pub fn Selections.cycle_primary(mut s: Selections, delta: i64) -> bool {
+    let n = s.items.len()
+    if n <= 1 {
+        return false
+    }
+    let ni = n.to_i64()
+    let cur = s.primary.to_i64()
+    let next = ((cur + delta) % ni + ni) % ni
+    s.primary = next.to_u64()
+    true
+}
+
 pub fn Selections.add_selection(s: Selections, sel: Selection) -> Selections {
     let items: Vec<Selection> = []
     for existing in s.items {
