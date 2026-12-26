@@ -971,3 +971,37 @@ test "min_gutter_width configures line-number gutter width and validates bounds"
         }
     }
 }
+
+test "statusline segment toggles (git_branch, lsp_status, eol, file_stats) work via config and M-x" {
+    let toml_text = r#"
+[editor.statusline]
+git_branch = false
+lsp_status = false
+eol = true
+file_stats = true
+"#
+    let cfg = parse_config_toml(toml_text)?
+    assert !cfg.status_git_branch
+    assert !cfg.status_lsp
+    assert cfg.status_eol
+    assert cfg.status_file_stats
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("win.txt", "line1\r\nline2\r\n")?
+        let s = Session.new_with_config(move cfg)
+        s.open_file("win.txt")?
+        s.git_ctx.branch = "main"
+        s.lsp_active_lang = "blood"
+        let st = s.snapshot().status
+        assert st.git_branch.is_empty()
+        assert st.lsp_status.is_empty()
+        assert st.line_ending == "CRLF"
+        assert st.file_stats == "3L 14B"
+
+        // Re-enable git branch via M-x set.status-git-branch
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.status-git-branch")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.snapshot().status.git_branch == "main"
+    }
+}

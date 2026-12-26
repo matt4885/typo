@@ -327,6 +327,8 @@ pub struct StatusModel {
     pub mode_name: str
     pub git_branch: str
     pub lsp_status: str
+    pub line_ending: str = ""
+    pub file_stats: str = ""
     pub cursor: typo.core.TextPos
     pub selection_count: u64
     pub message: str

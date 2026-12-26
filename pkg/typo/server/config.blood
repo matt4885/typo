@@ -83,6 +83,10 @@ pub struct EditorConfig {
     pub whitespace_tab: str = "→"
     pub transparent_bg: bool = false
     pub show_prefix_hints: bool = true
+    pub status_git_branch: bool = true
+    pub status_lsp: bool = true
+    pub status_eol: bool = false
+    pub status_file_stats: bool = false
     pub auto_pairs: bool = true
     pub auto_indent: bool = true
     pub clipboard_sync: bool = true
@@ -422,6 +426,11 @@ whitespace = "none"
 transparent_bg = false
 # Show the bottom-right floating key-hint popup on prefix chords (C-x, M-s, M-g, C-c):
 show_prefix_hints = true
+# Statusline segment toggles (also configurable under [editor.statusline]):
+status_git_branch = true
+status_lsp = true
+status_eol = false
+status_file_stats = false
 # Smart auto-closing brackets/quotes with skip-over and paired backspace:
 auto_pairs = true
 # Smart automatic indentation when pressing Enter:
@@ -640,6 +649,24 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("show_prefix_hints") is .Some(ph) {
             base.show_prefix_hints = ph
+        }
+        if ed.get_bool("status_git_branch") is .Some(sgb) {
+            base.status_git_branch = sgb
+        }
+        if ed.get_bool("status_lsp") is .Some(slsp) {
+            base.status_lsp = slsp
+        }
+        if ed.get_bool("status_eol") is .Some(seol) {
+            base.status_eol = seol
+        }
+        if ed.get_bool("status_file_stats") is .Some(sfs) {
+            base.status_file_stats = sfs
+        }
+        if ed.get_table("statusline") is .Some(stl) {
+            if stl.get_bool("git_branch") is .Some(sgb) { base.status_git_branch = sgb }
+            if stl.get_bool("lsp_status") is .Some(slsp) { base.status_lsp = slsp }
+            if stl.get_bool("eol") is .Some(seol) { base.status_eol = seol }
+            if stl.get_bool("file_stats") is .Some(sfs) { base.status_file_stats = sfs }
         }
         if ed.get_bool("auto_pairs") is .Some(ap) {
             base.auto_pairs = ap

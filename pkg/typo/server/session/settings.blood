@@ -96,6 +96,14 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.transparent_bg))
     } else if cmd_name == "set.prefix-hints" {
         .Some(format_on_off(cfg.show_prefix_hints))
+    } else if cmd_name == "set.status-git-branch" {
+        .Some(format_on_off(cfg.status_git_branch))
+    } else if cmd_name == "set.status-lsp" {
+        .Some(format_on_off(cfg.status_lsp))
+    } else if cmd_name == "set.status-eol" {
+        .Some(format_on_off(cfg.status_eol))
+    } else if cmd_name == "set.status-file-stats" {
+        .Some(format_on_off(cfg.status_file_stats))
     } else if cmd_name == "set.auto-pairs" {
         .Some(format_on_off(cfg.auto_pairs))
     } else if cmd_name == "set.auto-indent" {
@@ -233,6 +241,46 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "on | off"
         action: "Press Ret to toggle"
         doc: "Show the bottom-right floating key-hint popup when pressing prefix chords (C-x, M-s, M-g, C-c)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Statusline: Git branch"
+        toml_key: "status_git_branch"
+        category: "Statusline"
+        current: format_on_off(cfg.status_git_branch)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Display the [git:<branch>] badge in the bottom statusline."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Statusline: LSP status"
+        toml_key: "status_lsp"
+        category: "Statusline"
+        current: format_on_off(cfg.status_lsp)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Display the [lsp:...] language server & diagnostic count badge in the statusline."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Statusline: EOL indicator"
+        toml_key: "status_eol"
+        category: "Statusline"
+        current: format_on_off(cfg.status_eol)
+        default_val: "off"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Display the active buffer's [LF] or [CRLF] line-ending style in the statusline."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Statusline: file stats"
+        toml_key: "status_file_stats"
+        category: "Statusline"
+        current: format_on_off(cfg.status_file_stats)
+        default_val: "off"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Display active buffer line count and byte/KB size in the statusline."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Soft line wrap"
@@ -751,6 +799,22 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         s.config.show_prefix_hints = !s.config.show_prefix_hints
         s.message = if s.config.show_prefix_hints { "Prefix key hints enabled" } else { "Prefix key hints disabled" }
         return true
+    } else if key == "status_git_branch" {
+        s.config.status_git_branch = !s.config.status_git_branch
+        s.message = if s.config.status_git_branch { "Statusline Git branch shown" } else { "Statusline Git branch hidden" }
+        return true
+    } else if key == "status_lsp" {
+        s.config.status_lsp = !s.config.status_lsp
+        s.message = if s.config.status_lsp { "Statusline LSP badge shown" } else { "Statusline LSP badge hidden" }
+        return true
+    } else if key == "status_eol" {
+        s.config.status_eol = !s.config.status_eol
+        s.message = if s.config.status_eol { "Statusline EOL indicator shown" } else { "Statusline EOL indicator hidden" }
+        return true
+    } else if key == "status_file_stats" {
+        s.config.status_file_stats = !s.config.status_file_stats
+        s.message = if s.config.status_file_stats { "Statusline file stats shown" } else { "Statusline file stats hidden" }
+        return true
     } else if key == "mouse" {
         s.config.mouse = !s.config.mouse
         s.message = if s.config.mouse { "Mouse support enabled" } else { "Mouse support disabled" }
@@ -1190,6 +1254,18 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.prefix-hints" {
         let _ = toggle_or_cycle_setting(mut s, "show_prefix_hints")
+        return .Done
+    } else if name == "set.status-git-branch" {
+        let _ = toggle_or_cycle_setting(mut s, "status_git_branch")
+        return .Done
+    } else if name == "set.status-lsp" {
+        let _ = toggle_or_cycle_setting(mut s, "status_lsp")
+        return .Done
+    } else if name == "set.status-eol" {
+        let _ = toggle_or_cycle_setting(mut s, "status_eol")
+        return .Done
+    } else if name == "set.status-file-stats" {
+        let _ = toggle_or_cycle_setting(mut s, "status_file_stats")
         return .Done
     } else if name == "set.auto-pairs" {
         let _ = toggle_or_cycle_setting(mut s, "auto_pairs")

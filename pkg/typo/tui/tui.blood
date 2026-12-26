@@ -4,13 +4,15 @@ pub fn status_line_text(status: typo.proto.StatusModel) -> str {
     let dirty_mark = if status.dirty { " *" } else { "" }
     let branch_part = if status.git_branch.is_empty() { "" } else { "  [git:${status.git_branch}]" }
     let lsp_part = if status.lsp_status.is_empty() { "" } else { "  [${status.lsp_status}]" }
+    let eol_part = if status.line_ending.is_empty() { "" } else { "  [${status.line_ending}]" }
+    let stats_part = if status.file_stats.is_empty() { "" } else { "  ${status.file_stats}" }
     let sel_part = if status.selection_count > 1 {
         "  ${status.selection_count} sels"
     } else {
         ""
     }
     let msg_part = if status.message.is_empty() { "" } else { "  |  ${status.message}" }
-    " ${status.buffer_name}${dirty_mark}${branch_part}${lsp_part}  [${status.mode_name}]${sel_part}  ${status.cursor.line}:${status.cursor.col}${msg_part}"
+    " ${status.buffer_name}${dirty_mark}${branch_part}${lsp_part}  [${status.mode_name}]${eol_part}${stats_part}${sel_part}  ${status.cursor.line}:${status.cursor.col}${msg_part}"
 }
 
 priv fn fit_middle(text: str, max_cols: u64) -> str {
@@ -28,6 +30,8 @@ pub fn status_line_text_fitted(status: typo.proto.StatusModel, max_cols: u64) ->
     let dirty_mark = if status.dirty { " *" } else { "" }
     let branch_part = if status.git_branch.is_empty() { "" } else { "  [git:${status.git_branch}]" }
     let lsp_part = if status.lsp_status.is_empty() { "" } else { "  [${status.lsp_status}]" }
+    let eol_part = if status.line_ending.is_empty() { "" } else { "  [${status.line_ending}]" }
+    let stats_part = if status.file_stats.is_empty() { "" } else { "  ${status.file_stats}" }
     let sel_part = if status.selection_count > 1 {
         "  ${status.selection_count} sels"
     } else {
@@ -42,6 +46,8 @@ pub fn status_line_text_fitted(status: typo.proto.StatusModel, max_cols: u64) ->
         + ui.tokens.str_width_with(branch_part, .Unicode)
         + ui.tokens.str_width_with(lsp_part, .Unicode)
         + ui.tokens.str_width_with(mode_part, .Unicode)
+        + ui.tokens.str_width_with(eol_part, .Unicode)
+        + ui.tokens.str_width_with(stats_part, .Unicode)
         + ui.tokens.str_width_with(sel_part, .Unicode)
         + ui.tokens.str_width_with(pos_part, .Unicode)
     let avail = if max_cols > core_fixed { max_cols - core_fixed } else { 0 }
@@ -49,7 +55,7 @@ pub fn status_line_text_fitted(status: typo.proto.StatusModel, max_cols: u64) ->
     let name_budget = if avail > min_readable { avail } else { min_readable }
     let clean_name = safe_span_text(status.buffer_name)
     let fitted_name = fit_middle(clean_name, name_budget)
-    " ${fitted_name}${dirty_mark}${branch_part}${lsp_part}${mode_part}${sel_part}${pos_part}${msg_part}"
+    " ${fitted_name}${dirty_mark}${branch_part}${lsp_part}${mode_part}${eol_part}${stats_part}${sel_part}${pos_part}${msg_part}"
 }
 
 priv fn safe_span_text(s: str) -> str {

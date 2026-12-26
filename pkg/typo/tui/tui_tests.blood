@@ -1638,3 +1638,21 @@ test "TestApp renders custom soft_wrap_indicator on continuation rows" {
     let _ = app.draw { mut v => draw_frame(f, mut v) }
     assert app.row(1).starts_with("   » second part")
 }
+
+test "status_line_text renders optional EOL and file_stats segments when populated" {
+    let st = typo.proto.StatusModel {
+        buffer_name: "demo.blood"
+        dirty: false
+        mode_name: "blood"
+        git_branch: ""
+        lsp_status: ""
+        line_ending: "CRLF"
+        file_stats: "12L 420B"
+        cursor: typo.core.TextPos { line: 1, col: 1 }
+        selection_count: 1
+        message: ""
+    }
+    let txt = status_line_text(st)
+    assert txt.contains("[CRLF]")
+    assert txt.contains("12L 420B")
+}
