@@ -1177,7 +1177,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     let wrap_cols = pane_wrap_cols(s, pidx, bidx)
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
     let tw = eff.tab_width
-    let bracket_pair: Option<(u64, u64)> = if is_active {
+    let bracket_pair: Option<(u64, u64)> = if is_active && s.config.match_brackets {
         find_matching_bracket(buf.rope, pane.selections.primary_sel().head)
     } else {
         .None

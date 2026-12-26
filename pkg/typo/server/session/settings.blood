@@ -62,6 +62,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_line_numbers_mode(cfg.line_numbers))
     } else if cmd_name == "set.cursorline" {
         .Some(format_on_off(cfg.cursorline))
+    } else if cmd_name == "set.match-brackets" {
+        .Some(format_on_off(cfg.match_brackets))
     } else if cmd_name == "set.indent-guides" {
         .Some(format_on_off(cfg.indent_guides))
     } else if cmd_name == "set.ruler" || cmd_name == "set.ruler-column" {
@@ -247,6 +249,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "on | off"
         action: "Press Ret to toggle"
         doc: "Subtle background highlight on the active cursor line."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Matching bracket highlight"
+        toml_key: "match_brackets"
+        category: "Appearance"
+        current: format_on_off(cfg.match_brackets)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Highlight the matching (), [], or {} delimiter at or before the cursor."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Indent guides"
@@ -684,6 +696,10 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         s.config.cursorline = !s.config.cursorline
         s.message = if s.config.cursorline { "Cursorline enabled" } else { "Cursorline disabled" }
         return true
+    } else if key == "match_brackets" {
+        s.config.match_brackets = !s.config.match_brackets
+        s.message = if s.config.match_brackets { "Matching bracket highlight enabled" } else { "Matching bracket highlight disabled" }
+        return true
     } else if key == "indent_guides" {
         let next = !s.buffer_config(s.active_buffer_index()).indent_guides
         s.config.indent_guides = next
@@ -1012,6 +1028,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.cursorline" {
         let _ = toggle_or_cycle_setting(mut s, "cursorline")
+        return .Done
+    } else if name == "set.match-brackets" {
+        let _ = toggle_or_cycle_setting(mut s, "match_brackets")
         return .Done
     } else if name == "set.indent-guides" {
         let _ = toggle_or_cycle_setting(mut s, "indent_guides")

@@ -83,6 +83,7 @@ pub struct EditorConfig {
     pub trim_trailing_whitespace_on_save: bool = false
     pub insert_final_newline: bool = false
     pub cursorline: bool = true
+    pub match_brackets: bool = true
     pub indent_guides: bool = true
     pub ruler_column: u64 = 0
     pub inline_diagnostics: typo.proto.InlineDiagnosticsMode = .CursorLine
@@ -415,8 +416,9 @@ auto_reload = true
 # Save hygiene: strip trailing spaces/tabs and/or ensure a trailing newline on save:
 trim_trailing_whitespace_on_save = false
 insert_final_newline = false
-# Subtle highlight on the active cursor line and vertical indent guides:
+# Subtle highlight on the active cursor line, matching brackets, and vertical indent guides:
 cursorline = true
+match_brackets = true
 indent_guides = true
 # Optional vertical column ruler (e.g., ruler_column = 80 or rulers = [80]; 0 disables):
 ruler_column = 0
@@ -607,6 +609,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("cursorline") is .Some(cl) {
             base.cursorline = cl
+        }
+        if ed.get_bool("match_brackets") is .Some(mb) {
+            base.match_brackets = mb
         }
         if ed.get_bool("indent_guides") is .Some(ig) {
             base.indent_guides = ig
