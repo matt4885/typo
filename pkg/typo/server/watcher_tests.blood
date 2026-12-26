@@ -392,6 +392,7 @@ test "end-to-end live watch actor delivers external edits to Session and shuts d
                 run_watch_actor_with_ready(
                     wroot,
                     .None,
+                    [],
                     stop_tok,
                     tx,
                     { => let _ = rtx.try_send(1u8) },

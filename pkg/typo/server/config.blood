@@ -151,6 +151,7 @@ pub struct EditorConfig {
     pub picker_hidden: bool = true
     pub picker_respect_gitignore: bool = true
     pub picker_ignore: Vec<str> = []
+    pub watch_ignore: Vec<str> = []
     pub compile_command: str = ""
     pub shell: str = ""
     pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
@@ -643,6 +644,8 @@ picker_hidden = true
 picker_respect_gitignore = true
 # Extra directory/file glob patterns to exclude from C-x p f and M-s g:
 # picker_ignore = ["dist", "build", "*.min.js"]
+# Extra directory/file glob patterns to ignore in the live filesystem watcher:
+# watch_ignore = ["generated", "*.log"]
 # Default command pre-filled by `M-x compile` (auto-detects blood/cargo/go/pytest/npm/make if empty):
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
@@ -994,6 +997,19 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                         let pat = v.trim()
                         if !pat.is_empty() {
                             base.picker_ignore.push(move pat)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if ed.get_array("watch_ignore") is .Some(wi_arr) {
+            for item in wi_arr {
+                match item {
+                    toml.Value.Str { v } => {
+                        let pat = v.trim()
+                        if !pat.is_empty() {
+                            base.watch_ignore.push(move pat)
                         }
                     }
                     _ => {}

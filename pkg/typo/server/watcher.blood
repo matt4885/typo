@@ -58,6 +58,18 @@ pub fn default_watch_config() -> watch.Config {
     }
 }
 
+/// Build a `watch.Config` extending `default_watch_config()` with user-configured `watch_ignore` rules.
+pub fn watch_config_with_extra_ignore(extra_ignore: [str]) -> watch.Config {
+    let cfg = default_watch_config()
+    for pat in extra_ignore {
+        let trimmed = pat.trim()
+        if !trimmed.is_empty() {
+            cfg.ignore.push(move trimmed)
+        }
+    }
+    cfg
+}
+
 /// Resolve an optional separate directory to watch for `user_config_path` (e.g. `~/.config/typo`)
 /// when it sits outside `workspace_abs`.
 pub fn watch_config_dir_for(user_config_path: str, workspace_abs: str) -> Option<str> {
@@ -197,8 +209,44 @@ priv fn is_under_workspace_root(norm_path: str, workspace_root: str) -> bool {
     norm_path == norm_root || norm_path.starts_with("${norm_root}/")
 }
 
-/// Filter, deduplicate, and classify one raw batch of `watch.Event`s into a single `WatchEvent`.
-pub fn classify_watch_events(events: [watch.Event], workspace_root: str) -> Option<WatchEvent> {
+/// Whether `path` matches default watch ignores or any user-configured `watch_ignore` rule.
+pub fn is_ignored_watch_path_with_extra(path: str, extra_ignore: [str]) -> bool {
+    if is_ignored_watch_path(path) {
+        return true
+    }
+    if extra_ignore.len() == 0 {
+        return false
+    }
+    let norm = std.path.normalize(path)
+    let base_opt: Option<str> = try { .Some(std.path.file_name(norm)?) } catch { NotFound => .None }
+    let base = base_opt ?? norm.clone()
+    for raw_pat in extra_ignore {
+        let pat = raw_pat.trim()
+        if pat.is_empty() {
+            continue
+        }
+        if !pat.contains("*") && !pat.contains("?") && !pat.contains("/") {
+            if path_has_segment(norm, pat) {
+                return true
+            }
+        } else if pat.contains("/") {
+            if wildcard_match(pat, norm) {
+                return true
+            }
+        } else if wildcard_match(pat, base) || wildcard_match(pat, norm) {
+            return true
+        }
+    }
+    false
+}
+
+/// Filter, deduplicate, and classify one raw batch of `watch.Event`s into a single `WatchEvent`,
+/// applying both default ignores and any user-configured `extra_ignore` patterns.
+pub fn classify_watch_events_with_extra(
+    events: [watch.Event],
+    workspace_root: str,
+    extra_ignore: [str],
+) -> Option<WatchEvent> {
     let paths: Vec<str> = []
     let seen = Set.new<str>()
     let git_changed = false
@@ -210,7 +258,7 @@ pub fn classify_watch_events(events: [watch.Event], workspace_root: str) -> Opti
             git_changed = true
             continue
         }
-        if is_ignored_watch_path(norm) {
+        if is_ignored_watch_path_with_extra(norm, extra_ignore) {
             continue
         }
         if !seen.contains(norm) {
@@ -234,6 +282,12 @@ pub fn classify_watch_events(events: [watch.Event], workspace_root: str) -> Opti
     })
 }
 
+/// Filter, deduplicate, and classify one raw batch of `watch.Event`s into a single `WatchEvent`.
+pub fn classify_watch_events(events: [watch.Event], workspace_root: str) -> Option<WatchEvent> {
+    let empty: Vec<str> = []
+    classify_watch_events_with_extra(events, workspace_root, empty.view_of())
+}
+
 /// Drive a background OS filesystem watcher over `workspace_root` (and optional `extra_watch_dir`
 /// for user config) until `stop_token` is cancelled or `ev_tx` closes, emitting coalesced
 /// `WatchEvent`s and calling `on_wake` to wake the TUI/daemon event loop.
@@ -247,12 +301,25 @@ pub fn run_watch_actor(
     ev_tx: std.sync.Sink<WatchEvent>,
     on_wake: || -> (),
 ) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
-    run_watch_actor_with_ready(workspace_root, extra_watch_dir, stop_token, ev_tx, { => () }, on_wake)
+    let empty: Vec<str> = []
+    run_watch_actor_with_ready(workspace_root, extra_watch_dir, empty, stop_token, ev_tx, { => () }, on_wake)
+}
+
+pub fn run_watch_actor_with_ignore(
+    workspace_root: str,
+    extra_watch_dir: Option<str>,
+    extra_ignore: Vec<str>,
+    stop_token: std.tasks.CancelToken,
+    ev_tx: std.sync.Sink<WatchEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    run_watch_actor_with_ready(workspace_root, extra_watch_dir, extra_ignore, stop_token, ev_tx, { => () }, on_wake)
 }
 
 priv fn run_watch_actor_with_ready(
     workspace_root: str,
     extra_watch_dir: Option<str>,
+    extra_ignore: Vec<str>,
     stop_token: std.tasks.CancelToken,
     ev_tx: std.sync.Sink<WatchEvent>,
     on_ready: || -> (),
@@ -262,7 +329,7 @@ priv fn run_watch_actor_with_ready(
         return
     }
     let root_to_watch = if workspace_root.is_empty() { "." } else { workspace_root }
-    let cfg = default_watch_config()
+    let cfg = watch_config_with_extra_ignore(extra_ignore.view_of())
     let w_opt: Option<watch.Watch> = try {
         .Some(watch.Watch.open(move cfg)?)
     } catch {
@@ -329,7 +396,7 @@ priv fn run_watch_actor_with_ready(
             continue
         }
         if !raw_batch.is_empty() {
-            if classify_watch_events(raw_batch.view_of(), root_to_watch) is .Some(wev) {
+            if classify_watch_events_with_extra(raw_batch.view_of(), root_to_watch, extra_ignore.view_of()) is .Some(wev) {
                 match ev_tx.try_send(move wev) {
                     .Ok(()) => on_wake()
                     .Err(std.sync.SendError.Closed { .. }) => break
@@ -495,9 +562,17 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
             workspace_tree_changed = true
         }
         WatchEvent.ChangedPaths { paths: ev_paths, git_changed: gc, workspace_tree_changed: wtc } => {
-            paths = move ev_paths
+            if s.config.watch_ignore.is_empty() {
+                paths = move ev_paths
+            } else {
+                for p in move ev_paths {
+                    if !is_ignored_watch_path_with_extra(p, s.config.watch_ignore.view_of()) {
+                        paths.push(move p)
+                    }
+                }
+            }
             git_changed = gc
-            workspace_tree_changed = wtc
+            workspace_tree_changed = wtc && !paths.is_empty()
         }
     }
 

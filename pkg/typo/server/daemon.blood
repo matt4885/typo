@@ -994,7 +994,11 @@ priv fn run_daemon_actor_hub(
     defer std.sync.Sink.release(move actor_ev_tx)
     let stop_flag = std.sync.Atomic.new<bool>(false)
 
-    run_actor_supervisor(ws_abs, user_cfg_for_watch, home, lsp_enabled, move blood_lsp, actor_ev_tx) { sinks =>
+    let watch_ignore: Vec<str> = []
+    for pat in hub.session.config.watch_ignore {
+        watch_ignore.push(pat.clone())
+    }
+    run_actor_supervisor(ws_abs, user_cfg_for_watch, home, lsp_enabled, move blood_lsp, move watch_ignore, actor_ev_tx) { sinks =>
         scope {
             let actor_relay_task = fork {
                 let relay_hub_tx = accept_hub_tx.share()

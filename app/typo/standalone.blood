@@ -122,8 +122,12 @@ priv fn run_standalone_actor_loop(
     let ready_tx = ready_ch.sink()
     defer std.sync.Sink.release(move ready_tx)
 
+    let watch_ignore: Vec<str> = []
+    for pat in session.config.watch_ignore {
+        watch_ignore.push(pat.clone())
+    }
     let status: i32 = 0
-    typo.server.run_actor_supervisor(workspace_abs, user_cfg_watch, home_dir, true, move blood_lsp, actor_ev_tx) { sinks =>
+    typo.server.run_actor_supervisor(workspace_abs, user_cfg_watch, home_dir, true, move blood_lsp, move watch_ignore, actor_ev_tx) { sinks =>
         sinks.forward_all_outboxes(mut session)
 
         scope {

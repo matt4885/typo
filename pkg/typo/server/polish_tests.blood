@@ -1311,3 +1311,26 @@ picker_ignore = ["dist", "*.min.js"]
         assert !files2.contains("dist/bundle.min.js")
     }
 }
+
+test "watch_ignore parses from config.toml and filters watcher events cleanly" {
+    let cfg = parse_config_toml("[editor]\nwatch_ignore = [\"generated\", \"*.log\"]\n")?
+    assert cfg.watch_ignore.len() == 2
+    assert is_ignored_watch_path_with_extra("generated/out.blood", cfg.watch_ignore.view_of())
+    assert is_ignored_watch_path_with_extra("app/debug.log", cfg.watch_ignore.view_of())
+    assert !is_ignored_watch_path_with_extra("src/main.blood", cfg.watch_ignore.view_of())
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("debug.log", "old\n")?
+        let s = Session.new_with_config(move cfg)
+        s.open_file("debug.log")?
+        std.sys.write_text("debug.log", "new\n")?
+        // Ignored by watch_ignore -> apply_watch_event ignores the path and does not reload
+        let changed = s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: ["debug.log"]
+            git_changed: false
+            workspace_tree_changed: false
+        })
+        assert !changed
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "old\n"
+    }
+}

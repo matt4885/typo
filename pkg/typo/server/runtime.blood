@@ -158,6 +158,7 @@ pub fn run_actor_supervisor(
     home_dir: str,
     enable_lsp: bool,
     move prewarm_blood_lsp: Option<LspServerConfig>,
+    move watch_ignore: Vec<str>,
     ev_tx: std.sync.Sink<ActorEvent>,
     body: |ActorSinks| -> (),
 ) needs {
@@ -168,9 +169,9 @@ pub fn run_actor_supervisor(
     std.os.Libc,
     std.tasks.Tasks,
 } {
-    let watch_init_ch = std.sync.Channel.new<(str, Option<str>)>(1)
+    let watch_init_ch = std.sync.Channel.new<(str, Option<str>, Vec<str>)>(1)
     defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((workspace_abs.clone(), watch_config_dir_for(user_cfg_path, workspace_abs)))
+    let _ = watch_init_ch.try_send((workspace_abs.clone(), watch_config_dir_for(user_cfg_path, workspace_abs), move watch_ignore))
 
     let watch_cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move watch_cancel)
@@ -254,13 +255,13 @@ pub fn run_actor_supervisor(
             defer std.sync.Sink.release(move local_tx)
             let out_tx = ev_tx.share()
             defer std.sync.Sink.release(move out_tx)
-            let init_opt: Option<(str, Option<str>)> = try {
+            let init_opt: Option<(str, Option<str>, Vec<str>)> = try {
                 .Some(watch_init_ch.recv()?)
             } catch {
                 std.sync.ChannelClosed => .None
             }
-            if init_opt is .Some(pair) {
-                run_watch_actor(pair.0, pair.1, watch_stop_tok, local_tx) {
+            if init_opt is .Some(triple) {
+                run_watch_actor_with_ignore(triple.0, triple.1, triple.2, watch_stop_tok, local_tx) {
                     let drained: Vec<WatchEvent> = []
                     let _ = local_ch.drain(mut drained)
                     for wev in move drained {
