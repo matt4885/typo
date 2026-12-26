@@ -360,6 +360,17 @@ pub fn GitContext.list_changed_files(
     out
 }
 
+priv fn open_store_opt(repo: git.Repo) -> Option<git.object.Store> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(git.object.Store.open(repo)?)
+}
+
+priv fn read_commit_opt(
+    mut store: git.object.Store,
+    oid: git.Oid,
+) -> Option<git.object.Commit> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(store.read_commit(oid)?)
+}
+
 priv fn walk_commits_fallible(repo: git.Repo, limit: u64) -> Vec<git.rev.Entry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let head_oid = match git.refs.resolve_head(repo)? {
         .Some(oid) => oid
@@ -370,6 +381,44 @@ priv fn walk_commits_fallible(repo: git.Repo, limit: u64) -> Vec<git.rev.Entry> 
     let w = git.rev.Walk.new(opts)
     w.push(head_oid)
     w.walk(mut store)?
+}
+
+priv fn walk_commits_shallow_fallback(
+    mut store: git.object.Store,
+    head_oid: git.Oid,
+    limit: u64,
+) -> Vec<GitCommitSummary> needs { std.sys.Fs } {
+    let out: Vec<GitCommitSummary> = []
+    let cur_opt: Option<git.Oid> = .Some(head_oid)
+    while out.len() < limit {
+        let oid = match cur_opt {
+            .Some(o) => o
+            .None => break
+        }
+        let commit = match read_commit_opt(mut store, oid) ?? .None {
+            .Some(c) => c
+            .None => break
+        }
+        let short_id = oid.short_hex(7)
+        let full_id = oid.to_hex()
+        let date_str = format_unix_timestamp_utc(commit.author.timestamp)
+        let detail = "commit ${full_id}\nAuthor: ${commit.author.name} <${commit.author.email}>\nDate:   ${date_str}\n\n${commit.message}\n"
+        let next_oid: Option<git.Oid> = if !commit.parents.is_empty() {
+            .Some(commit.parents[0])
+        } else {
+            .None
+        }
+        out.push(GitCommitSummary {
+            short_oid: move short_id
+            full_oid: move full_id
+            summary: commit.summary.clone()
+            author_name: commit.author.name.clone()
+            author_email: commit.author.email.clone()
+            detail_text: move detail
+        })
+        cur_opt = next_oid
+    }
+    out
 }
 
 /// List recent Git commits reachable from HEAD (`C-x v l`).
@@ -385,19 +434,31 @@ pub fn GitContext.list_recent_commits(
         .None => return out
     }
     let entries = walk_commits_fallible(repo, limit) ?? []
-    for entry in entries {
-        let short_id = entry.oid.short_hex(7)
-        let full_id = entry.oid.to_hex()
-        let date_str = format_unix_timestamp_utc(entry.commit.author.timestamp)
-        let detail = "commit ${full_id}\nAuthor: ${entry.commit.author.name} <${entry.commit.author.email}>\nDate:   ${date_str}\n\n${entry.commit.message}\n"
-        out.push(GitCommitSummary {
-            short_oid: move short_id
-            full_oid: move full_id
-            summary: entry.commit.summary.clone()
-            author_name: entry.commit.author.name.clone()
-            author_email: entry.commit.author.email.clone()
-            detail_text: move detail
-        })
+    if !entries.is_empty() {
+        for entry in entries {
+            let short_id = entry.oid.short_hex(7)
+            let full_id = entry.oid.to_hex()
+            let date_str = format_unix_timestamp_utc(entry.commit.author.timestamp)
+            let detail = "commit ${full_id}\nAuthor: ${entry.commit.author.name} <${entry.commit.author.email}>\nDate:   ${date_str}\n\n${entry.commit.message}\n"
+            out.push(GitCommitSummary {
+                short_oid: move short_id
+                full_oid: move full_id
+                summary: entry.commit.summary.clone()
+                author_name: entry.commit.author.name.clone()
+                author_email: entry.commit.author.email.clone()
+                detail_text: move detail
+            })
+        }
+        return out
+    }
+    // Shallow-clone fallback when `git.rev.Walk` stops on an absent parent object
+    let head_opt: Option<git.Oid> = git.refs.resolve_head(repo) ?? .None
+    if head_opt is .Some(head_oid) {
+        let store = match open_store_opt(repo) ?? .None {
+            .Some(s) => s
+            .None => return out
+        }
+        return walk_commits_shallow_fallback(mut store, head_oid, limit)
     }
     out
 }
@@ -655,7 +716,23 @@ priv fn blame_line_fallible(
             })
         }
         let parent_oid = cur_commit.parents[0]
-        let parent_commit = store.read_commit(parent_oid)?
+        let parent_commit = match read_commit_opt(mut store, parent_oid) ?? .None {
+            .Some(c) => c
+            .None => {
+                // Shallow-clone boundary (parent object absent): attribute line to cur_commit
+                return .Some(GitBlameInfo {
+                    committed: true
+                    short_oid: cur_oid.short_hex(7)
+                    full_oid: cur_oid.to_hex()
+                    author_name: cur_commit.author.name.clone()
+                    author_email: cur_commit.author.email.clone()
+                    timestamp_utc: format_unix_timestamp_utc(cur_commit.author.timestamp)
+                    summary: cur_commit.summary.clone()
+                    message: cur_commit.message.clone()
+                    line_number: target_line_0 + 1
+                })
+            }
+        }
         let parent_entry_opt = read_tree_path_opt(mut store, parent_commit.tree, rel_path) ?? .None
         match move parent_entry_opt {
             .None => {
@@ -765,8 +842,10 @@ priv fn format_commit_patch_fallible(
     }
 
     let parent_tree: Option<git.Oid> = if !commit.parents.is_empty() {
-        let pcommit = store.read_commit(commit.parents[0])?
-        .Some(pcommit.tree)
+        match read_commit_opt(mut store, commit.parents[0]) ?? .None {
+            .Some(pcommit) => .Some(pcommit.tree)
+            .None => .None
+        }
     } else {
         .None
     }

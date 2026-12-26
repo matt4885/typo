@@ -65,6 +65,7 @@ All notable changes to Typo are documented in this file.
   - **Mouse Pane Header Drag-to-Move / Swap**: clicking a split pane header focuses it, and dragging it onto another pane previews `[moving]` / `[drop: swap|left|right|top|bottom]` and dispatches `ClientEvent.MovePane` on release to swap slots (center) or re-dock as a split on that edge.
 
 ### Fixed
+- **Shallow-Clone Git Blame, Log & Commit Patches (`pkg/typo/server/git_vc.blood`)**: handled missing parent commit objects at shallow-clone boundaries (`git clone --depth=1`) cleanly in `git.blame`, `git.log`, and `format_commit_patch` instead of failing when walking past the shallow root.
 - **LSP `resolveProvider` Capability & Per-Language Statusline Badge (`pkg/typo/server/lsp/`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`)**:
   - Parsed `capabilities.completionProvider.resolveProvider` during LSP `initialize` so servers without lazy completion resolve (such as `clangd`) never receive rejected `completionItem/resolve` calls or stall on `"Loading documentation..."` for doc-less items like `#include` headers, and cleared loading state cleanly if a `completionItem/resolve` request fails.
   - Tracked ready LSP servers per language (`Session.lsp_ready_langs`) so the statusline `[lsp:<lang>]` badge and error/warning counts reflect the active buffer's actual language rather than displaying `[lsp:blood]` while editing non-Blood files like `main.c`.
