@@ -1204,3 +1204,44 @@ file_types = ["*.blood.in", "blood.tmpl"]
         assert s.buffers[s.active_buffer_index()].rope.to_str() == "# FROM scratch\n"
     }
 }
+
+test ".editorconfig hierarchical inheritance, brace globs, root=true, and live editorconfig toggle" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("web/sub")?
+        std.sys.write_text(".editorconfig", "root = true\n\n[*]\nindent_style = space\nindent_size = 4\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n\n[*.{ts,tsx}]\nindent_size = 2\n")?
+        std.sys.write_text("web/.editorconfig", "[*.ts]\nindent_style = tab\ntab_width = 8\nend_of_line = crlf\nmax_line_length = 100\n")?
+        std.sys.write_text("web/sub/app.ts", "const x = 1   ")?
+        std.sys.write_text("main.blood", "let a = 1   ")?
+
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 20 })
+
+        // web/sub/app.ts inherits root trim/final_newline + web/.editorconfig tab/8/crlf/100!
+        s.open_file("web/sub/app.ts")?
+        let eff_ts = s.buffer_config(s.active_buffer_index())
+        assert eff_ts.use_tabs
+        assert eff_ts.tab_width == 8
+        assert eff_ts.default_line_ending == .Crlf
+        assert eff_ts.fill_column == 100
+        assert eff_ts.trim_trailing_whitespace_on_save
+        assert eff_ts.insert_final_newline
+        s.save_file()
+        assert std.sys.Fs.read_text("web/sub/app.ts")? == "const x = 1\r\n"
+
+        // main.blood inherits root 4-space + trim + LF final newline
+        s.open_file("main.blood")?
+        let eff_bl = s.buffer_config(s.active_buffer_index())
+        assert !eff_bl.use_tabs
+        assert eff_bl.tab_width == 4
+        assert eff_bl.trim_trailing_whitespace_on_save
+        s.save_file()
+        assert std.sys.Fs.read_text("main.blood")? == "let a = 1\n"
+
+        // Disabling editorconfig via M-x set.editorconfig reverts to [editor] defaults
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.editorconfig")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.editorconfig
+        assert !s.buffer_config(s.active_buffer_index()).trim_trailing_whitespace_on_save
+    }
+}

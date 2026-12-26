@@ -209,6 +209,7 @@ pub struct Session {
     priv external_warned_meta: Map<u64, (u64, i64)>
     priv config_disk_meta: Map<str, (u64, i64)>
     priv recovery_revs: Map<u64, u64>
+    priv editorconfig_cache: Map<u64, EditorConfigProps>
     priv ui: ClientUiState
 }
 
@@ -297,6 +298,7 @@ pub fn Session.new_with_config_and_extensions(
         external_warned_meta: Map.new<u64, (u64, i64)>()
         config_disk_meta: Map.new<str, (u64, i64)>()
         recovery_revs: Map.new<u64, u64>()
+        editorconfig_cache: Map.new<u64, EditorConfigProps>()
         ui: ClientUiState.new()
     }
     sync_pane_dimensions(mut s)
@@ -459,6 +461,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.format_on_save { 1610612741 } else { 0 })
         + (if s.config.lsp_enabled { 1879048183 } else { 0 })
         + (if s.config.default_line_ending == .Crlf { 2013265921 } else { 0 })
+        + (if s.config.editorconfig { 2080374787 } else { 0 })
         + s.config.ruler_column * 353
         + s.config.tab_width * 409
         + s.config.min_gutter_width * 413
@@ -550,13 +553,52 @@ pub fn Session.active_buffer_id(s: Session) -> typo.core.BufferId {
     s.layout.panes[pidx].buffer_id
 }
 
-/// Resolve effective settings for buffer at `bidx` (layering `[languages.<lang>]` over `[editor]`).
+/// Resolve effective settings for buffer at `bidx` (layering `[languages.<lang>]` and `.editorconfig` over `[editor]`).
 pub fn Session.buffer_config(s: Session, bidx: u64) -> EffectiveBufferConfig {
     if bidx < s.buffers.len() {
         let lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
-        s.config.effective_for_lang(lang)
+        let eff = s.config.effective_for_lang(lang)
+        if s.config.editorconfig {
+            let bid = s.buffers[bidx].id
+            if s.editorconfig_cache.get_view(bid.raw) is .Some(ec) {
+                if ec.tab_width is .Some(v) { eff.tab_width = v }
+                if ec.use_tabs is .Some(v) { eff.use_tabs = v }
+                if ec.end_of_line is .Some(v) { eff.default_line_ending = v }
+                if ec.trim_trailing_whitespace is .Some(v) { eff.trim_trailing_whitespace_on_save = v }
+                if ec.insert_final_newline is .Some(v) { eff.insert_final_newline = v }
+                if ec.max_line_length is .Some(v) { eff.fill_column = v }
+            }
+        }
+        eff
     } else {
         s.config.effective_for_lang("")
+    }
+}
+
+priv fn refresh_editorconfig_for_buffer(mut s: Session, bidx: u64) needs { std.sys.Fs } {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let bid = s.buffers[bidx].id
+    if !s.config.editorconfig {
+        let _ = s.editorconfig_cache.remove(bid.raw)
+        return
+    }
+    if s.buffers[bidx].path is .Some(p) {
+        match resolve_editorconfig_for_path(p, s.workspace_root) {
+            .Some(ec) => s.editorconfig_cache.insert(bid.raw, ec)
+            .None => { let _ = s.editorconfig_cache.remove(bid.raw) }
+        }
+    } else {
+        let _ = s.editorconfig_cache.remove(bid.raw)
+    }
+}
+
+priv fn refresh_all_editorconfigs(mut s: Session) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        refresh_editorconfig_for_buffer(mut s, i)
+        i = i + 1
     }
 }
 
@@ -744,6 +786,7 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
 
     s.memory.record_file(s.workspace_root, norm_path)
     switch_active_pane_to_buffer(mut s, target_id)
+    refresh_editorconfig_for_buffer(mut s, s.active_buffer_index())
     s.pending_keys.clear()
     s.ui.search = .None
     close_picker_and_cancel(mut s)
@@ -1002,6 +1045,7 @@ priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
             apply_key_overrides(mut km, s.config)
             s.keymap = move km
             s.ast_ctx.reset_probed_grammars()
+            refresh_all_editorconfigs(mut s)
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
             refresh_visible_git_diffs(mut s)

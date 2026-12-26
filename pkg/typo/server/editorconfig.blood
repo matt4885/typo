@@ -1,0 +1,285 @@
+namespace typo.server
+
+@derive(Copy, Eq)
+pub struct EditorConfigProps {
+    pub tab_width: Option<u64> = .None
+    pub use_tabs: Option<bool> = .None
+    pub end_of_line: Option<LineEnding> = .None
+    pub trim_trailing_whitespace: Option<bool> = .None
+    pub insert_final_newline: Option<bool> = .None
+    pub max_line_length: Option<u64> = .None
+}
+
+pub fn EditorConfigProps.is_empty(p: EditorConfigProps) -> bool {
+    p.tab_width.is_none()
+        && p.use_tabs.is_none()
+        && p.end_of_line.is_none()
+        && p.trim_trailing_whitespace.is_none()
+        && p.insert_final_newline.is_none()
+        && p.max_line_length.is_none()
+}
+
+/// Match an EditorConfig section pattern (supporting `*`, `**`, `?`, and single `{a,b,c}` brace groups)
+/// against a path relative to the `.editorconfig`'s directory.
+pub fn match_editorconfig_glob(section: str, rel_path: str) -> bool {
+    let sec = section.trim()
+    if sec.is_empty() || rel_path.is_empty() {
+        return false
+    }
+    // Expand first `{a,b,c}` brace group if present
+    let lbrace: Option<u64> = try { .Some(std.text.find(sec, "{")?) } catch { NotFound => .None }
+    if lbrace is .Some(lb) {
+        let rest_after = typo.core.slice_str(sec, lb + 1, sec.len())
+        let rbrace_rel: Option<u64> = try { .Some(std.text.find(rest_after, "}")?) } catch { NotFound => .None }
+        if rbrace_rel is .Some(rb_rel) {
+            let rb = lb + 1 + rb_rel
+            let prefix = typo.core.slice_str(sec, 0, lb)
+            let inner = typo.core.slice_str(sec, lb + 1, rb)
+            let suffix = typo.core.slice_str(sec, rb + 1, sec.len())
+            let alts = inner.split(",")
+            for alt in alts {
+                let expanded = "${prefix}${alt}${suffix}"
+                if match_editorconfig_glob(expanded, rel_path) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    let norm_rel = normalize_file_path(rel_path)
+    let pat = if sec.starts_with("/") {
+        sec.strip_prefix("/") ?? sec
+    } else {
+        sec.clone()
+    }
+    if pat.contains("/") {
+        // EditorConfig `**/` matches zero or more directories
+        if pat.starts_with("**/") {
+            let tail = pat.strip_prefix("**/") ?? pat
+            if wildcard_match(tail, norm_rel) {
+                return true
+            }
+        }
+        return wildcard_match(pat, norm_rel)
+    }
+    // Section without `/` matches against the basename of the file
+    let parts = norm_rel.split("/")
+    let base = if parts.is_empty() { norm_rel } else { parts[parts.len() - 1].clone() }
+    wildcard_match(pat, base)
+}
+
+priv fn parse_ec_bool(val: str) -> Option<bool> {
+    let low = ascii_lower(val.trim())
+    if low == "true" { .Some(true) }
+    else if low == "false" { .Some(false) }
+    else { .None }
+}
+
+priv fn parse_ec_u64(val: str) -> Option<u64> {
+    let trimmed = val.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    try { .Some(std.num.parse_u64(trimmed)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// Apply a single `.editorconfig` file's contents onto `props` for `rel_path`.
+/// Returns `true` if `root = true` was declared in the file's top-level preamble.
+pub fn apply_editorconfig_text(text: str, rel_path: str, mut props: EditorConfigProps) -> bool {
+    let is_root = false
+    let in_preamble = true
+    let section_matches = false
+
+    let lines = text.lines()
+    for raw_line in lines {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") && line.len() >= 2 {
+            in_preamble = false
+            let inner = typo.core.slice_str(line, 1, line.len() - 1)
+            section_matches = match_editorconfig_glob(inner, rel_path)
+            continue
+        }
+        let eq_opt: Option<u64> = try { .Some(std.text.find(line, "=")?) } catch { NotFound => .None }
+        let eq_pos = match eq_opt {
+            .Some(p) => p
+            .None => continue
+        }
+        let key = ascii_lower(typo.core.slice_str(line, 0, eq_pos).trim())
+        let val = ascii_lower(typo.core.slice_str(line, eq_pos + 1, line.len()).trim())
+        if in_preamble {
+            if key == "root" && val == "true" {
+                is_root = true
+            }
+            continue
+        }
+        if !section_matches {
+            continue
+        }
+        if key == "indent_style" {
+            if val == "tab" {
+                props.use_tabs = .Some(true)
+            } else if val == "space" {
+                props.use_tabs = .Some(false)
+            } else if val == "unset" {
+                props.use_tabs = .None
+            }
+        } else if key == "indent_size" {
+            if val == "unset" {
+                props.tab_width = .None
+            } else if val != "tab" {
+                if parse_ec_u64(val) is .Some(n) {
+                    if n >= 1 && n <= 16 {
+                        props.tab_width = .Some(n)
+                    }
+                }
+            }
+        } else if key == "tab_width" {
+            if val == "unset" {
+                props.tab_width = .None
+            } else if parse_ec_u64(val) is .Some(n) {
+                if n >= 1 && n <= 16 {
+                    props.tab_width = .Some(n)
+                }
+            }
+        } else if key == "end_of_line" {
+            if val == "unset" {
+                props.end_of_line = .None
+            } else if parse_line_ending(val) is .Some(eol) {
+                props.end_of_line = .Some(eol)
+            }
+        } else if key == "trim_trailing_whitespace" {
+            if val == "unset" {
+                props.trim_trailing_whitespace = .None
+            } else if parse_ec_bool(val) is .Some(b) {
+                props.trim_trailing_whitespace = .Some(b)
+            }
+        } else if key == "insert_final_newline" {
+            if val == "unset" {
+                props.insert_final_newline = .None
+            } else if parse_ec_bool(val) is .Some(b) {
+                props.insert_final_newline = .Some(b)
+            }
+        } else if key == "max_line_length" {
+            if val == "unset" || val == "off" {
+                props.max_line_length = .None
+            } else if parse_ec_u64(val) is .Some(n) {
+                if n >= 20 && n <= 240 {
+                    props.max_line_length = .Some(n)
+                }
+            }
+        }
+    }
+    is_root
+}
+
+priv fn rel_path_from_dir(dir: str, full_path: str) -> str {
+    let norm_full = normalize_file_path(full_path)
+    let norm_dir = normalize_file_path(dir)
+    if norm_dir.is_empty() || norm_dir == "." {
+        return norm_full
+    }
+    let pfx = if norm_dir == "/" { "/" } else { "${norm_dir}/" }
+    if norm_full.starts_with(pfx) {
+        norm_full.strip_prefix(pfx) ?? norm_full
+    } else {
+        norm_full
+    }
+}
+
+/// Walk upward from `file_path`'s directory to collect applicable `.editorconfig` files
+/// (stopping at `root = true` or directory root) and merge them top-down.
+pub fn resolve_editorconfig_for_path(file_path: str, workspace_root: str) -> Option<EditorConfigProps> needs { std.sys.Fs } {
+    if file_path.is_empty() {
+        return .None
+    }
+    let norm_file = normalize_file_path(file_path)
+    let cur_dir = try {
+        let p = std.path.parent(norm_file)?
+        if p.is_empty() { "." } else { p }
+    } catch {
+        NotFound => "."
+    }
+
+    let found_files: Vec<(str, str)> = []
+    let depth: u64 = 0
+    let done = false
+    while !done && depth < 16 {
+        let ec_path = if cur_dir == "." || cur_dir.is_empty() {
+            ".editorconfig"
+        } else {
+            std.path.join(cur_dir, ".editorconfig")
+        }
+        if (std.sys.Fs.exists(ec_path) ?? false) {
+            let txt_opt: Option<str> = try {
+                .Some(std.sys.Fs.read_text(ec_path)?)
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => .None
+            }
+            if txt_opt is .Some(txt) {
+                let rel = rel_path_from_dir(cur_dir, norm_file)
+                let probe = EditorConfigProps {}
+                let is_root = apply_editorconfig_text(txt, rel, mut probe)
+                found_files.push((move rel, move txt))
+                if is_root {
+                    break
+                }
+            }
+        }
+        if cur_dir == "." || cur_dir == "/" || cur_dir.is_empty() {
+            done = true
+        } else {
+            let next_parent: Option<str> = try { .Some(std.path.parent(cur_dir)?) } catch { NotFound => .None }
+            match move next_parent {
+                .Some(np) => {
+                    if np == cur_dir {
+                        done = true
+                    } else if np.is_empty() {
+                        cur_dir = "."
+                    } else {
+                        cur_dir = move np
+                    }
+                }
+                .None => {
+                    cur_dir = "."
+                }
+            }
+        }
+        depth = depth + 1
+    }
+
+    // Also check explicit workspace_root/.editorconfig if not already traversed
+    if !workspace_root.is_empty() && workspace_root != "." && !norm_file.starts_with("/") {
+        let ws_ec = std.path.join(workspace_root, ".editorconfig")
+        if found_files.is_empty() && (std.sys.Fs.exists(ws_ec) ?? false) {
+            let txt_opt: Option<str> = try {
+                .Some(std.sys.Fs.read_text(ws_ec)?)
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => .None
+            }
+            if txt_opt is .Some(txt) {
+                found_files.push((norm_file.clone(), move txt))
+            }
+        }
+    }
+
+    if found_files.is_empty() {
+        return .None
+    }
+
+    // Apply top-down (outermost ancestor first, nearest directory last)
+    let merged = EditorConfigProps {}
+    let i = found_files.len()
+    while i > 0 {
+        i = i - 1
+        let _ = apply_editorconfig_text(found_files[i].1, found_files[i].0, mut merged)
+    }
+    if merged.is_empty() {
+        .None
+    } else {
+        .Some(merged)
+    }
+}

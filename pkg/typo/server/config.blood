@@ -130,6 +130,7 @@ pub struct EditorConfig {
     pub format_on_save: bool = false
     pub default_line_ending: LineEnding = .Lf
     pub invalid_default_line_ending: Option<str> = .None
+    pub editorconfig: bool = true
     pub cursorline: bool = true
     pub match_brackets: bool = true
     pub indent_guides: bool = true
@@ -579,6 +580,8 @@ insert_final_newline = false
 format_on_save = false
 # Default line ending for new buffers: "lf" | "crlf"
 default_line_ending = "lf"
+# Automatically inherit indentation/EOL/trim settings from workspace `.editorconfig` files:
+editorconfig = true
 # Subtle highlight on the active cursor line, matching brackets, and vertical indent guides:
 cursorline = true
 match_brackets = true
@@ -851,6 +854,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                     base.invalid_default_line_ending = .Some(dle.clone())
                 }
             }
+        }
+        if ed.get_bool("editorconfig") is .Some(ec) {
+            base.editorconfig = ec
         }
         if ed.get_bool("cursorline") is .Some(cl) {
             base.cursorline = cl

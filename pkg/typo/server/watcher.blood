@@ -676,6 +676,18 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
         }
     }
 
+    // 3b. Refresh cached .editorconfig props when any .editorconfig changes externally
+    let ec_changed = check_all_buffers || for p in paths {
+        if p == ".editorconfig" || p.ends_with("/.editorconfig") {
+            break true
+        }
+    } else {
+        false
+    }
+    if ec_changed && s.config.editorconfig {
+        refresh_all_editorconfigs(mut s)
+    }
+
     // 4. Refresh Git context & visible gutter diffs on Git metadata changes or reloaded files
     let git_refreshed = false
     if git_changed {
