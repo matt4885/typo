@@ -1364,3 +1364,45 @@ test "remember_cursor and frecency_ranking gate cursor restoration and picker fr
         }
     }
 }
+
+test "terminal_scrollback configures vt.Terminal scrollback limit and validates bounds" {
+    let cfg_zero = parse_config_toml("[editor]\nterminal_scrollback = 0\n")?
+    assert cfg_zero.terminal_scrollback == 0
+
+    provide { std.sys.MemFs } {
+        // 1. terminal_scrollback = 0 disables vt scrollback completely
+        let s0 = Session.new_with_config(move cfg_zero)
+        let _ = s0.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 10 })
+        let _ = s0.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s0.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s0.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        assert s0.terminals.len() == 1
+        let tid = s0.terminals[0].term_id
+        let flood = ""
+        let i: u64 = 0
+        while i < 40 {
+            flood.push("line ${i}\r\n")
+            i = i + 1
+        }
+        let _ = s0.apply_term_event(TermEvent.Output { term_id: tid, bytes: std.bytes.of_str(flood) })
+        assert s0.terminals[0].vt.scrollback_len() == 0
+
+        // 2. Non-zero terminal_scrollback enables scrollback and scales vt byte budget
+        let cfg_sm = parse_config_toml("[editor]\nterminal_scrollback = 500\n")?
+        let s1 = Session.new_with_config(move cfg_sm)
+        let _ = s1.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 10 })
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        assert s1.terminals[0].vt.scrollback_bytes > 0
+
+        // 3. Update via M-x set.terminal-scrollback -> 8000
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s1, "set.terminal-scrollback")
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s1, "8000")
+        let _ = s1.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s1.config.terminal_scrollback == 8000
+    }
+}

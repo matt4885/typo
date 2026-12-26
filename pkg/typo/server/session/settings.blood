@@ -173,6 +173,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.picker_hidden))
     } else if cmd_name == "set.picker-gitignore" {
         .Some(format_on_off(cfg.picker_respect_gitignore))
+    } else if cmd_name == "set.terminal-scrollback" {
+        .Some("${cfg.terminal_scrollback}")
     } else {
         .None
     }
@@ -724,6 +726,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         doc: "Shell executable launched by new integrated PTY terminals (C-x p t)."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Terminal scrollback lines"
+        toml_key: "terminal_scrollback"
+        category: "Tools"
+        current: if cfg.terminal_scrollback == 0 { "disabled" } else { "${cfg.terminal_scrollback}" }
+        default_val: "4000"
+        values: "0 (disabled) or 1..100000"
+        action: "Press Ret to enter scrollback lines"
+        doc: "Maximum scrollback lines retained by new integrated PTY terminals and line-mode copy snapshots."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
         title: "Auto-reload on disk change"
         toml_key: "auto_reload"
         category: "Persistence"
@@ -1244,6 +1256,8 @@ priv fn open_setting_prompt(mut s: Session, key: str) {
         ("Default compile command (empty = auto): ", s.config.compile_command.clone())
     } else if key == "shell" {
         ("Terminal shell (empty = $$SHELL): ", s.config.shell.clone())
+    } else if key == "terminal_scrollback" {
+        ("Terminal scrollback lines (0-100000): ", "${s.config.terminal_scrollback}")
     } else if key == "jump_label_alphabet" {
         ("Jump label alphabet (empty = default): ", s.config.jump_label_alphabet.clone())
     } else if key == "soft_wrap_indicator" {
@@ -1399,6 +1413,22 @@ priv fn apply_setting_prompt_value(mut s: Session, key: str, raw: str) {
             "Terminal shell reset to $$SHELL (session only)"
         } else {
             "Terminal shell: ${trimmed} (session only)"
+        }
+    } else if key == "terminal_scrollback" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v <= 100000 {
+                    s.config.terminal_scrollback = v
+                    s.message = if v == 0 {
+                        "Terminal scrollback disabled (session only)"
+                    } else {
+                        "Terminal scrollback: ${v} lines (session only)"
+                    }
+                } else {
+                    s.message = "Terminal scrollback must be between 0 and 100000"
+                }
+            }
+            .None => s.message = "Invalid terminal scrollback: ${raw}"
         }
     } else if key == "jump_label_alphabet" {
         let trimmed = raw.trim()
@@ -1643,6 +1673,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.picker-gitignore" {
         let _ = toggle_or_cycle_setting(mut s, "picker_respect_gitignore")
+        return .Done
+    } else if name == "set.terminal-scrollback" {
+        open_setting_prompt(mut s, "terminal_scrollback")
         return .Done
     }
     .NotHandled

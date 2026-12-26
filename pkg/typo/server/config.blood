@@ -156,6 +156,7 @@ pub struct EditorConfig {
     pub watch_ignore: Vec<str> = []
     pub compile_command: str = ""
     pub shell: str = ""
+    pub terminal_scrollback: u64 = 4000
     pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
@@ -655,6 +656,8 @@ picker_respect_gitignore = true
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
 # shell = "/bin/bash"
+# Maximum scrollback lines retained by integrated PTY terminal panes (0 disables, 0..100000):
+terminal_scrollback = 4000
 # Jump label alphabet used by `M-j` / `M-g j` (goto.word) and `M-s j` (cursor.jump-add):
 # Characters near the start are assigned to words closest to the cursor.
 # jump_label_alphabet = "jfkdlsaurieowpqnvmcxzghbty"
@@ -1032,6 +1035,11 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_str("shell") is .Some(sh) {
             base.shell = sh.trim()
+        }
+        if ed.get_int("terminal_scrollback") is .Some(tsb) {
+            if tsb >= 0 && tsb <= 100000 {
+                base.terminal_scrollback = tsb.to_u64()
+            }
         }
         if ed.get_str("jump_label_alphabet") is .Some(alpha) {
             let trimmed = alpha.trim()

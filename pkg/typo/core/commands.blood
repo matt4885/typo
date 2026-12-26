@@ -233,6 +233,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "set.search-wrap-around", title: "Toggle search wrap-around", doc: "Enable or disable wrapping past buffer start/end during incremental search", category: "Settings" })
     out.push(CommandInfo { name: "set.picker-hidden", title: "Toggle hidden files in pickers", doc: "Include or exclude dotfiles/directories in file pickers and project grep", category: "Settings" })
     out.push(CommandInfo { name: "set.picker-gitignore", title: "Toggle .gitignore in pickers", doc: "Enable or disable .gitignore filtering in file pickers and project grep", category: "Settings" })
+    out.push(CommandInfo { name: "set.terminal-scrollback", title: "Set terminal scrollback lines", doc: "Set maximum scrollback history lines kept by integrated PTY terminals (0-100000)", category: "Settings" })
 
     // Macros
     out.push(CommandInfo { name: "macro.start", title: "Start keyboard macro", doc: "Begin recording keystrokes into a keyboard macro", category: "Macro" })

@@ -628,10 +628,18 @@ priv fn open_or_focus_terminal(mut s: Session, force_new: bool) {
     let shell_prog = resolve_term_shell(s)
     let cwd = if s.workspace_root.is_empty() { "." } else { s.workspace_root.clone() }
 
+    let sb_policy = if s.config.terminal_scrollback == 0 {
+        vt.Scrollback.Disabled
+    } else {
+        vt.Scrollback.Lines(s.config.terminal_scrollback)
+    }
     s.terminals.push(TermInstance {
         term_id: tid
         buffer_id: buf_id
-        vt: vt.Terminal.new(rows.to_u64(), cols.to_u64())
+        vt: vt.Terminal.with_config(vt.Config {
+            size: vt.GridSize.new(rows.to_u64(), cols.to_u64())
+            scrollback: sb_policy
+        })
         running: true
         line_mode: false
         title: ""
@@ -658,7 +666,7 @@ priv fn snapshot_term_to_line_buffer(mut s: Session, ti: u64) {
         .None => return
     }
     let name = s.buffers[bidx].name.clone()
-    let plain = s.terminals[ti].vt.format_plain(4000u64)
+    let plain = s.terminals[ti].vt.format_plain(s.config.terminal_scrollback)
     s.buffers[bidx] = typo.core.Buffer.new_readonly(bid, name, plain)
     let end_off = s.buffers[bidx].rope.byte_len()
     let pidx = s.layout.active_index()
