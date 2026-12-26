@@ -1451,14 +1451,12 @@ priv fn short_tab_label(name: str, all_buffers: Vec<typo.core.Buffer>) -> str {
     }
 }
 
-priv fn detect_buffer_eol_label(rope: typo.core.Rope) -> str {
-    if rope.line_count() > 1 {
-        let l0_end = rope.line_end_byte(0) ?? 0
-        if (rope.try_byte_at(l0_end) ?? 0u8) == 13u8 {
-            return "CRLF"
-        }
+priv fn detect_buffer_eol_label(rope: typo.core.Rope, default_eol: LineEnding) -> str {
+    if buffer_line_ending_str(rope, default_eol) == "\r\n" {
+        "CRLF"
+    } else {
+        "LF"
     }
-    "LF"
 }
 
 priv fn format_buffer_stats(rope: typo.core.Rope) -> str {
@@ -1657,7 +1655,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
             mode_name: final_mode_label
             git_branch: if s.config.status_git_branch { s.git_ctx.branch.clone() } else { "" }
             lsp_status: if s.config.status_lsp { build_lsp_status(s) } else { "" }
-            line_ending: if s.config.status_eol { detect_buffer_eol_label(active_buf.rope) } else { "" }
+            line_ending: if s.config.status_eol { detect_buffer_eol_label(active_buf.rope, active_eff.default_line_ending) } else { "" }
             file_stats: if s.config.status_file_stats { format_buffer_stats(active_buf.rope) } else { "" }
             cursor: typo.core.TextPos { line: status_line, col: status_col }
             selection_count: active_pane.selections.len()

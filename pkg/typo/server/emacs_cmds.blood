@@ -604,15 +604,16 @@ priv fn run_open_line(mut s: Session) needs { std.sys.Fs } {
         s.message = "Buffer is read-only"
         return
     }
+    let eol = buffer_line_ending_str(s.buffers[bidx].rope, s.buffer_config(bidx).default_line_ending)
     let before = s.layout.panes[pidx].selections.clone_sels()
     let edits: Vec<typo.core.Edit> = []
     let after_items: Vec<typo.core.Selection> = []
     let inserted_before: u64 = 0
     for sel in before.items {
-        edits.push(typo.core.Edit { start: sel.head, end: sel.head, inserted: "\n" })
+        edits.push(typo.core.Edit { start: sel.head, end: sel.head, inserted: eol.clone() })
         // Keep cursor BEFORE the newly inserted newline!
         after_items.push(typo.core.Selection.caret(sel.head + inserted_before))
-        inserted_before = inserted_before + 1
+        inserted_before = inserted_before + eol.len()
     }
     let cs = typo.core.ChangeSet { edits: move edits }
     let after = typo.core.Selections.normalize(move after_items, before.primary)
@@ -1225,6 +1226,7 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
     let before = s.layout.panes[pidx].selections.clone_sels()
     let eff = s.buffer_config(bidx)
     let tab_unit = eff.tab_text()
+    let eol = buffer_line_ending_str(rope, eff.default_line_ending)
 
     let edits: Vec<typo.core.Edit> = []
     let after_items: Vec<typo.core.Selection> = []
@@ -1243,9 +1245,9 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
                 || trimmed_pre.ends_with("(")
                 || trimmed_pre.ends_with("[")
                 || trimmed_pre.ends_with(":")
-            if add_extra { "\n${indent_str}${tab_unit}" } else { "\n${indent_str}" }
+            if add_extra { "${eol}${indent_str}${tab_unit}" } else { "${eol}${indent_str}" }
         } else {
-            "\n"
+            eol.clone()
         }
         let ins_len = ins.len()
         edits.push(typo.core.Edit { start: lo, end: hi, inserted: move ins })

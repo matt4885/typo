@@ -1112,3 +1112,34 @@ test "lsp_debounce_ms parses, validates bounds, and drives debounce_ticks_for_ms
         assert s.config.lsp_debounce_ms == 500
     }
 }
+
+test "default_line_ending configures CRLF/LF for new buffers while preserving existing buffer EOL" {
+    let cfg = parse_config_toml("[editor]\ndefault_line_ending = \"crlf\"\ninsert_final_newline = true\nstatus_eol = true\n")?
+    assert validate_config_semantics(cfg).is_none()
+    assert cfg.default_line_ending == .Crlf
+
+    let bad = parse_config_toml("[editor]\ndefault_line_ending = \"crlff\"\n")?
+    if validate_config_semantics(bad) is .Some(msg) {
+        assert msg.contains("crlf")
+    } else {
+        assert false
+    }
+
+    provide { std.sys.MemFs } {
+        let s = Session.new_with_config(move cfg)
+        s.open_file("new_win.txt")?
+        assert s.snapshot().status.line_ending == "CRLF"
+        polish_type_ascii(mut s, "first")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        polish_type_ascii(mut s, "second")
+        s.save_file()
+        assert std.sys.Fs.read_text("new_win.txt")? == "first\r\nsecond\r\n"
+
+        // Existing LF file preserves LF even when default_line_ending = crlf
+        std.sys.write_text("unix.txt", "a\nb")?
+        s.open_file("unix.txt")?
+        assert s.snapshot().status.line_ending == "LF"
+        s.save_file()
+        assert std.sys.Fs.read_text("unix.txt")? == "a\nb\n"
+    }
+}

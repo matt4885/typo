@@ -17,6 +17,30 @@ pub struct TreeSitterGrammarConfig {
     pub path: str
 }
 
+@derive(Copy, Eq)
+pub enum LineEnding {
+    Lf
+    Crlf
+}
+
+pub fn LineEnding.as_str(eol: LineEnding) -> str {
+    match eol {
+        LineEnding.Lf => "\n"
+        LineEnding.Crlf => "\r\n"
+    }
+}
+
+pub fn parse_line_ending(raw: str) -> Option<LineEnding> {
+    let low = ascii_lower(raw.trim())
+    if low == "lf" || low == "unix" {
+        .Some(.Lf)
+    } else if low == "crlf" || low == "dos" || low == "windows" {
+        .Some(.Crlf)
+    } else {
+        .None
+    }
+}
+
 pub struct LanguageOverrideConfig {
     pub lang: str
     pub tab_width: Option<u64> = .None
@@ -31,6 +55,7 @@ pub struct LanguageOverrideConfig {
     pub trim_trailing_whitespace_on_save: Option<bool> = .None
     pub insert_final_newline: Option<bool> = .None
     pub format_on_save: Option<bool> = .None
+    pub default_line_ending: Option<LineEnding> = .None
 }
 
 @derive(Copy, Eq)
@@ -47,6 +72,7 @@ pub struct EffectiveBufferConfig {
     pub trim_trailing_whitespace_on_save: bool
     pub insert_final_newline: bool
     pub format_on_save: bool
+    pub default_line_ending: LineEnding
 }
 
 pub fn EffectiveBufferConfig.tab_text(eff: EffectiveBufferConfig) -> str {
@@ -97,6 +123,8 @@ pub struct EditorConfig {
     pub trim_trailing_whitespace_on_save: bool = false
     pub insert_final_newline: bool = false
     pub format_on_save: bool = false
+    pub default_line_ending: LineEnding = .Lf
+    pub invalid_default_line_ending: Option<str> = .None
     pub cursorline: bool = true
     pub match_brackets: bool = true
     pub indent_guides: bool = true
@@ -300,6 +328,7 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
         trim_trailing_whitespace_on_save: config.trim_trailing_whitespace_on_save
         insert_final_newline: config.insert_final_newline
         format_on_save: config.format_on_save
+        default_line_ending: config.default_line_ending
     }
     let target = normalize_lang_override_key(lang)
     if target.is_empty() || config.language_overrides.is_empty() {
@@ -319,6 +348,7 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
             if ov.trim_trailing_whitespace_on_save is .Some(v) { eff.trim_trailing_whitespace_on_save = v }
             if ov.insert_final_newline is .Some(v) { eff.insert_final_newline = v }
             if ov.format_on_save is .Some(v) { eff.format_on_save = v }
+            if ov.default_line_ending is .Some(v) { eff.default_line_ending = v }
         }
     }
     eff
@@ -456,6 +486,8 @@ auto_reload = true
 trim_trailing_whitespace_on_save = false
 insert_final_newline = false
 format_on_save = false
+# Default line ending for new buffers: "lf" | "crlf"
+default_line_ending = "lf"
 # Subtle highlight on the active cursor line, matching brackets, and vertical indent guides:
 cursorline = true
 match_brackets = true
@@ -710,6 +742,17 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         if ed.get_bool("format_on_save") is .Some(fos) {
             base.format_on_save = fos
         }
+        if ed.get_str("default_line_ending") is .Some(dle) {
+            match parse_line_ending(dle) {
+                .Some(mode) => {
+                    base.default_line_ending = mode
+                    base.invalid_default_line_ending = .None
+                }
+                .None => {
+                    base.invalid_default_line_ending = .Some(dle.clone())
+                }
+            }
+        }
         if ed.get_bool("cursorline") is .Some(cl) {
             base.cursorline = cl
         }
@@ -951,6 +994,12 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                         ov.format_on_save = .Some(fos)
                         any_set = true
                     }
+                    if entry.value.get_str("default_line_ending") is .Some(dle) {
+                        if parse_line_ending(dle) is .Some(mode) {
+                            ov.default_line_ending = .Some(mode)
+                            any_set = true
+                        }
+                    }
                     if any_set {
                         base.language_overrides.push(move ov)
                     }
@@ -1184,6 +1233,16 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         return match suggest_closest(bad_ws, valid_ws, 3) {
             .Some(hint) => .Some("Unknown whitespace '${bad_ws}' — did you mean '${hint}'?")
             .None => .Some("Unknown whitespace '${bad_ws}' (expected \"none\", \"trailing\", or \"all\")")
+        }
+    }
+
+    if config.invalid_default_line_ending is .Some(bad_eol) {
+        let valid_eol: Vec<str> = []
+        valid_eol.push("lf")
+        valid_eol.push("crlf")
+        return match suggest_closest(bad_eol, valid_eol, 3) {
+            .Some(hint) => .Some("Unknown default_line_ending '${bad_eol}' — did you mean '${hint}'?")
+            .None => .Some("Unknown default_line_ending '${bad_eol}' (expected \"lf\" or \"crlf\")")
         }
     }
 

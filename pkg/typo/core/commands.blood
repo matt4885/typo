@@ -213,6 +213,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "set.auto-reload", title: "Toggle auto-reload on disk change", doc: "Automatically reload unmodified buffers when changed externally on disk", category: "Settings" })
     out.push(CommandInfo { name: "set.trim-trailing-whitespace", title: "Toggle trim whitespace on save", doc: "Strip trailing spaces and tabs automatically whenever saving a buffer", category: "Settings" })
     out.push(CommandInfo { name: "set.insert-final-newline", title: "Toggle final newline on save", doc: "Ensure non-empty buffers end with a trailing newline on save", category: "Settings" })
+    out.push(CommandInfo { name: "set.default-line-ending", title: "Toggle default line ending", doc: "Toggle default line ending for new buffers between LF and CRLF", category: "Settings" })
     out.push(CommandInfo { name: "set.format-on-save", title: "Toggle format on save", doc: "Automatically run LSP document formatting before saving a buffer", category: "Settings" })
     out.push(CommandInfo { name: "set.lsp-enabled", title: "Toggle LSP globally", doc: "Enable or disable all language server features across the session", category: "Settings" })
     out.push(CommandInfo { name: "set.lsp-debounce-ms", title: "Set LSP debounce delay", doc: "Set idle debounce delay in milliseconds before LSP sync and Git gutter refresh (20-2000)", category: "Settings" })
