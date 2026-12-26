@@ -153,7 +153,13 @@ priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
 
 priv fn pane_wrap_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
     let w = pane_text_cols(s, pidx, bidx)
-    if w < 4 { 4 } else { w }
+    let eff = s.buffer_config(bidx)
+    let capped = if eff.soft_wrap_at_fill_column && eff.fill_column > 0 && eff.fill_column < w {
+        eff.fill_column
+    } else {
+        w
+    }
+    if capped < 4 { 4 } else { capped }
 }
 
 priv fn compute_wrap_segments(

@@ -435,6 +435,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.git_gutter { 2053 } else { 0 })
         + (if s.config.diagnostics_gutter { 8388593 } else { 0 })
         + (if s.config.soft_wrap { 4099 } else { 0 })
+        + (if s.config.soft_wrap_at_fill_column { 6151 } else { 0 })
         + (if s.compile_running { 8191 } else { 0 })
         + (if s.config.cursorline { 65521 } else { 0 })
         + (if s.config.match_brackets { 98317 } else { 0 })
@@ -457,6 +458,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
             + (ov.tab_width ?? 0) * 67
             + (if ov.use_tabs ?? false { 71 } else { 0 })
             + (if ov.soft_wrap ?? false { 73 } else { 0 })
+            + (if ov.soft_wrap_at_fill_column ?? false { 75 } else { 0 })
             + (ov.fill_column ?? 0) * 79
             + (ov.ruler_column ?? 0) * 83
             + (if ov.auto_pairs ?? false { 89 } else { 0 })

@@ -302,7 +302,8 @@ priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) ->
     for cand in candidates {
         let hay = std.bytes.of_str(cand.search_text)
         if matcher.score_only(needle.view_of(), hay.view_of()) is .Some(sc) {
-            out.push(RankedCandidate { index: i, score: sc + cand.frecency_bonus })
+            let exact_bonus: i64 = if cand.detail == query || cand.label == query { 10000 } else { 0 }
+            out.push(RankedCandidate { index: i, score: sc + cand.frecency_bonus + exact_bonus })
         }
         i = i + 1
     }

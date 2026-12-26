@@ -871,3 +871,37 @@ test "match_brackets setting gates SpanKind.BracketMatch highlighting and toggle
         }
     }
 }
+
+test "soft_wrap_at_fill_column caps wrapped width to fill_column (and works per-language)" {
+    let cfg = parse_config_toml("[editor]\nsoft_wrap = true\nfill_column = 24\nsoft_wrap_at_fill_column = true\n")?
+    assert cfg.soft_wrap_at_fill_column
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("prose.md", "alpha beta gamma delta epsilon zeta eta theta\n")?
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 12 })
+        s.open_file("prose.md")?
+
+        // On a 100-col terminal, the 45-char line still wraps into 2+ rows because fill_column = 24
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv_capped) {
+            assert pv_capped.lines.len() >= 2
+            assert pv_capped.lines[1].is_continuation
+        } else {
+            assert false
+        }
+
+        // Toggle off via M-x set.soft-wrap-at-fill-column -> fits on 1 row on 100-col terminal
+        let fp0 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.soft-wrap-at-fill-column")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.soft_wrap_at_fill_column
+        assert s.shared_fingerprint() != fp0
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv_full) {
+            assert pv_full.lines.len() == 2
+            assert !pv_full.lines[1].is_continuation
+        } else {
+            assert false
+        }
+    }
+}

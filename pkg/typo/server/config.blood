@@ -22,6 +22,7 @@ pub struct LanguageOverrideConfig {
     pub tab_width: Option<u64> = .None
     pub use_tabs: Option<bool> = .None
     pub soft_wrap: Option<bool> = .None
+    pub soft_wrap_at_fill_column: Option<bool> = .None
     pub fill_column: Option<u64> = .None
     pub ruler_column: Option<u64> = .None
     pub auto_pairs: Option<bool> = .None
@@ -36,6 +37,7 @@ pub struct EffectiveBufferConfig {
     pub tab_width: u64
     pub use_tabs: bool
     pub soft_wrap: bool
+    pub soft_wrap_at_fill_column: bool
     pub fill_column: u64
     pub ruler_column: u64
     pub auto_pairs: bool
@@ -72,6 +74,7 @@ pub struct EditorConfig {
     pub git_gutter: bool = true
     pub diagnostics_gutter: bool = true
     pub soft_wrap: bool = false
+    pub soft_wrap_at_fill_column: bool = false
     pub whitespace: typo.proto.WhitespaceMode = .None
     pub invalid_whitespace: Option<str> = .None
     pub transparent_bg: bool = false
@@ -274,6 +277,7 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
         tab_width: config.tab_width
         use_tabs: config.use_tabs
         soft_wrap: config.soft_wrap
+        soft_wrap_at_fill_column: config.soft_wrap_at_fill_column
         fill_column: config.fill_column
         ruler_column: config.ruler_column
         auto_pairs: config.auto_pairs
@@ -291,6 +295,7 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
             if ov.tab_width is .Some(v) { eff.tab_width = v }
             if ov.use_tabs is .Some(v) { eff.use_tabs = v }
             if ov.soft_wrap is .Some(v) { eff.soft_wrap = v }
+            if ov.soft_wrap_at_fill_column is .Some(v) { eff.soft_wrap_at_fill_column = v }
             if ov.fill_column is .Some(v) { eff.fill_column = v }
             if ov.ruler_column is .Some(v) { eff.ruler_column = v }
             if ov.auto_pairs is .Some(v) { eff.auto_pairs = v }
@@ -397,8 +402,9 @@ fill_column = 80
 git_gutter = true
 # Show LSP error/warning/info icons in the gutter (independent of git_gutter):
 diagnostics_gutter = true
-# Soft-wrap long lines at the pane width instead of scrolling horizontally:
+# Soft-wrap long lines at the pane width (or cap at fill_column) instead of scrolling horizontally:
 soft_wrap = false
+soft_wrap_at_fill_column = false
 # Render visible whitespace markers (· for spaces, → for tabs): "none" | "trailing" | "all"
 whitespace = "none"
 # Use the terminal's default/transparent background instead of the theme background:
@@ -571,6 +577,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("soft_wrap") is .Some(sw) {
             base.soft_wrap = sw
+        }
+        if ed.get_bool("soft_wrap_at_fill_column") is .Some(swfc) {
+            base.soft_wrap_at_fill_column = swfc
         }
         if ed.get_str("whitespace") is .Some(ws) {
             match parse_whitespace_mode(ws) {
@@ -779,6 +788,10 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                     }
                     if entry.value.get_bool("soft_wrap") is .Some(sw) {
                         ov.soft_wrap = .Some(sw)
+                        any_set = true
+                    }
+                    if entry.value.get_bool("soft_wrap_at_fill_column") is .Some(swfc) {
+                        ov.soft_wrap_at_fill_column = .Some(swfc)
                         any_set = true
                     }
                     if entry.value.get_int("fill_column") is .Some(fc) {

@@ -184,6 +184,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "config.settings", title: "Settings (live session editor)", doc: "Browse and adjust all [editor] settings interactively for this session", category: "Settings" })
     out.push(CommandInfo { name: "set.theme", title: "Select color theme", doc: "Preview and switch editor color themes for this session", category: "Settings" })
     out.push(CommandInfo { name: "set.soft-wrap", title: "Toggle soft line wrap", doc: "Toggle soft wrapping of long lines at the pane width for this session", category: "Settings" })
+    out.push(CommandInfo { name: "set.soft-wrap-at-fill-column", title: "Toggle soft wrap at fill column", doc: "Cap soft line wrapping width at fill_column instead of the full pane width", category: "Settings" })
     out.push(CommandInfo { name: "set.line-numbers", title: "Cycle line numbers", doc: "Cycle line number gutter between absolute, relative, and none for this session", category: "Settings" })
     out.push(CommandInfo { name: "set.cursorline", title: "Toggle cursorline highlight", doc: "Enable or disable subtle background highlight on the active cursor line", category: "Settings" })
     out.push(CommandInfo { name: "set.indent-guides", title: "Toggle indent guides", doc: "Enable or disable subtle vertical indentation guide bars", category: "Settings" })

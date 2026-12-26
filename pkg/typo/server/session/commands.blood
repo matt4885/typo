@@ -962,6 +962,7 @@ priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
         || name == "set.theme"
         || name == "view.recenter"
         || name == "set.soft-wrap"
+        || name == "set.soft-wrap-at-fill-column"
         || name == "set.line-numbers"
         || name == "set.cursorline"
         || name == "set.indent-guides"
