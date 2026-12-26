@@ -1067,3 +1067,29 @@ test "format_on_save requests LSP formatting, writes formatted result on FormatR
         assert !s.buffers[s.active_buffer_index()].is_dirty()
     }
 }
+
+test "lsp_enabled = false disables all LSP lookup, sync, and interactive requests cleanly" {
+    let cfg = parse_config_toml("[editor]\nlsp_enabled = false\n")?
+    assert !cfg.lsp_enabled
+    assert cfg.lsp_for_lang("blood").is_none()
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("nolsp.blood", "pub fn a() -> u64 { 1 }\n")?
+        let s = Session.new_with_config(move cfg)
+        s.open_file("nolsp.blood")?
+        assert s.drain_lsp_outbox().is_empty()
+
+        // Interactive hover reports disabled cleanly instead of hanging
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("h")))
+        assert s.message.contains("LSP is disabled")
+        assert s.drain_lsp_outbox().is_empty()
+
+        // Re-enabling via M-x set.lsp-enabled re-syncs open buffers to LSP
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.lsp-enabled")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.lsp_enabled
+        assert !s.drain_lsp_outbox().is_empty()
+    }
+}

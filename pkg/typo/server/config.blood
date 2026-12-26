@@ -103,6 +103,7 @@ pub struct EditorConfig {
     pub ruler_column: u64 = 0
     pub inline_diagnostics: typo.proto.InlineDiagnosticsMode = .CursorLine
     pub invalid_inline_diagnostics: Option<str> = .None
+    pub lsp_enabled: bool = true
     pub auto_complete: bool = true
     pub auto_complete_min_chars: u64 = 2
     pub persistent_undo: bool = true
@@ -323,6 +324,9 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
 }
 
 pub fn EditorConfig.lsp_for_lang(config: EditorConfig, lang: str) -> Option<LspServerConfig> {
+    if !config.lsp_enabled {
+        return .None
+    }
     // Search from the end so user overrides in config.toml take priority over built-in defaults
     let i = config.lsp_servers.len()
     while i > 0 {
@@ -459,6 +463,8 @@ indent_guides = true
 ruler_column = 0
 # Inline end-of-line LSP diagnostics: "cursor-line" | "all" | "none"
 inline_diagnostics = "cursor-line"
+# Master switch for all LSP features (hover, diagnostics, completion, goto-definition, formatting):
+lsp_enabled = true
 # Automatically trigger LSP completion popup on `.` / `::` / `->` and identifier typing:
 auto_complete = true
 # Minimum identifier characters before auto-trigger (set to 0 for trigger chars like `.` only):
@@ -742,6 +748,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                     base.invalid_inline_diagnostics = .Some(id_raw.clone())
                 }
             }
+        }
+        if ed.get_bool("lsp_enabled") is .Some(le) {
+            base.lsp_enabled = le
         }
         if ed.get_bool("auto_complete") is .Some(ac) {
             base.auto_complete = ac

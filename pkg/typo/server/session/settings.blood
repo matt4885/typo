@@ -120,6 +120,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.insert_final_newline))
     } else if cmd_name == "set.format-on-save" {
         .Some(format_on_off(cfg.format_on_save))
+    } else if cmd_name == "set.lsp-enabled" {
+        .Some(format_on_off(cfg.lsp_enabled))
     } else if cmd_name == "set.auto-complete" {
         .Some(format_on_off(cfg.auto_complete))
     } else if cmd_name == "set.auto-complete-min-chars" {
@@ -520,6 +522,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
     })
 
     // LSP Completion
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Enable LSP globally"
+        toml_key: "lsp_enabled"
+        category: "LSP"
+        current: format_on_off(cfg.lsp_enabled)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Master toggle for all language server features (diagnostics, completion, hover, goto-definition, format)."
+    })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "LSP auto-complete"
         toml_key: "auto_complete"
@@ -949,6 +961,25 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         sync_active_lang_override_bool(mut s, "format_on_save", next)
         s.message = if next { "Format on save enabled" } else { "Format on save disabled" }
         return true
+    } else if key == "lsp_enabled" {
+        s.config.lsp_enabled = !s.config.lsp_enabled
+        if !s.config.lsp_enabled {
+            s.ui.completion = .None
+            s.ui.hover = .None
+            s.diagnostics.clear()
+            s.lsp_active_lang = ""
+            s.message = "LSP disabled"
+        } else {
+            let i: u64 = 0
+            while i < s.buffers.len() {
+                if s.buffers[i].path.is_some() {
+                    queue_lsp_sync_for_buffer(mut s, i, true)
+                }
+                i = i + 1
+            }
+            s.message = "LSP enabled"
+        }
+        return true
     } else if key == "auto_complete" {
         s.config.auto_complete = !s.config.auto_complete
         if !s.config.auto_complete {
@@ -1326,6 +1357,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.format-on-save" {
         let _ = toggle_or_cycle_setting(mut s, "format_on_save")
+        return .Done
+    } else if name == "set.lsp-enabled" {
+        let _ = toggle_or_cycle_setting(mut s, "lsp_enabled")
         return .Done
     } else if name == "set.auto-complete" {
         let _ = toggle_or_cycle_setting(mut s, "auto_complete")

@@ -51,6 +51,10 @@ priv enum CmdDispatch {
 }
 
 priv fn require_buffer_lsp(mut s: Session, bidx: u64, no_file_msg: str) -> Option<(str, str)> {
+    if !s.config.lsp_enabled {
+        s.message = "LSP is disabled (enable via M-x set.lsp-enabled or config.toml)"
+        return .None
+    }
     let path = match s.buffers[bidx].path {
         .Some(p) => p.clone()
         .None => {

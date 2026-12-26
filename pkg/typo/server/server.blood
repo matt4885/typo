@@ -457,6 +457,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.trim_trailing_whitespace_on_save { 536870909 } else { 0 })
         + (if s.config.insert_final_newline { 1073741789 } else { 0 })
         + (if s.config.format_on_save { 1610612741 } else { 0 })
+        + (if s.config.lsp_enabled { 1879048183 } else { 0 })
         + s.config.ruler_column * 353
         + s.config.tab_width * 409
         + s.config.min_gutter_width * 413
