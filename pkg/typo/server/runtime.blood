@@ -17,7 +17,7 @@ pub struct ActorSinks {
     pub picker_tx: std.sync.Sink<PickerSearchReq>
     pub compile_tx: std.sync.Sink<CompileReq>
     pub term_tx: std.sync.Sink<TermReq>
-    pub debounce_tx: std.sync.Sink<u8>
+    pub debounce_tx: std.sync.Sink<u64>
     pub workspace_abs: str
     pub home_dir: str
     pub enable_lsp: bool
@@ -62,7 +62,8 @@ pub fn ActorSinks.forward_all_outboxes(sinks: ActorSinks, mut session: Session) 
         let _ = sinks.term_tx.try_send(move treq)
     }
     if session.has_pending_debounce() {
-        let _ = sinks.debounce_tx.try_send(1u8)
+        let ms = if session.config.lsp_debounce_ms < 20 { 20u64 } else { session.config.lsp_debounce_ms }
+        let _ = sinks.debounce_tx.try_send(ms)
     }
 }
 
@@ -93,28 +94,35 @@ pub fn DaemonHub.apply_actor_event(
     }
 }
 
+priv fn debounce_ticks_for_ms(ms: u64) -> u64 {
+    let clamped = if ms < 20 { 20u64 } else if ms > 2000 { 2000u64 } else { ms }
+    (clamped + 14) / 15
+}
+
 priv fn run_debounce_actor(
-    arm_ch: std.sync.Channel<u8>,
+    arm_ch: std.sync.Channel<u64>,
     ev_tx: std.sync.Sink<ActorEvent>,
 ) needs { std.sys.Clock } {
     let running = true
     while running {
-        let sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u8 }
-        if sig == 0u8 {
+        let sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u64 }
+        if sig == 0u64 {
             break
         }
-        // Wait 150ms of quiet (in 15ms slices so shutdown exits promptly and new edits reset the timer)
+        let target_ticks = debounce_ticks_for_ms(sig)
+        // Wait for configured quiet window in 15ms slices so shutdown exits promptly and new edits reset
         let quiet_ticks: u64 = 0
-        while quiet_ticks < 10 {
+        while quiet_ticks < target_ticks {
             std.sys.Clock.sleep(std.time.Duration { ns: 15000000i64 })
             let reset = false
             loop {
                 match arm_ch.try_recv() {
-                    .Ok(0u8) => {
+                    .Ok(0u64) => {
                         running = false
                         break
                     }
-                    .Ok(_) => {
+                    .Ok(next_ms) => {
+                        target_ticks = debounce_ticks_for_ms(next_ms)
                         reset = true
                     }
                     .Err(std.sync.TryRecvError.Empty) => break
@@ -188,7 +196,7 @@ pub fn run_actor_supervisor(
     let to_lsp_tx = to_lsp_ch.sink()
     defer std.sync.Sink.release(move to_lsp_tx)
 
-    let debounce_arm_ch = std.sync.Channel.new<u8>(8)
+    let debounce_arm_ch = std.sync.Channel.new<u64>(8)
     defer std.sync.Channel.release(move debounce_arm_ch)
     let debounce_arm_tx = debounce_arm_ch.sink()
     defer std.sync.Sink.release(move debounce_arm_tx)
@@ -328,6 +336,6 @@ pub fn run_actor_supervisor(
         let _ = to_compile_tx.try_send(CompileReq.Shutdown)
         let _ = to_term_tx.try_send(TermReq.Shutdown)
         let _ = to_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
-        let _ = debounce_arm_tx.try_send(0u8)
+        let _ = debounce_arm_tx.try_send(0u64)
     }
 }

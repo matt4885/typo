@@ -122,6 +122,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.format_on_save))
     } else if cmd_name == "set.lsp-enabled" {
         .Some(format_on_off(cfg.lsp_enabled))
+    } else if cmd_name == "set.lsp-debounce-ms" {
+        .Some("${cfg.lsp_debounce_ms}ms")
     } else if cmd_name == "set.auto-complete" {
         .Some(format_on_off(cfg.auto_complete))
     } else if cmd_name == "set.auto-complete-min-chars" {
@@ -531,6 +533,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "on | off"
         action: "Press Ret to toggle"
         doc: "Master toggle for all language server features (diagnostics, completion, hover, goto-definition, format)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "LSP debounce delay (ms)"
+        toml_key: "lsp_debounce_ms"
+        category: "LSP"
+        current: "${cfg.lsp_debounce_ms}ms"
+        default_val: "150ms"
+        values: "20..2000"
+        action: "Press Ret to enter milliseconds"
+        doc: "Idle typing delay before flushing LSP didChange, Git gutter diff, and crash-recovery snapshots."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "LSP auto-complete"
@@ -1023,6 +1035,8 @@ priv fn open_setting_prompt(mut s: Session, key: str) {
         ("Minimum gutter width (1-10): ", "${s.config.min_gutter_width}")
     } else if key == "auto_complete_min_chars" {
         ("Auto-complete min chars (0-16): ", "${s.config.auto_complete_min_chars}")
+    } else if key == "lsp_debounce_ms" {
+        ("LSP debounce delay ms (20-2000): ", "${s.config.lsp_debounce_ms}")
     } else if key == "compile_command" {
         ("Default compile command (empty = auto): ", s.config.compile_command.clone())
     } else if key == "shell" {
@@ -1154,6 +1168,18 @@ priv fn apply_setting_prompt_value(mut s: Session, key: str, raw: str) {
                 }
             }
             .None => s.message = "Invalid auto-complete min chars: ${raw}"
+        }
+    } else if key == "lsp_debounce_ms" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v >= 20 && v <= 2000 {
+                    s.config.lsp_debounce_ms = v
+                    s.message = "LSP debounce delay: ${v}ms (session only)"
+                } else {
+                    s.message = "LSP debounce delay must be between 20 and 2000 ms"
+                }
+            }
+            .None => s.message = "Invalid LSP debounce delay: ${raw}"
         }
     } else if key == "compile_command" {
         let trimmed = raw.trim()
@@ -1360,6 +1386,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.lsp-enabled" {
         let _ = toggle_or_cycle_setting(mut s, "lsp_enabled")
+        return .Done
+    } else if name == "set.lsp-debounce-ms" {
+        open_setting_prompt(mut s, "lsp_debounce_ms")
         return .Done
     } else if name == "set.auto-complete" {
         let _ = toggle_or_cycle_setting(mut s, "auto_complete")

@@ -1093,3 +1093,22 @@ test "lsp_enabled = false disables all LSP lookup, sync, and interactive request
         assert !s.drain_lsp_outbox().is_empty()
     }
 }
+
+test "lsp_debounce_ms parses, validates bounds, and drives debounce_ticks_for_ms" {
+    let cfg = parse_config_toml("[editor]\nlsp_debounce_ms = 300\n")?
+    assert cfg.lsp_debounce_ms == 300
+    assert debounce_ticks_for_ms(150) == 10
+    assert debounce_ticks_for_ms(300) == 20
+    assert debounce_ticks_for_ms(5) == 2
+
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.lsp-debounce-ms")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "500")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.lsp_debounce_ms == 500
+    }
+}

@@ -104,6 +104,7 @@ pub struct EditorConfig {
     pub inline_diagnostics: typo.proto.InlineDiagnosticsMode = .CursorLine
     pub invalid_inline_diagnostics: Option<str> = .None
     pub lsp_enabled: bool = true
+    pub lsp_debounce_ms: u64 = 150
     pub auto_complete: bool = true
     pub auto_complete_min_chars: u64 = 2
     pub persistent_undo: bool = true
@@ -465,6 +466,8 @@ ruler_column = 0
 inline_diagnostics = "cursor-line"
 # Master switch for all LSP features (hover, diagnostics, completion, goto-definition, formatting):
 lsp_enabled = true
+# Idle debounce interval (ms, 20..2000) before sending LSP didChange / Git gutter refresh:
+lsp_debounce_ms = 150
 # Automatically trigger LSP completion popup on `.` / `::` / `->` and identifier typing:
 auto_complete = true
 # Minimum identifier characters before auto-trigger (set to 0 for trigger chars like `.` only):
@@ -751,6 +754,11 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("lsp_enabled") is .Some(le) {
             base.lsp_enabled = le
+        }
+        if ed.get_int("lsp_debounce_ms") is .Some(db) {
+            if db >= 20 && db <= 2000 {
+                base.lsp_debounce_ms = db.to_u64()
+            }
         }
         if ed.get_bool("auto_complete") is .Some(ac) {
             base.auto_complete = ac
