@@ -1213,8 +1213,18 @@ priv fn play_last_macro(mut s: Session) needs { std.sys.Fs } {
 
 // --- 7. Smart Auto-Indent on Enter, Region Indent/Dedent, and Matching Brackets ---
 
+priv fn matching_close_for_open_byte(b: u8) -> Option<u8> {
+    if b == 123u8 { return .Some(125u8) } // { -> }
+    if b == 40u8 { return .Some(41u8) }   // ( -> )
+    if b == 91u8 { return .Some(93u8) }   // [ -> ]
+    .None
+}
+
 /// Insert a newline carrying over the current line's leading indentation (plus one extra indent
-/// level when the trimmed prefix ends with `{`, `(`, `[`, or `:`). Multi-cursor safe.
+/// level when the trimmed prefix ends with `{`, `(`, `[`, or `:`). When positioned between a
+/// matching bracket pair (`{|}`, `(|)`, `[|]`, including with inner spaces `{ | }`), expands into
+/// a 3-line indented block with the cursor on the indented middle line and the closing delimiter
+/// aligned to the opening line's indentation. Multi-cursor safe.
 priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
@@ -1234,25 +1244,61 @@ priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
     for sel in before.items {
         let lo = sel.start()
         let hi = sel.end()
-        let ins = if eff.auto_indent {
+        let edit_end = hi
+        let ins = ""
+        let cursor_in_ins: u64 = 0
+        if eff.auto_indent {
             let line = rope.byte_to_line(lo) ?? 0
             let ls = rope.line_to_byte(line) ?? 0
             let prefix = rope.slice(ls, lo) ?? ""
             let ind_len = leading_indent_len(prefix)
             let indent_str = typo.core.slice_str(prefix, 0, ind_len)
             let trimmed_pre = prefix.trim_end()
-            let add_extra = trimmed_pre.ends_with("{")
-                || trimmed_pre.ends_with("(")
-                || trimmed_pre.ends_with("[")
-                || trimmed_pre.ends_with(":")
-            if add_extra { "${eol}${indent_str}${tab_unit}" } else { "${eol}${indent_str}" }
+
+            // Check for matching bracket pair split: `{|}`, `(|)`, `[|]` (also `{ | }`)
+            let split_pair = false
+            if !trimmed_pre.is_empty() {
+                if matching_close_for_open_byte(trimmed_pre.byte(trimmed_pre.len() - 1)) is .Some(close_b) {
+                    let hi_line = rope.byte_to_line(hi) ?? line
+                    let hi_le = rope.line_end_byte(hi_line) ?? hi
+                    let probe = hi
+                    while probe < hi_le {
+                        match rope.try_byte_at(probe) {
+                            .Some(pb) => {
+                                if pb == 32u8 || pb == 9u8 {
+                                    probe = probe + 1
+                                } else {
+                                    break
+                                }
+                            }
+                            .None => break
+                        }
+                    }
+                    if probe < hi_le && rope.try_byte_at(probe) == .Some(close_b) {
+                        edit_end = probe
+                        let mid = "${eol}${indent_str}${tab_unit}"
+                        cursor_in_ins = mid.len()
+                        ins = "${mid}${eol}${indent_str}"
+                        split_pair = true
+                    }
+                }
+            }
+            if !split_pair {
+                let add_extra = trimmed_pre.ends_with("{")
+                    || trimmed_pre.ends_with("(")
+                    || trimmed_pre.ends_with("[")
+                    || trimmed_pre.ends_with(":")
+                ins = if add_extra { "${eol}${indent_str}${tab_unit}" } else { "${eol}${indent_str}" }
+                cursor_in_ins = ins.len()
+            }
         } else {
-            eol.clone()
+            ins = eol.clone()
+            cursor_in_ins = ins.len()
         }
         let ins_len = ins.len()
-        edits.push(typo.core.Edit { start: lo, end: hi, inserted: move ins })
-        let new_head = (lo.to_i64() + delta + ins_len.to_i64()).to_u64()
-        delta = delta + ins_len.to_i64() - (hi - lo).to_i64()
+        edits.push(typo.core.Edit { start: lo, end: edit_end, inserted: move ins })
+        let new_head = (lo.to_i64() + delta + cursor_in_ins.to_i64()).to_u64()
+        delta = delta + ins_len.to_i64() - (edit_end - lo).to_i64()
         after_items.push(typo.core.Selection.caret(new_head))
     }
     let cs = typo.core.ChangeSet { edits: move edits }

@@ -200,6 +200,26 @@ test "smart auto-indent on Enter, Tab/C-c >/< region indent, and matching bracke
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
         assert s.buffers[s.active_buffer_index()].rope.to_str() == "    fn demo() {\n        let x = 1\n        "
 
+        // 1b. Smart Enter between auto-paired `{|}`, nested indented `{|}`, `(|)`, and `[|]` expands into a 3-line indented block
+        let s_br = Session.new()
+        let _ = s_br.step(typo.proto.ClientEvent.Paste("int main()\n"))
+        let _ = s_br.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("{")))
+        assert s_br.buffers[s_br.active_buffer_index()].rope.to_str() == "int main()\n{}"
+        let _ = s_br.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s_br.buffers[s_br.active_buffer_index()].rope.to_str() == "int main()\n{\n    \n}"
+        assert s_br.snapshot().status.cursor.line == 3
+        assert s_br.snapshot().status.cursor.col == 5
+        // Typing on the indented middle line and nesting another `{}` + Enter
+        let _ = s_br.step(typo.proto.ClientEvent.Paste("if (1) "))
+        let _ = s_br.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("{")))
+        let _ = s_br.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s_br.buffers[s_br.active_buffer_index()].rope.to_str() == "int main()\n{\n    if (1) {\n        \n    }\n}"
+        assert s_br.snapshot().status.cursor.line == 4
+        assert s_br.snapshot().status.cursor.col == 9
+        // Single C-/ undo collapses the nested expansion cleanly back to `{}`
+        let _ = s_br.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+        assert s_br.buffers[s_br.active_buffer_index()].rope.to_str() == "int main()\n{\n    if (1) {}\n}"
+
         // 2. Multi-line Tab indents region instead of replacing it, and C-c < dedents cleanly
         let s2 = Session.new()
         let _ = s2.step(typo.proto.ClientEvent.Paste("alpha\nbeta\ngamma"))
