@@ -699,6 +699,23 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 PromptKind.DropMatching => {
                     apply_filter_selections_regex(mut s, pr.input, false)
                 }
+                PromptKind.ProjectReplacePattern => {
+                    if pr.input.is_empty() {
+                        s.message = "Project replace cancelled"
+                    } else {
+                        let pat = pr.input.clone()
+                        s.ui.prompt = .Some(PromptState {
+                            kind: .ProjectReplaceReplacement
+                            label: "Replace '${pat}' with: "
+                            input: ""
+                            cursor: 0
+                            qr_pattern: move pat
+                        })
+                    }
+                }
+                PromptKind.ProjectReplaceReplacement => {
+                    open_workspace_replace_picker(mut s, pr.qr_pattern, pr.input)
+                }
             }
         }
         return

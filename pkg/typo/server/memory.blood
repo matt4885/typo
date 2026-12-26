@@ -4,6 +4,7 @@ priv const MEMORY_KEY_TICK: str = "meta:tick"
 priv const MEMORY_PREFIX_FILE: str = "frec:file:"
 priv const MEMORY_PREFIX_CMD: str = "frec:cmd:"
 priv const MEMORY_PREFIX_CURSOR: str = "cur:"
+priv const MEMORY_PREFIX_PROJECT: str = "proj:"
 priv const MAX_MEMORY_VAL_BYTES: u64 = 4096
 
 @derive(Copy, Eq, bind.Pack)
@@ -31,10 +32,12 @@ pub struct WorkspaceMemory {
     pub tick: u64
     pub file_frecency: Map<str, FrecencyEntry>
     pub cmd_frecency: Map<str, FrecencyEntry>
+    pub project_frecency: Map<str, FrecencyEntry>
     pub cursors: Map<str, CursorMemoryEntry>
     priv dirty_tick: bool
     priv dirty_files: Set<str>
     priv dirty_cmds: Set<str>
+    priv dirty_projects: Set<str>
     priv dirty_cursors: Set<str>
 }
 
@@ -43,10 +46,12 @@ pub fn WorkspaceMemory.new() -> WorkspaceMemory {
         tick: 0u64
         file_frecency: Map.new<str, FrecencyEntry>()
         cmd_frecency: Map.new<str, FrecencyEntry>()
+        project_frecency: Map.new<str, FrecencyEntry>()
         cursors: Map.new<str, CursorMemoryEntry>()
         dirty_tick: false
         dirty_files: Set.new<str>()
         dirty_cmds: Set.new<str>()
+        dirty_projects: Set.new<str>()
         dirty_cursors: Set.new<str>()
     }
 }
@@ -93,7 +98,11 @@ pub fn compute_frecency_bonus(entry: FrecencyEntry, now_tick: u64) -> i64 {
 }
 
 pub fn WorkspaceMemory.has_dirty(m: WorkspaceMemory) -> bool {
-    m.dirty_tick || !m.dirty_files.is_empty() || !m.dirty_cmds.is_empty() || !m.dirty_cursors.is_empty()
+    m.dirty_tick
+        || !m.dirty_files.is_empty()
+        || !m.dirty_cmds.is_empty()
+        || !m.dirty_projects.is_empty()
+        || !m.dirty_cursors.is_empty()
 }
 
 pub fn WorkspaceMemory.record_file(mut m: WorkspaceMemory, workspace_root: str, path: str) {
@@ -123,6 +132,35 @@ pub fn WorkspaceMemory.record_command(mut m: WorkspaceMemory, cmd_name: str) {
     }
     m.cmd_frecency.insert(cmd_name.clone(), FrecencyEntry { uses: prev_uses + 1, last_tick: m.tick })
     let _ = m.dirty_cmds.insert(cmd_name.clone())
+}
+
+pub fn WorkspaceMemory.record_project(mut m: WorkspaceMemory, project_root: str) {
+    let norm = std.path.normalize(project_root)
+    if norm.is_empty() || norm == "." {
+        return
+    }
+    m.tick = m.tick + 1
+    m.dirty_tick = true
+    let prev_uses = match m.project_frecency.get_view(norm) {
+        .Some(e) => e.uses
+        .None => 0u64
+    }
+    m.project_frecency.insert(norm.clone(), FrecencyEntry { uses: prev_uses + 1, last_tick: m.tick })
+    let _ = m.dirty_projects.insert(move norm)
+}
+
+/// Return all recorded project roots sorted by frecency score descending.
+pub fn WorkspaceMemory.recent_projects(m: WorkspaceMemory) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    m.project_frecency.for_each { path, entry =>
+        out.push((path.clone(), compute_frecency_bonus(entry, m.tick)))
+    }
+    out.sort_by { a, b =>
+        if a.1 > b.1 { Ordering.Less }
+        else if a.1 < b.1 { Ordering.Greater }
+        else { a.0.cmp(b.0) }
+    }
+    out
 }
 
 pub fn WorkspaceMemory.record_cursor(
@@ -343,6 +381,32 @@ pub fn WorkspaceMemory.load_from_kv(mut m: WorkspaceMemory, dir: str) -> bool ne
         | kv.Error.Usage => false
     }
 
+    let pp = std.bytes.of_str(MEMORY_PREFIX_PROJECT)
+    let _ = try {
+        let _ = db.scan_prefix_each(pp.view_of()) { k, v =>
+            let ks = std.text.from_utf8_lossy(k)
+            let stripped: Option<str> = try { .Some(ks.strip_prefix(MEMORY_PREFIX_PROJECT)?) } catch { std.NotFound => .None }
+            if stripped is .Some(proj_k) {
+                if unpack_frecency(v) is .Some(entry) {
+                    m.project_frecency.insert(move proj_k, entry)
+                }
+            }
+        }?
+        true
+    } catch {
+        kv.Error.Corrupt
+        | kv.Error.Io
+        | kv.Error.CommitUnknown
+        | kv.Error.KeyOutOfOrder
+        | kv.Error.KeyTooLarge
+        | kv.Error.InvalidOption
+        | kv.Error.Locked
+        | kv.Error.Poisoned
+        | kv.Error.Exhausted
+        | kv.Error.NotFound
+        | kv.Error.Usage => false
+    }
+
     true
 }
 
@@ -414,9 +478,20 @@ pub fn WorkspaceMemory.flush_to_kv(mut m: WorkspaceMemory, dir: str) -> bool nee
         }
     }
 
+    m.dirty_projects.for_each { proj_k =>
+        if m.project_frecency.get_view(proj_k) is .Some(entry) {
+            let buf = std.buf.new<u8>()
+            entry.pack(mut buf)
+            if kv_put_best_effort(mut db, "${MEMORY_PREFIX_PROJECT}${proj_k}", buf.view_of()) {
+                wrote = true
+            }
+        }
+    }
+
     m.dirty_tick = false
     m.dirty_files.clear()
     m.dirty_cmds.clear()
+    m.dirty_projects.clear()
     m.dirty_cursors.clear()
     wrote
 }

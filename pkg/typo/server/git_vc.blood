@@ -388,7 +388,8 @@ pub fn GitContext.list_recent_commits(
     for entry in entries {
         let short_id = entry.oid.short_hex(7)
         let full_id = entry.oid.to_hex()
-        let detail = "commit ${full_id}\nAuthor: ${entry.commit.author.name} <${entry.commit.author.email}>\n\n${entry.commit.message}\n"
+        let date_str = format_unix_timestamp_utc(entry.commit.author.timestamp)
+        let detail = "commit ${full_id}\nAuthor: ${entry.commit.author.name} <${entry.commit.author.email}>\nDate:   ${date_str}\n\n${entry.commit.message}\n"
         out.push(GitCommitSummary {
             short_oid: move short_id
             full_oid: move full_id
@@ -399,4 +400,437 @@ pub fn GitContext.list_recent_commits(
         })
     }
     out
+}
+
+priv fn pad2_u64(v: u64) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+/// Convert Unix epoch seconds to `YYYY-MM-DD HH:MM UTC` using pure integer arithmetic.
+pub fn format_unix_timestamp_utc(ts: i64) -> str {
+    let clamped = if ts < 0 { 0i64 } else { ts }
+    let days = clamped / 86400
+    let rem = clamped % 86400
+    let hour = (rem / 3600).to_u64()
+    let min = ((rem % 3600) / 60).to_u64()
+    // Howard Hinnant's civil-from-days algorithm
+    let z = days + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = (z - era * 146097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if month <= 2 { y + 1 } else { y }
+    "${year}-${pad2_u64(month)}-${pad2_u64(day)} ${pad2_u64(hour)}:${pad2_u64(min)} UTC"
+}
+
+@derive(Copy, Eq)
+pub struct GitLineHunk {
+    pub a_start: u64
+    pub a_len: u64
+    pub b_start: u64
+    pub b_len: u64
+}
+
+priv fn split_bytes_lines(data: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    if data.len() == 0 {
+        return out
+    }
+    let text = std.text.from_utf8_lossy(data)
+    let start: u64 = 0
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) == 10u8 {
+            let end_line = if i > start && text.byte(i - 1) == 13u8 { i - 1 } else { i }
+            out.push(typo.core.slice_str(text, start, end_line))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < n {
+        let end_line = if n > start && text.byte(n - 1) == 13u8 { n - 1 } else { n }
+        out.push(typo.core.slice_str(text, start, end_line))
+    }
+    out
+}
+
+/// Find the changed Git hunk covering 0-based `target_line` between `base_bytes` (HEAD) and `current_bytes`.
+pub fn find_hunk_at_line(base_bytes: [u8], current_bytes: [u8], target_line: u64) -> Option<GitLineHunk> {
+    let edits = diff.diff_lines(base_bytes, current_bytes)
+    let n = edits.len()
+    let idx: u64 = 0
+    while idx < n {
+        let e = edits[idx]
+        match e.op {
+            diff.EditOp.Equal => {
+                idx = idx + 1
+            }
+            diff.EditOp.Delete => {
+                if idx + 1 < n && edits[idx + 1].op == .Insert {
+                    let ins = edits[idx + 1]
+                    let hunk = GitLineHunk {
+                        a_start: e.a_start
+                        a_len: e.a_len
+                        b_start: ins.b_start
+                        b_len: ins.b_len
+                    }
+                    if target_line >= hunk.b_start && target_line < hunk.b_start + hunk.b_len {
+                        return .Some(hunk)
+                    }
+                    idx = idx + 2
+                } else {
+                    let hunk = GitLineHunk {
+                        a_start: e.a_start
+                        a_len: e.a_len
+                        b_start: e.b_start
+                        b_len: 0
+                    }
+                    if target_line == hunk.b_start || (hunk.b_start > 0 && target_line + 1 == hunk.b_start) {
+                        return .Some(hunk)
+                    }
+                    idx = idx + 1
+                }
+            }
+            diff.EditOp.Insert => {
+                let hunk = GitLineHunk {
+                    a_start: e.a_start
+                    a_len: 0
+                    b_start: e.b_start
+                    b_len: e.b_len
+                }
+                if target_line >= hunk.b_start && target_line < hunk.b_start + hunk.b_len {
+                    return .Some(hunk)
+                }
+                idx = idx + 1
+            }
+        }
+    }
+    .None
+}
+
+/// Format a single `GitLineHunk` as a unified diff snippet (`@@ ... @@`, `-old`, `+new`).
+pub fn format_single_hunk_diff(base_bytes: [u8], current_bytes: [u8], hunk: GitLineHunk) -> str {
+    let a_lines = split_bytes_lines(base_bytes)
+    let b_lines = split_bytes_lines(current_bytes)
+    let out = "@@ -${hunk.a_start + 1},${hunk.a_len} +${hunk.b_start + 1},${hunk.b_len} @@\n"
+    let i: u64 = 0
+    while i < hunk.a_len && hunk.a_start + i < a_lines.len() {
+        out.push("-${a_lines[hunk.a_start + i]}\n")
+        i = i + 1
+    }
+    let j: u64 = 0
+    while j < hunk.b_len && hunk.b_start + j < b_lines.len() {
+        out.push("+${b_lines[hunk.b_start + j]}\n")
+        j = j + 1
+    }
+    out
+}
+
+/// Return the lines from `base_bytes` belonging to `hunk`, joined with `eol`.
+pub fn extract_hunk_base_lines(base_bytes: [u8], hunk: GitLineHunk) -> Vec<str> {
+    let a_lines = split_bytes_lines(base_bytes)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < hunk.a_len && hunk.a_start + i < a_lines.len() {
+        out.push(a_lines[hunk.a_start + i].clone())
+        i = i + 1
+    }
+    out
+}
+
+pub struct GitBlameInfo {
+    pub committed: bool
+    pub short_oid: str
+    pub full_oid: str
+    pub author_name: str
+    pub author_email: str
+    pub timestamp_utc: str
+    pub summary: str
+    pub message: str
+    pub line_number: u64
+}
+
+priv fn map_line_backward_through_edits(edits: [diff.Edit], target_b_line: u64) -> Option<u64> {
+    for e in edits {
+        match e.op {
+            diff.EditOp.Equal => {
+                if target_b_line >= e.b_start && target_b_line < e.b_start + e.b_len {
+                    return .Some(e.a_start + (target_b_line - e.b_start))
+                }
+            }
+            diff.EditOp.Insert => {
+                if target_b_line >= e.b_start && target_b_line < e.b_start + e.b_len {
+                    return .None
+                }
+            }
+            diff.EditOp.Delete => {}
+        }
+    }
+    .None
+}
+
+priv const MAX_BLAME_COMMITS: u64 = 256
+
+priv fn read_tree_path_opt(
+    mut store: git.object.Store,
+    tree_oid: git.Oid,
+    rel_path: str,
+) -> Option<git.object.TreeEntry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(store.read_tree_path(tree_oid, rel_path)?)
+}
+
+priv fn blame_line_fallible(
+    repo: git.Repo,
+    rel_path: str,
+    current_bytes: [u8],
+    target_line_0: u64,
+) -> Option<GitBlameInfo> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let head_oid = match git.refs.resolve_head(repo)? {
+        .Some(oid) => oid
+        .None => return .None
+    }
+    let store = git.object.Store.open(repo)?
+    let head_commit = store.read_commit(head_oid)?
+    let head_entry_opt = read_tree_path_opt(mut store, head_commit.tree, rel_path) ?? .None
+    let head_entry = match move head_entry_opt {
+        .Some(e) => e
+        .None => {
+            return .Some(GitBlameInfo {
+                committed: false
+                short_oid: "0000000"
+                full_oid: ""
+                author_name: "Not Committed Yet"
+                author_email: ""
+                timestamp_utc: ""
+                summary: "Untracked or newly added file"
+                message: "This file has not been committed to HEAD yet."
+                line_number: target_line_0 + 1
+            })
+        }
+    }
+    let head_blob = store.read_blob(head_entry.oid)?
+    let wt_edits = diff.diff_lines(head_blob.view_of(), current_bytes)
+    let mapped_head_line = match map_line_backward_through_edits(wt_edits.view_of(), target_line_0) {
+        .Some(l) => l
+        .None => {
+            return .Some(GitBlameInfo {
+                committed: false
+                short_oid: "0000000"
+                full_oid: ""
+                author_name: "Not Committed Yet"
+                author_email: ""
+                timestamp_utc: ""
+                summary: "Uncommitted local modification on line ${target_line_0 + 1}"
+                message: "Line ${target_line_0 + 1} has uncommitted edits compared to HEAD."
+                line_number: target_line_0 + 1
+            })
+        }
+    }
+
+    let cur_oid = head_oid
+    let cur_commit = move head_commit
+    let cur_blob_oid = head_entry.oid
+    let cur_blob = move head_blob
+    let cur_line = mapped_head_line
+    let steps: u64 = 0
+
+    while steps < MAX_BLAME_COMMITS {
+        if cur_commit.parents.is_empty() {
+            // Root commit introduced this line
+            return .Some(GitBlameInfo {
+                committed: true
+                short_oid: cur_oid.short_hex(7)
+                full_oid: cur_oid.to_hex()
+                author_name: cur_commit.author.name.clone()
+                author_email: cur_commit.author.email.clone()
+                timestamp_utc: format_unix_timestamp_utc(cur_commit.author.timestamp)
+                summary: cur_commit.summary.clone()
+                message: cur_commit.message.clone()
+                line_number: target_line_0 + 1
+            })
+        }
+        let parent_oid = cur_commit.parents[0]
+        let parent_commit = store.read_commit(parent_oid)?
+        let parent_entry_opt = read_tree_path_opt(mut store, parent_commit.tree, rel_path) ?? .None
+        match move parent_entry_opt {
+            .None => {
+                // Current commit introduced the file at this path
+                return .Some(GitBlameInfo {
+                    committed: true
+                    short_oid: cur_oid.short_hex(7)
+                    full_oid: cur_oid.to_hex()
+                    author_name: cur_commit.author.name.clone()
+                    author_email: cur_commit.author.email.clone()
+                    timestamp_utc: format_unix_timestamp_utc(cur_commit.author.timestamp)
+                    summary: cur_commit.summary.clone()
+                    message: cur_commit.message.clone()
+                    line_number: target_line_0 + 1
+                })
+            }
+            .Some(p_entry) => {
+                if p_entry.oid == cur_blob_oid {
+                    // File untouched in cur_commit -> O(1) skip to parent!
+                    cur_oid = parent_oid
+                    cur_commit = move parent_commit
+                    steps = steps + 1
+                    continue
+                }
+                let parent_blob = store.read_blob(p_entry.oid)?
+                let edits = diff.diff_lines(parent_blob.view_of(), cur_blob.view_of())
+                match map_line_backward_through_edits(edits.view_of(), cur_line) {
+                    .None => {
+                        // cur_commit inserted/modified cur_line -> blame cur_commit!
+                        return .Some(GitBlameInfo {
+                            committed: true
+                            short_oid: cur_oid.short_hex(7)
+                            full_oid: cur_oid.to_hex()
+                            author_name: cur_commit.author.name.clone()
+                            author_email: cur_commit.author.email.clone()
+                            timestamp_utc: format_unix_timestamp_utc(cur_commit.author.timestamp)
+                            summary: cur_commit.summary.clone()
+                            message: cur_commit.message.clone()
+                            line_number: target_line_0 + 1
+                        })
+                    }
+                    .Some(prev_line) => {
+                        cur_oid = parent_oid
+                        cur_commit = move parent_commit
+                        cur_blob_oid = p_entry.oid
+                        cur_blob = move parent_blob
+                        cur_line = prev_line
+                        steps = steps + 1
+                    }
+                }
+            }
+        }
+    }
+
+    // Reached MAX_BLAME_COMMITS bound: attribute to oldest inspected ancestor
+    .Some(GitBlameInfo {
+        committed: true
+        short_oid: cur_oid.short_hex(7)
+        full_oid: cur_oid.to_hex()
+        author_name: cur_commit.author.name.clone()
+        author_email: cur_commit.author.email.clone()
+        timestamp_utc: format_unix_timestamp_utc(cur_commit.author.timestamp)
+        summary: cur_commit.summary.clone()
+        message: cur_commit.message.clone()
+        line_number: target_line_0 + 1
+    })
+}
+
+/// Native Pure-Blood Git line blame (`C-x v b`): walks first-parent history using `git.object.Store`
+/// and `diff.diff_lines` without shelling out.
+pub fn GitContext.blame_line(
+    mut gc: GitContext,
+    workspace_root: str,
+    file_path: str,
+    current_bytes: [u8],
+    target_line_0: u64,
+) -> Option<GitBlameInfo> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return .None
+    }
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let rel = rel_path_in_repo(gc.repo_root, file_path)
+    blame_line_fallible(repo, rel, current_bytes, target_line_0) ?? .None
+}
+
+priv fn format_commit_patch_fallible(
+    repo: git.Repo,
+    full_oid: str,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let oid = git.Oid.parse(full_oid)?
+    let store = git.object.Store.open(repo)?
+    let commit = store.read_commit(oid)?
+    let date_str = format_unix_timestamp_utc(commit.author.timestamp)
+
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("commit ${full_oid}\n")
+    out.push_str("Author: ${commit.author.name} <${commit.author.email}>\n")
+    out.push_str("Date:   ${date_str}\n\n")
+    out.push_str(commit.message)
+    if !commit.message.ends_with("\n") {
+        out.push_str("\n")
+    }
+
+    let parent_tree: Option<git.Oid> = if !commit.parents.is_empty() {
+        let pcommit = store.read_commit(commit.parents[0])?
+        .Some(pcommit.tree)
+    } else {
+        .None
+    }
+    let file_diffs = git.diff.diff_trees(mut store, parent_tree, .Some(commit.tree), git.diff.TreeDiffOptions.default())?
+    out.push_str("\n# ${file_diffs.len()} file(s) changed\n")
+    for fd in file_diffs {
+        let tag = match fd.kind {
+            git.diff.DeltaKind.Added => "A"
+            git.diff.DeltaKind.Deleted => "D"
+            git.diff.DeltaKind.Modified => "M"
+            git.diff.DeltaKind.TypeChanged => "T"
+        }
+        out.push_str("#   ${tag}  ${fd.path}\n")
+    }
+    out.push_str("\n")
+
+    for fd in file_diffs {
+        if out.len() >= max_bytes {
+            out.push_str("\n... (patch truncated for preview) ...\n")
+            break
+        }
+        let old_data: Vec<u8> = match fd.old_oid {
+            .Some(o) => store.read_blob(o) ?? []
+            .None => []
+        }
+        let new_data: Vec<u8> = match fd.new_oid {
+            .Some(n) => store.read_blob(n) ?? []
+            .None => []
+        }
+        let patch = git.diff.format_file_patch(
+            fd.path,
+            fd.old_mode,
+            fd.new_mode,
+            fd.old_oid,
+            fd.new_oid,
+            old_data.view_of(),
+            new_data.view_of(),
+            3u64,
+        )
+        let rem = if max_bytes > out.len() { max_bytes - out.len() } else { 0 }
+        if patch.len() <= rem {
+            out.push_bytes(patch.view_of())
+        } else {
+            let cap = if rem > 0 { rem } else { 0 }
+            out.push_bytes(patch.view_of()[0..cap])
+            out.push_str("\n... (patch truncated for preview) ...\n")
+            break
+        }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Format commit metadata + changed-file summary + bounded unified diff patch against first parent.
+pub fn GitContext.format_commit_patch(
+    mut gc: GitContext,
+    workspace_root: str,
+    full_oid: str,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let res: Option<str> = format_commit_patch_fallible(repo, full_oid, max_bytes) ?? .None
+    res
 }

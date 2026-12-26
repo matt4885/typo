@@ -116,7 +116,7 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(cxp.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Project"
-            assert hints.len() == 13
+            assert hints.len() == 15
             assert hints[0].chord == "f"
         }
         _ => assert false

@@ -1,0 +1,269 @@
+namespace typo.server
+
+priv const MAX_WORKSPACE_REPLACE_FILES: u64 = 5000
+priv const MAX_WORKSPACE_REPLACE_FILE_BYTES: u64 = 1048576
+
+/// Walk upward from `start_path` (file or directory) to find the nearest project root marker
+/// (`.git`, `workspace.blood`, `package.blood`, `Cargo.toml`, `package.json`, `pyproject.toml`,
+/// `go.mod`, `.typo.toml`).
+pub fn detect_project_root(start_path: str) -> Option<str> needs { std.sys.Fs } {
+    if start_path.is_empty() {
+        return .None
+    }
+    let norm = std.path.normalize(start_path)
+    let is_dir = try {
+        std.sys.Fs.stat(norm)?.kind == .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let cur = if is_dir {
+        norm
+    } else {
+        try { std.path.parent(norm)? } catch { NotFound => return .None }
+    }
+
+    let markers: Vec<str> = []
+    markers.push(".git")
+    markers.push("workspace.blood")
+    markers.push("package.blood")
+    markers.push("Cargo.toml")
+    markers.push("package.json")
+    markers.push("pyproject.toml")
+    markers.push("go.mod")
+    markers.push(".typo.toml")
+
+    let depth: u64 = 0
+    while depth < 64 && !cur.is_empty() {
+        for mk in markers {
+            let probe = std.path.join(cur, mk)
+            let found = try {
+                std.sys.Fs.exists(probe)?
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if found {
+                return .Some(move cur)
+            }
+        }
+        let parent_opt: Option<str> = try { .Some(std.path.parent(cur)?) } catch { NotFound => .None }
+        match move parent_opt {
+            .Some(parent) => {
+                if parent == cur || parent.is_empty() {
+                    break
+                }
+                cur = move parent
+            }
+            .None => break
+        }
+        depth = depth + 1
+    }
+    .None
+}
+
+pub struct WorkspaceReplaceFilePlan {
+    pub rel_path: str
+    pub full_path: str
+    pub match_count: u64
+    pub original_text: str
+    pub replaced_text: str
+    pub unified_diff: str
+}
+
+pub struct WorkspaceReplacePlan {
+    pub pattern: str
+    pub replacement: str
+    pub total_matches: u64
+    pub files: Vec<WorkspaceReplaceFilePlan>
+}
+
+priv fn replace_all_with_regex_or_literal(
+    text: str,
+    pattern: str,
+    replacement: str,
+    matcher: Option<regex.Matcher>,
+) -> (str, u64) {
+    if pattern.is_empty() {
+        return (text.clone(), 0)
+    }
+    if matcher is .Some(m) {
+        let hits = regex.find_all(m, text)
+        if hits.len() == 0 {
+            return (text.clone(), 0)
+        }
+        let out = std.bytes.Bytes.with_capacity(text.len())
+        let cursor: u64 = 0
+        let count: u64 = 0
+        let i: u64 = 0
+        while i < hits.len() {
+            let sp = hits[i]
+            if sp.lo >= cursor && sp.hi >= sp.lo && sp.hi <= text.len() {
+                if sp.lo > cursor {
+                    let pre: view str = text[cursor..sp.lo]
+                    out.push_str(pre)
+                }
+                out.push_str(replacement)
+                cursor = sp.hi
+                count = count + 1
+            }
+            i = i + 1
+        }
+        if cursor < text.len() {
+            let tail: view str = text[cursor..text.len()]
+            out.push_str(tail)
+        }
+        return (std.text.from_utf8_lossy(out.view_of()), count)
+    }
+    // Literal fallback if pattern is not valid regex
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let cursor: u64 = 0
+    let count: u64 = 0
+    let plen = pattern.len()
+    while cursor <= text.len() {
+        let found: Option<u64> = try {
+            .Some(text.find_from(pattern, cursor)?)
+        } catch {
+            NotFound => .None
+        }
+        match found {
+            .Some(pos) => {
+                if pos > cursor {
+                    let pre: view str = text[cursor..pos]
+                    out.push_str(pre)
+                }
+                out.push_str(replacement)
+                cursor = pos + plen
+                count = count + 1
+            }
+            .None => break
+        }
+    }
+    if count == 0 {
+        return (text.clone(), 0)
+    }
+    if cursor < text.len() {
+        let tail: view str = text[cursor..text.len()]
+        out.push_str(tail)
+    }
+    (std.text.from_utf8_lossy(out.view_of()), count)
+}
+
+/// Scan workspace files (respecting `.gitignore`, `picker_hidden`, `picker_ignore`, binary & size guards,
+/// and live open buffers) and build a previewed `WorkspaceReplacePlan` without mutating any file yet.
+pub fn build_workspace_replace_plan(
+    s: Session,
+    pattern: str,
+    replacement: str,
+) -> WorkspaceReplacePlan needs { std.sys.Fs } {
+    if pattern.is_empty() {
+        return WorkspaceReplacePlan { pattern: "", replacement: "", total_matches: 0, files: [] }
+    }
+    let compiled: Option<regex.Matcher> = try {
+        .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+    let files = match s.cached_workspace_files {
+        .Some(cached) => {
+            let copy: Vec<str> = []
+            for f in cached { copy.push(f.clone()) }
+            move copy
+        }
+        .None => walk_workspace_files_with_options(s.workspace_root, s.config.picker_walk_options())
+    }
+
+    let plan_files: Vec<WorkspaceReplaceFilePlan> = []
+    let total_matches: u64 = 0
+    let cap = if files.len() > MAX_WORKSPACE_REPLACE_FILES { MAX_WORKSPACE_REPLACE_FILES } else { files.len() }
+    let i: u64 = 0
+    while i < cap {
+        let rel = files[i]
+        let full = if s.workspace_root == "." || s.workspace_root.is_empty() {
+            rel.clone()
+        } else {
+            std.path.join(s.workspace_root, rel)
+        }
+        let open_idx: Option<u64> = match find_buffer_index_by_path(s, full) {
+            .Some(idx) => .Some(idx)
+            .None => find_buffer_index_by_path(s, rel)
+        }
+        let orig_opt: Option<str> = match open_idx {
+            .Some(bidx) => {
+                if s.buffers[bidx].read_only || s.buffers[bidx].rope.byte_len() > MAX_WORKSPACE_REPLACE_FILE_BYTES {
+                    .None
+                } else {
+                    .Some(s.buffers[bidx].rope.to_str())
+                }
+            }
+            .None => match read_file_bounded_text(full, MAX_WORKSPACE_REPLACE_FILE_BYTES) {
+                SafeFileRead.Text(t) => .Some(move t)
+                SafeFileRead.Binary | SafeFileRead.TooLargeOrUnreadable => .None
+            }
+        }
+        if orig_opt is .Some(orig) {
+            let res = replace_all_with_regex_or_literal(orig, pattern, replacement, compiled)
+            if res.1 > 0 && res.0 != orig {
+                let ob = std.bytes.of_str(orig)
+                let nb = std.bytes.of_str(res.0)
+                let udiff = format_buffer_unified_diff(rel, ob.view_of(), nb.view_of())
+                total_matches = total_matches + res.1
+                plan_files.push(WorkspaceReplaceFilePlan {
+                    rel_path: rel.clone()
+                    full_path: move full
+                    match_count: res.1
+                    original_text: move orig
+                    replaced_text: move res.0
+                    unified_diff: move udiff
+                })
+            }
+        }
+        i = i + 1
+    }
+    WorkspaceReplacePlan {
+        pattern: pattern.clone()
+        replacement: replacement.clone()
+        total_matches: total_matches
+        files: move plan_files
+    }
+}
+
+/// Apply one planned file replacement: open buffers receive an atomic undoable edit; closed files
+/// are written atomically to disk via `std.sys.Fs.write_atomic`.
+priv fn apply_workspace_replace_file(mut s: Session, fp: WorkspaceReplaceFilePlan) -> (bool, u64) needs { std.sys.Fs } {
+    let open_idx: Option<u64> = match find_buffer_index_by_path(s, fp.full_path) {
+        .Some(idx) => .Some(idx)
+        .None => find_buffer_index_by_path(s, fp.rel_path)
+    }
+    if open_idx is .Some(bidx) {
+        if s.buffers[bidx].read_only {
+            return (false, 0)
+        }
+        let bid = s.buffers[bidx].id
+        let active_pidx = s.layout.active_index()
+        let is_active = s.layout.panes[active_pidx].buffer_id == bid
+        let before_sels = if is_active {
+            s.layout.panes[active_pidx].selections.clone_sels()
+        } else {
+            typo.core.Selections.single(0)
+        }
+        let old_len = s.buffers[bidx].rope.byte_len()
+        let cs = typo.core.ChangeSet.single(0, old_len, fp.replaced_text.clone())
+        let after_sels = before_sels.map_through(cs, true)
+        if s.buffers[bidx].try_apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command) {
+            if is_active {
+                s.layout.panes[active_pidx].selections = move after_sels
+            }
+            clamp_sibling_panes(mut s, bid, s.layout.active)
+            mark_buffer_mutated(mut s, bidx)
+            return (true, fp.match_count)
+        }
+        return (false, 0)
+    }
+    let raw = std.bytes.of_str(fp.replaced_text)
+    let ok = try {
+        std.sys.Fs.write_atomic(fp.full_path, raw.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok { (true, fp.match_count) } else { (false, 0) }
+}

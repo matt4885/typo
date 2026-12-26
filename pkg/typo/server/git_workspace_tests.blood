@@ -1,0 +1,168 @@
+namespace typo.server
+
+priv fn ws_type(mut s: Session, text: str) needs { std.sys.Fs } {
+    for ch in text.chars() {
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+    }
+}
+
+test "Section 3 native Git blame (C-x v b), hunk preview (C-x v p), hunk revert (C-x v u), and commit patches (C-x v l)" {
+    provide { std.sys.Host } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("docs/README.md")?
+        let original = s.buffers[s.active_buffer_index()].rope.to_str()
+
+        // 1. Native Git blame on committed line 1 returns real commit metadata (zero shelling out!)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        match s.snapshot().hover {
+            .Some(h) => {
+                assert h.title.contains("Git Blame:")
+                assert !h.lines.is_empty()
+            }
+            .None => assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // 2. Edit line 1 in memory -> blame reports uncommitted change, preview-hunk (C-x v p) shows diff popup,
+        //    and revert-hunk (C-x v u) restores HEAD atomically (with C-/ undo!)
+        let _ = s.step(typo.proto.ClientEvent.Paste("TEMP_EDIT "))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() != original
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        assert s.message.contains("Uncommitted")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // Hunk preview (C-x v p)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        match s.snapshot().hover {
+            .Some(h) => {
+                assert h.title.contains("Git Hunk:")
+            }
+            .None => assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // Hunk revert (C-x v u) restores original HEAD content, and C-/ undoes the revert!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("u")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == original
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str().starts_with("TEMP_EDIT ")
+
+        // 3. Git commit log (C-x v l) lazily renders full unified patch preview and opens *commit: ...*.diff on Enter
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        match s.snapshot().picker {
+            .Some(ov) => {
+                assert ov.title.contains("Git Commit Log")
+                match ov.preview {
+                    .Some(pv) => {
+                        let saw_header = false
+                        for pl in pv.lines {
+                            for sp in pl.spans {
+                                if sp.text.contains("commit ") || sp.text.contains("file(s) changed") || sp.text.contains("diff --git") {
+                                    saw_header = true
+                                }
+                            }
+                        }
+                        assert saw_header
+                    }
+                    .None => assert false
+                }
+            }
+            .None => assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].name.starts_with("*commit:")
+        assert s.buffers[s.active_buffer_index()].rope.to_str().contains("diff --git")
+    }
+}
+
+test "Section 3 workspace-wide search & replace (C-x p R) previews unified diffs and applies across open and closed files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/src")?
+        std.sys.write_text("/ws/src/open_file.blood", "let old_val = 1\nlet x = old_val + 2\n")?
+        std.sys.write_text("/ws/src/closed_file.blood", "fn use_it() { old_val }\n")?
+        std.sys.write_text("/ws/src/untouched.blood", "fn clean() {}\n")?
+
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.workspace_root = "/ws"
+        s.open_file("/ws/src/open_file.blood")?
+
+        // Trigger C-x p R -> pattern "old_val" -> replacement "new_val"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("R")))
+        ws_type(mut s, "old_val")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        ws_type(mut s, "new_val")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        // Preview picker shows [Apply ALL] + 2 matching files = 3 candidates
+        match s.snapshot().picker {
+            .Some(ov) => {
+                assert ov.title.contains("Project Replace Preview")
+                assert ov.total_count == 3
+                assert ov.rows[0].badge == "ALL"
+            }
+            .None => assert false
+        }
+
+        // Confirm [Apply ALL] -> updates open buffer (undoable!) AND closed file on disk!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "let new_val = 1\nlet x = new_val + 2\n"
+        assert std.sys.Fs.read_text("/ws/src/closed_file.blood")? == "fn use_it() { new_val }\n"
+        assert std.sys.Fs.read_text("/ws/src/untouched.blood")? == "fn clean() {}\n"
+
+        // Open buffer replacement is undoable with C-/!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "let old_val = 1\nlet x = old_val + 2\n"
+    }
+}
+
+test "Section 3 project root auto-detection and recent-project switcher (C-x p p)" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/code/proj_a/src/nested")?
+        std.sys.write_text("/code/proj_a/workspace.blood", "workspace\n")?
+        std.sys.write_text("/code/proj_a/src/nested/mod.blood", "fn a() {}\n")?
+
+        std.sys.Fs.make_dir_all("/code/proj_b/lib")?
+        std.sys.write_text("/code/proj_b/Cargo.toml", "[package]\nname = \"b\"\n")?
+        std.sys.write_text("/code/proj_b/lib/b.rs", "fn b() {}\n")?
+
+        // Auto-detect walks upward from nested file to workspace.blood / Cargo.toml
+        assert detect_project_root("/code/proj_a/src/nested/mod.blood") == .Some("/code/proj_a")
+        assert detect_project_root("/code/proj_b/lib/b.rs") == .Some("/code/proj_b")
+
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        assert s.open_directory("/code/proj_a", false)
+        assert s.open_directory("/code/proj_b", false)
+        assert s.workspace_root == "/code/proj_b"
+
+        // Open Switch Project picker (C-x p p) -> both proj_a and proj_b listed
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        ws_type(mut s, "proj_a")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        // Switched workspace_root to proj_a AND popped open Project Files picker for proj_a!
+        assert s.workspace_root == "/code/proj_a"
+        match s.snapshot().picker {
+            .Some(ov) => assert ov.title.contains("Project Files")
+            .None => assert false
+        }
+    }
+}

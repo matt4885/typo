@@ -26,6 +26,8 @@ priv enum PromptKind {
     SetSetting
     KeepMatching
     DropMatching
+    ProjectReplacePattern
+    ProjectReplaceReplacement
 }
 
 @derive(Copy, Eq)
@@ -89,6 +91,7 @@ priv struct ClientUiState {
     pending_comp_req: Option<PendingCompReq>
     code_actions: Vec<LspCodeAction>
     code_actions_lang: str
+    workspace_replace: Option<WorkspaceReplacePlan>
     hover: Option<typo.proto.HoverOverlay>
     ext_overlay: Option<typo.proto.HoverOverlay>
     signature_help: Option<typo.proto.SignatureHelpOverlay>
@@ -127,6 +130,7 @@ priv fn ClientUiState.new() -> ClientUiState {
         pending_comp_req: .None
         code_actions: []
         code_actions_lang: ""
+        workspace_replace: .None
         hover: .None
         ext_overlay: .None
         signature_help: .None
@@ -369,6 +373,7 @@ priv fn dismiss_transient_modes(mut s: Session) {
     s.ui.signature_help = .None
     s.ui.sig_help_silent = false
     s.ui.snippet = .None
+    s.ui.workspace_replace = .None
     s.ui.prompt = .None
     s.ui.jump = .None
     s.ui.pending_op = .None
@@ -927,6 +932,7 @@ pub fn Session.open_directory(mut s: Session, dir_path: str, open_picker: bool) 
     s.workspace_root = norm.clone()
     s.watch_root = norm.clone()
     s.cached_workspace_files = .None
+    s.memory.record_project(norm)
     if !s.user_config_path.is_empty() {
         let cfg_res = load_layered_config(s.user_config_path, s.workspace_root)
         s.config = move cfg_res.config

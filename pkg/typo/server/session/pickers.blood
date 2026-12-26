@@ -456,13 +456,103 @@ priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
             label: "${c.short_oid}  ${c.summary}"
             badge: c.author_name.clone()
             search_text: "${c.short_oid} ${c.summary} ${c.author_name}"
-            target: PickerTarget.ReadOnlyPreview
-            preview_text: .Some(move c.detail_text)
+            target: PickerTarget.GitCommit { oid: move c.full_oid, summary: move c.summary }
+            preview_text: .None
         })
     }
     let p = PickerState {
         kind: .GitLog
         title: "Git Commit Log (${s.git_ctx.branch}) — C-x v l"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+priv fn open_project_switch_picker(mut s: Session) needs { std.sys.Fs } {
+    cancel_active_picker_search(mut s, false)
+    let seen = Set.new<str>()
+    let cands: Vec<PickerCandidate> = []
+    let cur_root = std.path.normalize(s.workspace_root)
+    if !cur_root.is_empty() && cur_root != "." {
+        let _ = seen.insert(cur_root.clone())
+        cands.push(PickerCandidate {
+            label: cur_root.clone()
+            detail: "current workspace"
+            badge: "[current]"
+            search_text: cur_root.clone()
+            target: PickerTarget.ProjectDir(move cur_root)
+            frecency_bonus: 1000
+        })
+    }
+    let recents = s.memory.recent_projects()
+    for pair in move recents {
+        if seen.insert(pair.0.clone()) {
+            cands.push(PickerCandidate {
+                label: pair.0.clone()
+                detail: "recent project"
+                badge: ""
+                search_text: pair.0.clone()
+                target: PickerTarget.ProjectDir(move pair.0)
+                frecency_bonus: pair.1
+            })
+        }
+    }
+    let p = PickerState {
+        kind: .Projects
+        title: "Switch Project (C-x p p — or type directory path)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+priv fn open_workspace_replace_picker(mut s: Session, pattern: str, replacement: str) needs { std.sys.Fs } {
+    let plan = build_workspace_replace_plan(s, pattern, replacement)
+    if plan.files.is_empty() {
+        s.ui.workspace_replace = .None
+        s.message = "No workspace matches for '${pattern}'"
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    let summary_preview = "Workspace Replace Preview\nPattern:     ${plan.pattern}\nReplacement: ${plan.replacement}\nTotal:       ${plan.total_matches} match(es) across ${plan.files.len()} file(s)\n\nFiles:\n"
+    for fp in plan.files {
+        summary_preview.push("  - ${fp.rel_path} (${fp.match_count} match(es))\n")
+    }
+    cands.push(PickerCandidate {
+        label: "[Apply ALL] ${plan.total_matches} replacement(s) in ${plan.files.len()} file(s)"
+        detail: "Press Ret to apply all, or pick a single file below"
+        badge: "ALL"
+        search_text: "apply all ${plan.pattern}"
+        target: PickerTarget.WorkspaceReplaceAll
+        preview_text: .Some(move summary_preview)
+    })
+    let idx: u64 = 0
+    for fp in plan.files {
+        cands.push(PickerCandidate {
+            label: fp.rel_path.clone()
+            detail: "${fp.match_count} replacement(s)"
+            badge: "${fp.match_count}x"
+            search_text: fp.rel_path.clone()
+            target: PickerTarget.WorkspaceReplaceFile(idx)
+            preview_text: .Some(fp.unified_diff.clone())
+        })
+        idx = idx + 1
+    }
+    s.ui.workspace_replace = .Some(move plan)
+    let p = PickerState {
+        kind: .WorkspaceReplace
+        title: "Project Replace Preview (${cands.len() - 1} file(s) · Ret apply · Esc cancel)"
         query: ""
         candidates: move cands
         filtered: []
@@ -683,6 +773,31 @@ priv fn refresh_picker_disk_preview(mut s: Session) needs { std.sys.Fs } {
                     }
                     p.cached_preview_path = path.clone()
                     p.cached_preview_text = .Some(move loaded)
+                }
+            } else if cand.target is PickerTarget.GitCommit { oid, summary: _ } {
+                let cache_key = "commit:${oid}"
+                if p.cached_preview_path != cache_key {
+                    let patch = s.git_ctx.format_commit_patch(s.workspace_root, oid, 65536) ?? "(could not load commit diff)"
+                    p.cached_preview_path = move cache_key
+                    p.cached_preview_text = .Some(move patch)
+                }
+            } else if cand.target is PickerTarget.ProjectDir(dir_path) {
+                let cache_key = "dir:${dir_path}"
+                if p.cached_preview_path != cache_key {
+                    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir_path)? } catch { std.sys.IoError { .. } => [] }
+                    let listing = "Directory: ${dir_path}\n\n"
+                    let shown: u64 = 0
+                    for de in entries {
+                        if shown >= 40 {
+                            listing.push("...\n")
+                            break
+                        }
+                        let slash = if de.kind == .Dir { "/" } else { "" }
+                        listing.push("  ${de.name}${slash}\n")
+                        shown = shown + 1
+                    }
+                    p.cached_preview_path = move cache_key
+                    p.cached_preview_text = .Some(move listing)
                 }
             }
         }
@@ -1024,6 +1139,56 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                     let _ = jump_active_pane_to_line(mut s, line)
                 }
             }
+            PickerTarget.GitCommit { oid, summary: _ } => {
+                let patch = s.git_ctx.format_commit_patch(s.workspace_root, oid, 262144) ?? "(could not load commit diff)"
+                if eff_split is .Some(axis) {
+                    let _ = s.layout.split_active(axis)
+                    sync_pane_dimensions(mut s)
+                }
+                let buf_name = "*commit: ${cand.label}*.diff"
+                let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+                s.next_buffer_id = s.next_buffer_id + 1
+                s.buffers.push(typo.core.Buffer.new_readonly(new_id, buf_name, patch))
+                switch_active_pane_to_buffer(mut s, new_id)
+                sync_pane_dimensions(mut s)
+            }
+            PickerTarget.ProjectDir(dir_path) => {
+                if !s.open_directory(dir_path, true) {
+                    s.message = "Project directory not found: ${dir_path}"
+                }
+            }
+            PickerTarget.WorkspaceReplaceAll => {
+                if std.mem.take(mut s.ui.workspace_replace) is .Some(plan) {
+                    let files_ok: u64 = 0
+                    let total_rep: u64 = 0
+                    for fp in move plan.files {
+                        let res = apply_workspace_replace_file(mut s, fp)
+                        if res.0 {
+                            files_ok = files_ok + 1
+                            total_rep = total_rep + res.1
+                        }
+                    }
+                    refresh_visible_git_diffs(mut s)
+                    ensure_cursor_visible(mut s)
+                    log_message(mut s, "Project replace: applied ${total_rep} replacement(s) across ${files_ok} file(s)")
+                }
+            }
+            PickerTarget.WorkspaceReplaceFile(fidx) => {
+                if std.mem.take(mut s.ui.workspace_replace) is .Some(plan) {
+                    if fidx < plan.files.len() {
+                        let fp = plan.files[fidx]
+                        let rel = fp.rel_path.clone()
+                        let res = apply_workspace_replace_file(mut s, fp)
+                        refresh_visible_git_diffs(mut s)
+                        ensure_cursor_visible(mut s)
+                        if res.0 {
+                            log_message(mut s, "Replaced ${res.1} occurrence(s) in ${rel}")
+                        } else {
+                            log_message(mut s, "Failed to replace in ${rel}")
+                        }
+                    }
+                }
+            }
             PickerTarget.ReadOnlyPreview => {
                 if p.kind == .GitLog {
                     if cand.preview_text is .Some(commit_text) {
@@ -1047,6 +1212,11 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
             sync_pane_dimensions(mut s)
         }
         let _ = s.open_path_spec(p.query, true)
+    } else if p.kind == .Projects && !p.query.is_empty() {
+        let target_dir = expand_compile_dir(p.query, s.workspace_root, s.home_dir)
+        if !s.open_directory(target_dir, true) {
+            s.message = "Directory not found: ${target_dir}"
+        }
     } else {
         if p.prev_theme is .Some(prev_theme) {
             s.config.theme = move prev_theme

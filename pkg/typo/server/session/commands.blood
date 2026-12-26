@@ -299,6 +299,18 @@ priv fn dispatch_git_compile_term_command(mut s: Session, name: str) -> CmdDispa
     } else if name == "git.log" {
         open_git_log_picker(mut s)
         return .Done
+    } else if name == "git.blame" {
+        let _ = s.flush_debounced_sync()
+        show_git_blame_at_cursor(mut s)
+        return .Done
+    } else if name == "git.preview-hunk" {
+        let _ = s.flush_debounced_sync()
+        preview_git_hunk_at_cursor(mut s)
+        return .Done
+    } else if name == "git.revert-hunk" {
+        let _ = s.flush_debounced_sync()
+        revert_git_hunk_at_cursor(mut s)
+        return .Done
     } else if name == "git.next-hunk" {
         let _ = s.flush_debounced_sync()
         jump_git_hunk(mut s, true)
@@ -465,6 +477,12 @@ priv fn dispatch_workspace_ui_command(
         return .Done
     } else if name == "project.grep" {
         open_project_grep_picker(mut s)
+        return .Done
+    } else if name == "project.replace" {
+        s.ui.prompt = .Some(PromptState { kind: .ProjectReplacePattern, label: "Project replace pattern: ", input: "", cursor: 0 })
+        return .Done
+    } else if name == "project.switch" {
+        open_project_switch_picker(mut s)
         return .Done
     } else if name == "search.occur" {
         open_occur_picker(mut s)

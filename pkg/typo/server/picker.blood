@@ -72,6 +72,8 @@ pub enum PickerKind {
     UndoTree
     Keybindings
     HelpCommands
+    Projects
+    WorkspaceReplace
     Extension
 }
 
@@ -88,6 +90,10 @@ pub enum PickerTarget {
     Bookmark(u32)
     Setting(str)
     UndoNode { buffer_id: typo.core.BufferId, node_id: u64 }
+    GitCommit { oid: str, summary: str }
+    ProjectDir(str)
+    WorkspaceReplaceAll
+    WorkspaceReplaceFile(u64)
     Extension(str)
     ReadOnlyPreview
 }
@@ -718,6 +724,8 @@ pub fn build_picker_overlay(
         if cand.preview_text is .Some(pt) {
             let preview_title = match cand.target {
                 PickerTarget.Theme(_) => "${cand.label} — preview.blood"
+                PickerTarget.GitCommit { .. } => "${cand.label}.diff"
+                PickerTarget.WorkspaceReplaceFile(_) => "${cand.label}.diff"
                 _ => if p.kind == .GitStatus { "${cand.label}.diff" } else { cand.label.clone() }
             }
             let focus_line: u64 = match cand.target {
@@ -790,6 +798,26 @@ pub fn build_picker_overlay(
                             }
                         }
                         .None => .None
+                    }
+                }
+                PickerTarget.GitCommit { oid, summary: _ } => {
+                    if p.cached_preview_path == "commit:${oid}" {
+                        match p.cached_preview_text {
+                            .Some(patch_text) => .Some(build_text_preview("${cand.label}.diff", patch_text, 1, vis, tab_width))
+                            .None => .None
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                PickerTarget.ProjectDir(dir_path) => {
+                    if p.cached_preview_path == "dir:${dir_path}" {
+                        match p.cached_preview_text {
+                            .Some(listing) => .Some(build_text_preview(dir_path, listing, 1, vis, tab_width))
+                            .None => .None
+                        }
+                    } else {
+                        .None
                     }
                 }
                 _ => .None

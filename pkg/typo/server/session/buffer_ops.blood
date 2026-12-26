@@ -231,3 +231,159 @@ priv fn jump_git_hunk(mut s: Session, forward: bool) needs { std.sys.Fs } {
     let _ = jump_active_pane_to_line(mut s, target_line + 1)
     s.message = "Git hunk (line ${target_line + 1})"
 }
+
+priv fn show_git_blame_at_cursor(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Git blame requires a file-backed buffer"
+            return
+        }
+    }
+    if s.buffers[bidx].rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        s.message = "Buffer too large for Git blame (> 4 MB)"
+        return
+    }
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let line_0 = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+    let cur_bytes = std.bytes.of_str(s.buffers[bidx].rope.to_str())
+    let blame_opt = s.git_ctx.blame_line(s.workspace_root, path, cur_bytes.view_of(), line_0)
+    match move blame_opt {
+        .None => {
+            s.message = "Not inside a Git repository"
+        }
+        .Some(info) => {
+            let md = if info.committed {
+                "**Commit:** `${info.short_oid}` (`${info.full_oid}`)\n**Author:** ${info.author_name} <${info.author_email}>\n**Date:** ${info.timestamp_utc}\n\n${info.message}"
+            } else {
+                "**Not Committed Yet**\n\n${info.message}"
+            }
+            let title = "Git Blame: ${path}:${info.line_number}"
+            s.ui.ext_overlay = .Some(build_markdown_hover_overlay(title, md, 18, s.config.tab_width))
+            s.message = if info.committed {
+                "${info.short_oid} ${info.author_name}: ${info.summary}"
+            } else {
+                info.summary
+            }
+        }
+    }
+}
+
+priv fn preview_git_hunk_at_cursor(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file path"
+            return
+        }
+    }
+    if s.buffers[bidx].rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        s.message = "Buffer too large for Git hunk preview (> 4 MB)"
+        return
+    }
+    let base = match s.git_ctx.head_blob_for(s.workspace_root, path) {
+        .Some(b) => b
+        .None => {
+            s.message = "Not inside a Git repository"
+            return
+        }
+    }
+    let cur_bytes = std.bytes.of_str(s.buffers[bidx].rope.to_str())
+    let line_0 = s.buffers[bidx].rope.byte_to_line(s.layout.panes[pidx].selections.primary_sel().head) ?? 0
+    match find_hunk_at_line(base.view_of(), cur_bytes.view_of(), line_0) {
+        .None => {
+            s.message = "No Git hunk at line ${line_0 + 1}"
+        }
+        .Some(hunk) => {
+            let udiff = format_single_hunk_diff(base.view_of(), cur_bytes.view_of(), hunk)
+            let md = "```diff\n${udiff}```"
+            let title = "Git Hunk: ${path}:${line_0 + 1}"
+            s.ui.ext_overlay = .Some(build_markdown_hover_overlay(title, md, 20, s.config.tab_width))
+            s.message = "Hunk -${hunk.a_len} / +${hunk.b_len} at line ${line_0 + 1} (C-x v u to revert)"
+        }
+    }
+}
+
+priv fn revert_git_hunk_at_cursor(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let pidx = s.layout.active_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file path"
+            return
+        }
+    }
+    if s.buffers[bidx].rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        s.message = "Buffer too large for Git hunk revert (> 4 MB)"
+        return
+    }
+    let base = match s.git_ctx.head_blob_for(s.workspace_root, path) {
+        .Some(b) => b
+        .None => {
+            s.message = "Not inside a Git repository"
+            return
+        }
+    }
+    let cur_text = s.buffers[bidx].rope.to_str()
+    let cur_bytes = std.bytes.of_str(cur_text)
+    let line_0 = s.buffers[bidx].rope.byte_to_line(s.layout.panes[pidx].selections.primary_sel().head) ?? 0
+    let hunk = match find_hunk_at_line(base.view_of(), cur_bytes.view_of(), line_0) {
+        .Some(h) => h
+        .None => {
+            s.message = "No Git hunk at line ${line_0 + 1} to revert"
+            return
+        }
+    }
+
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    let eff = s.buffer_config(bidx)
+    let eol = buffer_line_ending_str(rope, eff.default_line_ending)
+    let base_lines = extract_hunk_base_lines(base.view_of(), hunk)
+
+    let rep_lo: u64 = if hunk.b_start < lc {
+        rope.line_to_byte(hunk.b_start) ?? rope.byte_len()
+    } else {
+        rope.byte_len()
+    }
+    let rep_hi: u64 = if hunk.b_len == 0 {
+        rep_lo
+    } else if hunk.b_start + hunk.b_len < lc {
+        rope.line_to_byte(hunk.b_start + hunk.b_len) ?? rope.byte_len()
+    } else {
+        rope.byte_len()
+    }
+    let need_trailing_eol = rep_hi < rope.byte_len() || (cur_text.ends_with("\n") && !base_lines.is_empty())
+    let replacement = ""
+    if !base_lines.is_empty() {
+        replacement = std.text.join(base_lines, eol)
+        if need_trailing_eol {
+            replacement.push(eol)
+        }
+    }
+
+    let before_sels = s.layout.panes[pidx].selections.clone_sels()
+    let after_sels = typo.core.Selections.single(rep_lo)
+    let cs = typo.core.ChangeSet.single(rep_lo, rep_hi, move replacement)
+    if s.buffers[bidx].try_apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command) {
+        let bid = s.buffers[bidx].id
+        s.layout.panes[pidx].selections = move after_sels
+        clamp_pane_selections(mut s, pidx)
+        clamp_sibling_panes(mut s, bid, s.layout.active)
+        refresh_visible_git_diffs(mut s)
+        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        ensure_cursor_visible(mut s)
+        s.message = "Reverted Git hunk at line ${line_0 + 1} (C-/ to undo)"
+    } else {
+        s.message = "Failed to revert Git hunk"
+    }
+}
