@@ -1245,3 +1245,37 @@ test ".editorconfig hierarchical inheritance, brace globs, root=true, and live e
         assert !s.buffer_config(s.active_buffer_index()).trim_trailing_whitespace_on_save
     }
 }
+
+test "search_case (smart/sensitive/insensitive) and search_wrap_around control C-s / C-r behavior" {
+    let cfg = parse_config_toml("[editor]\nsearch_case = \"sensitive\"\nsearch_wrap_around = false\n")?
+    assert validate_config_semantics(cfg).is_none()
+    assert cfg.search_case == .Sensitive
+    assert !cfg.search_wrap_around
+
+    let bad = parse_config_toml("[editor]\nsearch_case = \"sensitiv\"\n")?
+    if validate_config_semantics(bad) is .Some(msg) {
+        assert msg.contains("sensitive")
+    } else {
+        assert false
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("s.txt", "Alpha beta alpha\n")?
+        let s = Session.new_with_config(move cfg)
+        s.open_file("s.txt")?
+        // Sensitive mode: searching lowercase "alpha" skips "Alpha" at 0 and lands on "alpha" at 11
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        polish_type_ascii(mut s, "alpha")
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 11
+        // With search_wrap_around = false, pressing C-s again does NOT wrap back to 0 (and fails)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        assert s.message.contains("Failing I-search")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+
+        // Insensitive mode: searching uppercase "ALPHA" matches "alpha" / "Alpha" at 0
+        s.config.search_case = .Insensitive
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        polish_type_ascii(mut s, "ALPHA")
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 0
+    }
+}

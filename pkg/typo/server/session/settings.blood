@@ -55,6 +55,14 @@ priv fn format_line_ending_mode(eol: LineEnding) -> str {
     }
 }
 
+priv fn format_search_case_mode(mode: typo.core.SearchCaseMode) -> str {
+    match mode {
+        typo.core.SearchCaseMode.Smart => "smart"
+        typo.core.SearchCaseMode.Sensitive => "sensitive"
+        typo.core.SearchCaseMode.Insensitive => "insensitive"
+    }
+}
+
 priv fn format_on_off(enabled: bool) -> str {
     if enabled { "on" } else { "off" }
 }
@@ -153,6 +161,10 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some("${cfg.scrolloff}")
     } else if cmd_name == "set.scroll-lines" {
         .Some("${cfg.scroll_lines}")
+    } else if cmd_name == "set.search-case" {
+        .Some(format_search_case_mode(cfg.search_case))
+    } else if cmd_name == "set.search-wrap-around" {
+        .Some(format_on_off(cfg.search_wrap_around))
     } else {
         .None
     }
@@ -641,6 +653,26 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         action: "Press Ret to edit alphabet"
         doc: "Label characters used by M-j (goto.word) and M-s j (cursor.jump-add), ordered closest-first."
     })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Search case sensitivity"
+        toml_key: "search_case"
+        category: "Navigation"
+        current: format_search_case_mode(cfg.search_case)
+        default_val: "smart"
+        values: "smart | sensitive | insensitive"
+        action: "Press Ret to cycle"
+        doc: "Case matching policy for incremental search (C-s / C-r)."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Search wrap-around"
+        toml_key: "search_wrap_around"
+        category: "Navigation"
+        current: format_on_off(cfg.search_wrap_around)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Wrap around buffer start/end when no further match is found during C-s / C-r."
+    })
 
     // Tools & Persistence
     push_setting_candidate(mut out, SettingEntrySpec {
@@ -1101,6 +1133,26 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         s.config.confirm_kill_dirty = !s.config.confirm_kill_dirty
         s.message = if s.config.confirm_kill_dirty { "Confirm kill dirty buffer enabled" } else { "Confirm kill dirty buffer disabled" }
         return true
+    } else if key == "search_case" {
+        match s.config.search_case {
+            typo.core.SearchCaseMode.Smart => {
+                s.config.search_case = .Sensitive
+                s.message = "Search case: sensitive"
+            }
+            typo.core.SearchCaseMode.Sensitive => {
+                s.config.search_case = .Insensitive
+                s.message = "Search case: insensitive"
+            }
+            typo.core.SearchCaseMode.Insensitive => {
+                s.config.search_case = .Smart
+                s.message = "Search case: smart"
+            }
+        }
+        return true
+    } else if key == "search_wrap_around" {
+        s.config.search_wrap_around = !s.config.search_wrap_around
+        s.message = if s.config.search_wrap_around { "Search wrap-around enabled" } else { "Search wrap-around disabled" }
+        return true
     }
     false
 }
@@ -1507,6 +1559,12 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.scroll-lines" {
         open_setting_prompt(mut s, "scroll_lines")
+        return .Done
+    } else if name == "set.search-case" {
+        let _ = toggle_or_cycle_setting(mut s, "search_case")
+        return .Done
+    } else if name == "set.search-wrap-around" {
+        let _ = toggle_or_cycle_setting(mut s, "search_wrap_around")
         return .Done
     }
     .NotHandled

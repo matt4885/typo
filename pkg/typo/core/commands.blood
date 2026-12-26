@@ -227,6 +227,8 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "set.fill-column", title: "Set fill column", doc: "Set paragraph reflow column width used by fill-paragraph (20-240)", category: "Settings" })
     out.push(CommandInfo { name: "set.scrolloff", title: "Set scrolloff margin", doc: "Set minimum context lines kept above and below the cursor (0-20)", category: "Settings" })
     out.push(CommandInfo { name: "set.scroll-lines", title: "Set mouse scroll lines", doc: "Set lines scrolled per mouse wheel tick (1-20)", category: "Settings" })
+    out.push(CommandInfo { name: "set.search-case", title: "Cycle search case mode", doc: "Cycle incremental search case sensitivity between smart, sensitive, and insensitive", category: "Settings" })
+    out.push(CommandInfo { name: "set.search-wrap-around", title: "Toggle search wrap-around", doc: "Enable or disable wrapping past buffer start/end during incremental search", category: "Settings" })
 
     // Macros
     out.push(CommandInfo { name: "macro.start", title: "Start keyboard macro", doc: "Begin recording keystrokes into a keyboard macro", category: "Macro" })

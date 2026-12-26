@@ -145,6 +145,9 @@ pub struct EditorConfig {
     pub crash_recovery: bool = true
     pub confirm_exit: bool = true
     pub confirm_kill_dirty: bool = true
+    pub search_case: typo.core.SearchCaseMode = .Smart
+    pub invalid_search_case: Option<str> = .None
+    pub search_wrap_around: bool = true
     pub compile_command: str = ""
     pub shell: str = ""
     pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
@@ -198,6 +201,19 @@ pub fn parse_whitespace_mode(raw: str) -> Option<typo.proto.WhitespaceMode> {
         .Some(.Trailing)
     } else if raw == "all" {
         .Some(.All)
+    } else {
+        .None
+    }
+}
+
+pub fn parse_search_case_mode(raw: str) -> Option<typo.core.SearchCaseMode> {
+    let low = ascii_lower(raw.trim())
+    if low == "smart" {
+        .Some(.Smart)
+    } else if low == "sensitive" || low == "exact" {
+        .Some(.Sensitive)
+    } else if low == "insensitive" || low == "ignore" {
+        .Some(.Insensitive)
     } else {
         .None
     }
@@ -604,6 +620,9 @@ crash_recovery = true
 # Require double-press confirmation when exiting or killing dirty buffers:
 confirm_exit = true
 confirm_kill_dirty = true
+# Incremental search (C-s / C-r) case sensitivity ("smart" | "sensitive" | "insensitive") and wrap-around:
+search_case = "smart"
+search_wrap_around = true
 # Default command pre-filled by `M-x compile` (auto-detects blood/cargo/go/pytest/npm/make if empty):
 # compile_command = "blood check"
 # Shell program for integrated terminal panes (`M-x term` / `C-x p t`, defaults to $SHELL or /bin/sh):
@@ -927,6 +946,20 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("confirm_kill_dirty") is .Some(ckd) {
             base.confirm_kill_dirty = ckd
+        }
+        if ed.get_str("search_case") is .Some(sc) {
+            match parse_search_case_mode(sc) {
+                .Some(mode) => {
+                    base.search_case = mode
+                    base.invalid_search_case = .None
+                }
+                .None => {
+                    base.invalid_search_case = .Some(sc.clone())
+                }
+            }
+        }
+        if ed.get_bool("search_wrap_around") is .Some(swa) {
+            base.search_wrap_around = swa
         }
         if ed.get_str("compile_command") is .Some(cc) {
             base.compile_command = cc.trim()
@@ -1393,6 +1426,17 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         return match suggest_closest(bad_eol, valid_eol, 3) {
             .Some(hint) => .Some("Unknown default_line_ending '${bad_eol}' — did you mean '${hint}'?")
             .None => .Some("Unknown default_line_ending '${bad_eol}' (expected \"lf\" or \"crlf\")")
+        }
+    }
+
+    if config.invalid_search_case is .Some(bad_sc) {
+        let valid_sc: Vec<str> = []
+        valid_sc.push("smart")
+        valid_sc.push("sensitive")
+        valid_sc.push("insensitive")
+        return match suggest_closest(bad_sc, valid_sc, 3) {
+            .Some(hint) => .Some("Unknown search_case '${bad_sc}' — did you mean '${hint}'?")
+            .None => .Some("Unknown search_case '${bad_sc}' (expected \"smart\", \"sensitive\", or \"insensitive\")")
         }
     }
 

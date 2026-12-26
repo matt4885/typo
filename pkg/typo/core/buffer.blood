@@ -564,44 +564,85 @@ priv fn find_last_in_range(
     .None
 }
 
-/// Forward smart-case substring search (lowercase = case-insensitive, any uppercase = case-sensitive;
-/// wraps around to start of buffer if needed).
-pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64, u64)> {
+@derive(Copy, Eq)
+pub enum SearchCaseMode {
+    Smart
+    Sensitive
+    Insensitive
+}
+
+priv fn resolve_case_sensitive(query: str, mode: SearchCaseMode) -> bool {
+    match mode {
+        SearchCaseMode.Smart => has_uppercase_ascii(query)
+        SearchCaseMode.Sensitive => true
+        SearchCaseMode.Insensitive => false
+    }
+}
+
+/// Forward substring search with configurable case sensitivity and wrap-around.
+pub fn Buffer.find_next_with(
+    b: Buffer,
+    query: str,
+    from_offset: u64,
+    case_mode: SearchCaseMode,
+    wrap_around: bool,
+) -> Option<(u64, u64)> {
     if query.is_empty() {
         return .None
     }
     let doc_len = b.rope.byte_len()
     let raw_pos = if from_offset <= doc_len { from_offset } else { doc_len }
     let start_pos = b.rope.floor_char_boundary(raw_pos)
-    let cs = has_uppercase_ascii(query)
+    let cs = resolve_case_sensitive(query, case_mode)
     if find_first_in_range(b.rope, query, start_pos, doc_len, cs) is .Some(idx) {
         let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
         return .Some((idx, end))
     }
-    if find_first_in_range(b.rope, query, 0, start_pos, cs) is .Some(idx) {
-        let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
-        return .Some((idx, end))
+    if wrap_around {
+        if find_first_in_range(b.rope, query, 0, start_pos, cs) is .Some(idx) {
+            let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
+            return .Some((idx, end))
+        }
     }
     .None
 }
 
-/// Backward smart-case substring search (wrapping around to end of buffer if needed, UTF-8 safe).
-pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u64, u64)> {
+/// Backward substring search with configurable case sensitivity and wrap-around.
+pub fn Buffer.find_prev_with(
+    b: Buffer,
+    query: str,
+    before_offset: u64,
+    case_mode: SearchCaseMode,
+    wrap_around: bool,
+) -> Option<(u64, u64)> {
     if query.is_empty() {
         return .None
     }
     let doc_len = b.rope.byte_len()
     let limit = if before_offset <= doc_len { before_offset } else { doc_len }
-    let cs = has_uppercase_ascii(query)
+    let cs = resolve_case_sensitive(query, case_mode)
     if find_last_in_range(b.rope, query, 0, limit, cs) is .Some(idx) {
         let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
         return .Some((idx, end))
     }
-    if find_last_in_range(b.rope, query, limit, doc_len, cs) is .Some(idx) {
-        let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
-        return .Some((idx, end))
+    if wrap_around {
+        if find_last_in_range(b.rope, query, limit, doc_len, cs) is .Some(idx) {
+            let end = if idx + query.len() <= doc_len { idx + query.len() } else { doc_len }
+            return .Some((idx, end))
+        }
     }
     .None
+}
+
+/// Forward smart-case substring search (lowercase = case-insensitive, any uppercase = case-sensitive;
+/// wraps around to start of buffer if needed).
+pub fn Buffer.find_next(b: Buffer, query: str, from_offset: u64) -> Option<(u64, u64)> {
+    b.find_next_with(query, from_offset, .Smart, true)
+}
+
+/// Backward smart-case substring search (wrapping around to end of buffer if needed, UTF-8 safe).
+pub fn Buffer.find_prev(b: Buffer, query: str, before_offset: u64) -> Option<(u64, u64)> {
+    b.find_prev_with(query, before_offset, .Smart, true)
 }
 
 /// Return byte range `(start, end)` of the word surrounding `offset`, if any.

@@ -594,9 +594,9 @@ priv fn update_search_match(mut s: Session, advance: bool) {
         st.origin_sels.primary_sel().head
     }
     let hit = if st.forward {
-        s.buffers[bidx].find_next(st.query, anchor)
+        s.buffers[bidx].find_next_with(st.query, anchor, s.config.search_case, s.config.search_wrap_around)
     } else {
-        s.buffers[bidx].find_prev(st.query, anchor)
+        s.buffers[bidx].find_prev_with(st.query, anchor, s.config.search_case, s.config.search_wrap_around)
     }
     st.active_match = hit
     if hit is .Some((ms, _)) {
