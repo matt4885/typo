@@ -509,36 +509,49 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             true
         }
         LspEvent.FormatResult { lang: _, path, edits } => {
-            if edits.is_empty() {
-                s.message = "Buffer already formatted"
-            } else if find_buffer_index_by_path(s, path) is .Some(bidx) {
-                let active_pidx = s.layout.active_index()
+            if find_buffer_index_by_path(s, path) is .Some(bidx) {
                 let bid = s.buffers[bidx].id
-                let is_active = s.layout.panes[active_pidx].buffer_id == bid
-                let cur_sels = if is_active {
-                    s.layout.panes[active_pidx].selections.clone_sels()
-                } else {
-                    typo.core.Selections.single(0)
+                let prev_rev = s.buffers[bidx].rev.value
+                let pending_rev = s.pending_format_save.remove(bid.raw)
+                let should_save = match pending_rev {
+                    .Some(er) => er == prev_rev
+                    .None => false
                 }
-                let res = apply_text_edits_to_buffer(mut s.buffers[bidx], cur_sels, edits)
-                if res.1 > 0 {
-                    if is_active {
-                        s.layout.panes[active_pidx].selections = move res.0
+                if !edits.is_empty() {
+                    let active_pidx = s.layout.active_index()
+                    let is_active = s.layout.panes[active_pidx].buffer_id == bid
+                    let cur_sels = if is_active {
+                        s.layout.panes[active_pidx].selections.clone_sels()
+                    } else {
+                        typo.core.Selections.single(0)
                     }
-                    let p: u64 = 0
-                    while p < s.layout.panes.len() {
-                        if s.layout.panes[p].buffer_id == bid && (!is_active || p != active_pidx) {
-                            clamp_pane_selections(mut s, p)
+                    let res = apply_text_edits_to_buffer(mut s.buffers[bidx], cur_sels, edits)
+                    if res.1 > 0 {
+                        if is_active {
+                            s.layout.panes[active_pidx].selections = move res.0
                         }
-                        p = p + 1
+                        let p: u64 = 0
+                        while p < s.layout.panes.len() {
+                            if s.layout.panes[p].buffer_id == bid && (!is_active || p != active_pidx) {
+                                clamp_pane_selections(mut s, p)
+                            }
+                            p = p + 1
+                        }
+                        refresh_visible_git_diffs(mut s)
+                        queue_lsp_sync_for_buffer(mut s, bidx, false)
+                        ensure_cursor_visible(mut s)
+                        log_message(mut s, "Formatted ${path} (${res.1} edit(s))")
+                    } else if !should_save {
+                        s.message = "Buffer already formatted"
                     }
-                    refresh_visible_git_diffs(mut s)
-                    queue_lsp_sync_for_buffer(mut s, bidx, false)
-                    ensure_cursor_visible(mut s)
-                    log_message(mut s, "Formatted ${path} (${res.1} edit(s))")
-                } else {
+                } else if !should_save {
                     s.message = "Buffer already formatted"
                 }
+                if should_save {
+                    let _ = save_buffer_at_inner(mut s, bidx, true)
+                }
+            } else if edits.is_empty() {
+                s.message = "Buffer already formatted"
             }
             s.rev = typo.core.Revision.next(s.rev)
             true
@@ -557,10 +570,13 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                 .Some(r) => r.is_auto
                 .None => false
             }
-            if is_auto_comp {
+            let saved_fallback = flush_pending_format_saves_for_lang(mut s, lang)
+            if is_auto_comp && !saved_fallback {
                 return false
             }
-            log_message(mut s, "LSP (${lang}): ${message}")
+            if !saved_fallback {
+                log_message(mut s, "LSP (${lang}): ${message}")
+            }
             s.rev = typo.core.Revision.next(s.rev)
             true
         }
@@ -569,10 +585,32 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                 s.lsp_active_lang = ""
             }
             s.ui.pending_comp_req = .None
+            let _ = flush_pending_format_saves_for_lang(mut s, lang)
             log_message(mut s, "LSP (${lang}) stopped: ${reason}")
             s.rev = typo.core.Revision.next(s.rev)
             true
         }
     }
+}
+
+priv fn flush_pending_format_saves_for_lang(mut s: Session, lang: str) -> bool needs { std.sys.Fs } {
+    if s.pending_format_save.is_empty() {
+        return false
+    }
+    let to_save: Vec<u64> = []
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        let bid_raw = s.buffers[i].id.raw
+        if s.pending_format_save.get_view(bid_raw) is .Some(exp_rev) {
+            if buffer_language(s.buffers[i]).mode_name == lang && exp_rev == s.buffers[i].rev.value {
+                to_save.push(i)
+            }
+        }
+        i = i + 1
+    }
+    for bidx in to_save {
+        let _ = save_buffer_at_inner(mut s, bidx, true)
+    }
+    !to_save.is_empty()
 }
 

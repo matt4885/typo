@@ -197,6 +197,7 @@ pub struct Session {
     priv next_picker_req_id: u64
     priv lsp_dirty_buffers: Set<u64>
     priv lsp_diag_dirty_buffers: Set<u64>
+    priv pending_format_save: Map<u64, u64>
     priv git_diff_dirty: bool
     priv next_buffer_id: u64
     priv ext_picker_cbs: Vec<ExtPickerEntry>
@@ -284,6 +285,7 @@ pub fn Session.new_with_config_and_extensions(
         next_picker_req_id: 0
         lsp_dirty_buffers: Set.new<u64>()
         lsp_diag_dirty_buffers: Set.new<u64>()
+        pending_format_save: Map.new<u64, u64>()
         git_diff_dirty: false
         next_buffer_id: 3
         ext_picker_cbs: []
@@ -454,6 +456,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.auto_reload { 268435399 } else { 0 })
         + (if s.config.trim_trailing_whitespace_on_save { 536870909 } else { 0 })
         + (if s.config.insert_final_newline { 1073741789 } else { 0 })
+        + (if s.config.format_on_save { 1610612741 } else { 0 })
         + s.config.ruler_column * 353
         + s.config.tab_width * 409
         + s.config.min_gutter_width * 413
@@ -478,6 +481,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
             + (if ov.auto_indent ?? false { 101 } else { 0 })
             + (if ov.trim_trailing_whitespace_on_save ?? false { 103 } else { 0 })
             + (if ov.insert_final_newline ?? false { 107 } else { 0 })
+            + (if ov.format_on_save ?? false { 109 } else { 0 })
     }
     for t in s.terminals {
         acc = acc + t.term_id * 17 + t.vt.generation() * 43 + (if t.running { 7 } else { 0 }) + (if t.line_mode { 29 } else { 0 })
@@ -761,6 +765,10 @@ priv fn jump_active_pane_to_line(mut s: Session, one_based_line: u64) -> u64 {
 }
 
 pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
+    save_buffer_at_inner(mut s, bidx, false)
+}
+
+priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: bool) -> bool needs { std.sys.Fs } {
     if bidx >= s.buffers.len() {
         return false
     }
@@ -791,6 +799,27 @@ pub fn Session.save_buffer_at(mut s: Session, bidx: u64) -> bool needs { std.sys
     }
     s.ui.confirm_overwrite_pending = false
     let eff = s.buffer_config(bidx)
+    if !skip_format_on_save && eff.format_on_save && !s.buffers[bidx].read_only {
+        let lang = buffer_language(s.buffers[bidx]).mode_name
+        if s.config.lsp_for_lang(lang).is_some() {
+            if s.pending_format_save.get_view(bid.raw).is_none() {
+                flush_lsp_dirty_for_buffer(mut s, bidx, false)
+                s.pending_format_save.insert(bid.raw, s.buffers[bidx].rev.value)
+                s.lsp_outbox.push(LspDocSync.RequestFormatting {
+                    lang: move lang
+                    path: target.clone()
+                    tab_size: eff.tab_width
+                    insert_spaces: !eff.use_tabs
+                })
+                s.message = "Formatting ${target} before save..."
+                return true
+            } else {
+                // User pressed save again while format was in flight -> cancel wait and save directly
+                let _ = s.pending_format_save.remove(bid.raw)
+            }
+        }
+    }
+    let _ = s.pending_format_save.remove(bid.raw)
     if apply_save_hygiene(mut s, bidx, eff) {
         queue_lsp_sync_for_buffer(mut s, bidx, false)
     }

@@ -1022,3 +1022,48 @@ test "window_title setting parses, toggles live, and updates ViewFrame + fingerp
         assert s.shared_fingerprint() != fp0
     }
 }
+
+test "format_on_save requests LSP formatting, writes formatted result on FormatResult, and falls back on RequestError" {
+    let cfg = parse_config_toml("[editor]\nformat_on_save = false\n[languages.blood]\nformat_on_save = true\n")?
+    assert !cfg.format_on_save
+    assert cfg.effective_for_lang("blood").format_on_save
+
+    provide { std.sys.MemFs } {
+        std.sys.write_text("fmt.blood", "fn f(){1}\n")?
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        s.open_file("fmt.blood")?
+        let _ = s.drain_lsp_outbox()
+
+        // C-x C-s queues RequestFormatting instead of writing raw unformatted buffer
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        let out = s.drain_lsp_outbox()
+        let saw_fmt = for item in out {
+            match item {
+                LspDocSync.RequestFormatting { lang, path, .. } => {
+                    if lang == "blood" && path == "fmt.blood" { break true }
+                }
+                _ => {}
+            }
+        } else { false }
+        assert saw_fmt
+
+        // FormatResult applies edits AND writes formatted text to disk, marking buffer clean!
+        let edits: Vec<LspTextEdit> = []
+        edits.push(LspTextEdit { start_line: 0, start_col_u16: 0, end_line: 0, end_col_u16: 9, new_text: "fn f() { 1 }" })
+        assert s.apply_lsp_event(LspEvent.FormatResult { lang: "blood", path: "fmt.blood", edits: move edits })
+        assert std.sys.Fs.read_text("fmt.blood")? == "fn f() { 1 }\n"
+        assert !s.buffers[s.active_buffer_index()].is_dirty()
+
+        // RequestError fallback: if LSP fails formatting, the user's edits are still saved!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("/")))
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        let _ = s.drain_lsp_outbox()
+        assert s.apply_lsp_event(LspEvent.RequestError { lang: "blood", message: "formatter unavailable" })
+        assert std.sys.Fs.read_text("fmt.blood")? == "/fn f() { 1 }\n"
+        assert !s.buffers[s.active_buffer_index()].is_dirty()
+    }
+}

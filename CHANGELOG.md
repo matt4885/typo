@@ -16,6 +16,7 @@ All notable changes to Typo are documented in this file.
     - `min_gutter_width` (`u64`, default `4`, range `1..10`, `M-x set.min-gutter-width`) to configure the minimum digit width of the line-number gutter.
     - Statusline segment toggles (`status_git_branch`, `status_lsp`, `status_eol`, `status_file_stats`, also configurable under `[editor.statusline]`) to show/hide Git branch, LSP badge, `[LF]`/`[CRLF]`, and buffer line/byte stats.
     - `window_title` (`bool`, default `true`, `M-x set.window-title`) to enable or disable dynamic OSC terminal window title updates.
+    - `format_on_save` (`bool`, default `false`, `M-x set.format-on-save`, also per-language in `[languages.<lang>]`) to run LSP formatting before saving, with safe fallback to direct save on LSP error.
     - `tab_bar` (`"multiple"` | `"always"` | `"never"`, default `"multiple"`, `C-c t b`) to keep the top buffer tab bar visible even with 1 tab or hide it completely.
     - `whitespace` (`"none"` | `"trailing"` | `"all"`, default `"none"`, `C-c t s`) rendering subtle `·` space and `→` tab markers (`SpanKind.Whitespace`) while preserving `│` indent guides.
     - `transparent_bg` (`bool`, default `false`, `C-c t B`) to let the terminal's default/transparent background show through while keeping floating surfaces, cursorline, and statusline crisp.

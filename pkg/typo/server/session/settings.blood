@@ -118,6 +118,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.trim_trailing_whitespace_on_save))
     } else if cmd_name == "set.insert-final-newline" {
         .Some(format_on_off(cfg.insert_final_newline))
+    } else if cmd_name == "set.format-on-save" {
+        .Some(format_on_off(cfg.format_on_save))
     } else if cmd_name == "set.auto-complete" {
         .Some(format_on_off(cfg.auto_complete))
     } else if cmd_name == "set.auto-complete-min-chars" {
@@ -506,6 +508,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         action: "Press Ret to toggle"
         doc: "Ensure non-empty buffers end with a trailing newline automatically when saved."
     })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Format on save (LSP)"
+        toml_key: "format_on_save"
+        category: "LSP"
+        current: format_on_off(cfg.format_on_save)
+        default_val: "off"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Automatically request LSP document formatting before writing the buffer to disk."
+    })
 
     // LSP Completion
     push_setting_candidate(mut out, SettingEntrySpec {
@@ -667,6 +679,8 @@ priv fn sync_active_lang_override_bool(mut s: Session, key: str, value: bool) {
                 s.config.language_overrides[i].trim_trailing_whitespace_on_save = .Some(value)
             } else if key == "insert_final_newline" && s.config.language_overrides[i].insert_final_newline.is_some() {
                 s.config.language_overrides[i].insert_final_newline = .Some(value)
+            } else if key == "format_on_save" && s.config.language_overrides[i].format_on_save.is_some() {
+                s.config.language_overrides[i].format_on_save = .Some(value)
             }
         }
         i = i + 1
@@ -928,6 +942,12 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         s.config.insert_final_newline = next
         sync_active_lang_override_bool(mut s, "insert_final_newline", next)
         s.message = if next { "Insert final newline on save enabled" } else { "Insert final newline on save disabled" }
+        return true
+    } else if key == "format_on_save" {
+        let next = !s.buffer_config(s.active_buffer_index()).format_on_save
+        s.config.format_on_save = next
+        sync_active_lang_override_bool(mut s, "format_on_save", next)
+        s.message = if next { "Format on save enabled" } else { "Format on save disabled" }
         return true
     } else if key == "auto_complete" {
         s.config.auto_complete = !s.config.auto_complete
@@ -1303,6 +1323,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.insert-final-newline" {
         let _ = toggle_or_cycle_setting(mut s, "insert_final_newline")
+        return .Done
+    } else if name == "set.format-on-save" {
+        let _ = toggle_or_cycle_setting(mut s, "format_on_save")
         return .Done
     } else if name == "set.auto-complete" {
         let _ = toggle_or_cycle_setting(mut s, "auto_complete")
