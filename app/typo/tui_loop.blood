@@ -63,13 +63,21 @@ priv fn resolve_terminal_cursor_shape(frame: typo.proto.ViewFrame) -> terminal.C
     }
 }
 
-priv fn tui_sync_chrome(mut ui: TuiClientState, frame: typo.proto.ViewFrame) {
+priv fn compute_window_title(frame: typo.proto.ViewFrame, session_tag: str) -> Option<str> {
+    if !frame.window_title {
+        return .None
+    }
     let dirty_mark = if frame.status.dirty { " *" } else { "" }
-    let tag_part = if ui.session_tag.is_empty() { "" } else { " (${ui.session_tag})" }
-    let want_title = "typo — ${frame.status.buffer_name}${dirty_mark}${tag_part}"
-    if want_title != ui.last_title {
-        ui.rt.set_title(want_title.clone())
-        ui.last_title = move want_title
+    let tag_part = if session_tag.is_empty() { "" } else { " (${session_tag})" }
+    .Some("typo — ${frame.status.buffer_name}${dirty_mark}${tag_part}")
+}
+
+priv fn tui_sync_chrome(mut ui: TuiClientState, frame: typo.proto.ViewFrame) {
+    if compute_window_title(frame, ui.session_tag) is .Some(want_title) {
+        if want_title != ui.last_title {
+            ui.rt.set_title(want_title.clone())
+            ui.last_title = move want_title
+        }
     }
     let want_shape = resolve_terminal_cursor_shape(frame)
     if want_shape != ui.last_cursor_shape {

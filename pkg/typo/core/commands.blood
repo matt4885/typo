@@ -198,6 +198,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "set.pane-headers", title: "Cycle pane headers", doc: "Cycle pane title header bars between split, always, and never", category: "Settings" })
     out.push(CommandInfo { name: "set.cursor-shape", title: "Cycle cursor shape", doc: "Cycle terminal editor cursor shape between block, bar, and underline", category: "Settings" })
     out.push(CommandInfo { name: "set.mouse", title: "Toggle mouse support", doc: "Enable or disable terminal mouse tracking, clicks, drags, and wheel scrolling", category: "Settings" })
+    out.push(CommandInfo { name: "set.window-title", title: "Toggle terminal window title", doc: "Enable or disable dynamic OSC terminal window title updates", category: "Settings" })
     out.push(CommandInfo { name: "set.match-brackets", title: "Toggle matching bracket highlight", doc: "Enable or disable highlighting of matching (), [], and {} delimiters", category: "Settings" })
     out.push(CommandInfo { name: "set.whitespace", title: "Cycle visible whitespace", doc: "Cycle whitespace markers between none, trailing, and all", category: "Settings" })
     out.push(CommandInfo { name: "set.transparent-bg", title: "Toggle transparent background", doc: "Use the terminal default background color instead of the theme background", category: "Settings" })

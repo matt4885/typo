@@ -70,6 +70,7 @@ pub struct EditorConfig {
     pub cursor_shape: typo.proto.CursorShapeMode = .Block
     pub invalid_cursor_shape: Option<str> = .None
     pub mouse: bool = true
+    pub window_title: bool = true
     pub scroll_lines: u64 = 3
     pub fill_column: u64 = 80
     pub git_gutter: bool = true
@@ -406,6 +407,8 @@ pane_headers = "split"
 cursor_shape = "block"
 # Enable terminal mouse clicks, drag-select, divider resizing, and wheel scrolling:
 mouse = true
+# Update the terminal emulator's window title with the active buffer name:
+window_title = true
 scroll_lines = 3
 # Column width used by `M-q` (fill-paragraph):
 fill_column = 80
@@ -583,6 +586,9 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
         }
         if ed.get_bool("mouse") is .Some(m) {
             base.mouse = m
+        }
+        if ed.get_bool("window_title") is .Some(wt) {
+            base.window_title = wt
         }
         if ed.get_int("scroll_lines") is .Some(sl) {
             if sl > 0 && sl <= 20 {

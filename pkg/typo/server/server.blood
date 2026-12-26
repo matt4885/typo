@@ -448,6 +448,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.status_eol { 46137317 } else { 0 })
         + (if s.config.status_file_stats { 48234497 } else { 0 })
         + (if s.config.mouse { 50331653 } else { 0 })
+        + (if s.config.window_title { 58720253 } else { 0 })
         + (if s.config.auto_indent { 67108859 } else { 0 })
         + (if s.config.clipboard_sync { 134217689 } else { 0 })
         + (if s.config.auto_reload { 268435399 } else { 0 })

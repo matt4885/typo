@@ -47,7 +47,8 @@ priv fn run_live_tui(initial_files: Vec<str>, move extensions: typo.std.Extensio
     }
 
     let caps = terminal.caps_from_env()
-    let config = default_tui_run_config("typo", session.config.mouse)
+    let init_title = if session.config.window_title { "typo" } else { "" }
+    let config = default_tui_run_config(init_title, session.config.mouse)
     let h = tui.open_host(config)
     if !h.is_tty() {
         return terminal.Host.close(move h)

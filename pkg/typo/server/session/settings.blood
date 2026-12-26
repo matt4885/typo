@@ -90,6 +90,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_cursor_shape_mode(cfg.cursor_shape))
     } else if cmd_name == "set.mouse" {
         .Some(format_on_off(cfg.mouse))
+    } else if cmd_name == "set.window-title" {
+        .Some(format_on_off(cfg.window_title))
     } else if cmd_name == "set.whitespace" {
         .Some(format_whitespace_mode(cfg.whitespace))
     } else if cmd_name == "set.transparent-bg" {
@@ -231,6 +233,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "on | off"
         action: "Press Ret to toggle"
         doc: "Use the terminal's default/transparent background color instead of the theme's background."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Terminal window title"
+        toml_key: "window_title"
+        category: "Appearance"
+        current: format_on_off(cfg.window_title)
+        default_val: "on"
+        values: "on | off"
+        action: "Press Ret to toggle"
+        doc: "Dynamically update the terminal emulator's window title with the active buffer name."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Prefix key hints"
@@ -819,6 +831,10 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
         s.config.mouse = !s.config.mouse
         s.message = if s.config.mouse { "Mouse support enabled" } else { "Mouse support disabled" }
         return true
+    } else if key == "window_title" {
+        s.config.window_title = !s.config.window_title
+        s.message = if s.config.window_title { "Terminal window title enabled" } else { "Terminal window title disabled" }
+        return true
     } else if key == "cursorline" {
         s.config.cursorline = !s.config.cursorline
         s.message = if s.config.cursorline { "Cursorline enabled" } else { "Cursorline disabled" }
@@ -1245,6 +1261,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.mouse" {
         let _ = toggle_or_cycle_setting(mut s, "mouse")
+        return .Done
+    } else if name == "set.window-title" {
+        let _ = toggle_or_cycle_setting(mut s, "window_title")
         return .Done
     } else if name == "set.whitespace" {
         let _ = toggle_or_cycle_setting(mut s, "whitespace")

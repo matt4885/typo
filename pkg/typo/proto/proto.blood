@@ -345,6 +345,7 @@ pub struct ViewFrame {
     pub pane_headers: PaneHeadersMode = .Split
     pub cursor_shape: CursorShapeMode = .Block
     pub mouse_enabled: bool = true
+    pub window_title: bool = true
     pub cursorline: bool = true
     pub transparent_bg: bool = false
     pub whitespace: WhitespaceMode = .None

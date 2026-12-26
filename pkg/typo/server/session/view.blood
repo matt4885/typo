@@ -1643,6 +1643,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         pane_headers: s.config.pane_headers
         cursor_shape: s.config.cursor_shape
         mouse_enabled: s.config.mouse
+        window_title: s.config.window_title
         cursorline: s.config.cursorline
         transparent_bg: s.config.transparent_bg
         whitespace: s.config.whitespace

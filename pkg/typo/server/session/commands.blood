@@ -974,6 +974,7 @@ priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
         || name == "set.pane-headers"
         || name == "set.cursor-shape"
         || name == "set.mouse"
+        || name == "set.window-title"
         || name == "set.match-brackets"
         || name == "set.whitespace"
         || name == "set.transparent-bg"

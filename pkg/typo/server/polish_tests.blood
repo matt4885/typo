@@ -1005,3 +1005,20 @@ file_stats = true
         assert s.snapshot().status.git_branch == "main"
     }
 }
+
+test "window_title setting parses, toggles live, and updates ViewFrame + fingerprint" {
+    let cfg = parse_config_toml("[editor]\nwindow_title = false\n")?
+    assert !cfg.window_title
+
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        assert s.snapshot().window_title
+        let fp0 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.window-title")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.window_title
+        assert !s.snapshot().window_title
+        assert s.shared_fingerprint() != fp0
+    }
+}

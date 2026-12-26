@@ -30,5 +30,8 @@ test "resolve_terminal_cursor_shape respects ViewFrame.cursor_shape and forces B
         assert resolve_terminal_cursor_shape(f2) == terminal.CursorShape.Bar
         assert !default_tui_run_config("typo", false).mouse
         assert default_tui_run_config("typo", true).mouse
+        assert compute_window_title(f1, "").is_some()
+        s.config.window_title = false
+        assert compute_window_title(s.snapshot(), "").is_none()
     }
 }
