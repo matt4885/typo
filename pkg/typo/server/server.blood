@@ -72,6 +72,12 @@ priv struct ExtPickerEntry {
     cb: fn(move str, mut typo.std.CmdCtx) -> ()
 }
 
+priv struct SnippetSession {
+    buffer_id: typo.core.BufferId
+    stops: Vec<(u64, u64)>
+    current: u64
+}
+
 /// Client-local modal, overlay, macro, navigation, and confirmation state embedded in both
 /// `Session` and `ClientViewState` so `swap_client_view` swaps all per-client state atomically.
 priv struct ClientUiState {
@@ -85,6 +91,11 @@ priv struct ClientUiState {
     code_actions_lang: str
     hover: Option<typo.proto.HoverOverlay>
     ext_overlay: Option<typo.proto.HoverOverlay>
+    signature_help: Option<typo.proto.SignatureHelpOverlay>
+    sig_help_silent: bool
+    doc_highlights_path: str
+    doc_highlights: Vec<LspDocHighlight>
+    snippet: Option<SnippetSession>
     prompt: Option<PromptState>
     query_replace: Option<QueryReplaceState>
     jump: Option<JumpState>
@@ -118,6 +129,11 @@ priv fn ClientUiState.new() -> ClientUiState {
         code_actions_lang: ""
         hover: .None
         ext_overlay: .None
+        signature_help: .None
+        sig_help_silent: false
+        doc_highlights_path: ""
+        doc_highlights: []
+        snippet: .None
         prompt: .None
         query_replace: .None
         jump: .None
@@ -350,6 +366,9 @@ priv fn dismiss_transient_modes(mut s: Session) {
     s.ui.completion = .None
     s.ui.hover = .None
     s.ui.ext_overlay = .None
+    s.ui.signature_help = .None
+    s.ui.sig_help_silent = false
+    s.ui.snippet = .None
     s.ui.prompt = .None
     s.ui.jump = .None
     s.ui.pending_op = .None

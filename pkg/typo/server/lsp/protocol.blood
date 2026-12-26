@@ -57,6 +57,37 @@ pub struct LspCompletionItem {
     pub text_edit: Option<LspTextEdit>
     pub raw_json: str = ""
     pub resolved: bool = false
+    pub is_snippet: bool = false
+    pub raw_snippet: str = ""
+}
+
+pub struct LspSignatureParam {
+    pub label: str
+    pub label_start: Option<u64> = .None
+    pub label_end: Option<u64> = .None
+    pub documentation: str = ""
+}
+
+pub struct LspSignatureInfo {
+    pub label: str
+    pub documentation: str = ""
+    pub parameters: Vec<LspSignatureParam> = []
+    pub active_parameter: Option<u64> = .None
+}
+
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignatureInfo>
+    pub active_signature: u64 = 0
+    pub active_parameter: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct LspDocHighlight {
+    pub start_line: u64
+    pub start_col_u16: u64
+    pub end_line: u64
+    pub end_col_u16: u64
+    pub kind: u64 = 1
 }
 
 pub struct LspCodeAction {
@@ -73,6 +104,11 @@ pub enum LspRequestKind {
     PullDiagnostics
     Hover
     Definition
+    TypeDefinition
+    Implementation
+    Declaration
+    SignatureHelp
+    DocumentHighlight
     References
     DocumentSymbols
     WorkspaceSymbols
@@ -107,6 +143,11 @@ pub enum LspDocSync {
     DidClose { lang: str, path: str }
     RequestHover { lang: str, path: str, line: u64, col_u16: u64 }
     RequestDefinition { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestTypeDefinition { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestImplementation { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestDeclaration { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestSignatureHelp { lang: str, path: str, line: u64, col_u16: u64 }
+    RequestDocumentHighlight { lang: str, path: str, line: u64, col_u16: u64 }
     RequestReferences { lang: str, path: str, line: u64, col_u16: u64 }
     RequestDocumentSymbols { lang: str, path: str }
     RequestWorkspaceSymbols { lang: str, query: str }
@@ -133,6 +174,11 @@ pub enum LspOutgoing {
     PullDiagnostics { uri: str }
     RequestHover { uri: str, line: u64, col_u16: u64 }
     RequestDefinition { uri: str, line: u64, col_u16: u64 }
+    RequestTypeDefinition { uri: str, line: u64, col_u16: u64 }
+    RequestImplementation { uri: str, line: u64, col_u16: u64 }
+    RequestDeclaration { uri: str, line: u64, col_u16: u64 }
+    RequestSignatureHelp { uri: str, line: u64, col_u16: u64 }
+    RequestDocumentHighlight { uri: str, path: str, line: u64, col_u16: u64 }
     RequestReferences { uri: str, line: u64, col_u16: u64 }
     RequestDocumentSymbols { uri: str, path: str }
     RequestWorkspaceSymbols { query: str }
@@ -158,6 +204,11 @@ pub enum LspEvent {
     Diagnostics { lang: str, uri: str, path: str, diagnostics: Vec<Diagnostic> }
     HoverResult { lang: str, markdown: Option<str> }
     DefinitionResult { lang: str, locations: Vec<LspLocation> }
+    TypeDefinitionResult { lang: str, locations: Vec<LspLocation> }
+    ImplementationResult { lang: str, locations: Vec<LspLocation> }
+    DeclarationResult { lang: str, locations: Vec<LspLocation> }
+    SignatureHelpResult { lang: str, help: Option<LspSignatureHelp> }
+    DocumentHighlightResult { lang: str, path: str, highlights: Vec<LspDocHighlight> }
     ReferencesResult { lang: str, locations: Vec<LspLocation> }
     DocumentSymbolsResult { lang: str, path: str, symbols: Vec<LspSymbol> }
     WorkspaceSymbolsResult { lang: str, symbols: Vec<LspSymbol> }
@@ -336,7 +387,7 @@ pub fn build_initialize_json(id: u64, root_uri: str) -> str {
     out.push_u64(id)
     out.push_str(",\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":")
     push_json_str(mut out, root_uri)
-    out.push_str(",\"capabilities\":{\"workspace\":{\"applyEdit\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"completion\":{\"completionItem\":{\"snippetSupport\":false,\"documentationFormat\":[\"markdown\",\"plaintext\"]}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"refactor.extract\",\"refactor.inline\",\"refactor.rewrite\",\"source\",\"source.organizeImports\",\"source.fixAll\"]}}},\"rename\":{\"prepareSupport\":false},\"formatting\":{\"dynamicRegistration\":false},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{\"dynamicRegistration\":false}}}}}")
+    out.push_str(",\"capabilities\":{\"workspace\":{\"applyEdit\":true,\"workspaceEdit\":{\"documentChanges\":true}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"completion\":{\"completionItem\":{\"snippetSupport\":true,\"documentationFormat\":[\"markdown\",\"plaintext\"]}},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"markdown\",\"plaintext\"],\"parameterInformation\":{\"labelOffsetSupport\":true}}},\"definition\":{\"linkSupport\":true},\"typeDefinition\":{\"linkSupport\":true},\"implementation\":{\"linkSupport\":true},\"declaration\":{\"linkSupport\":true},\"documentHighlight\":{\"dynamicRegistration\":false},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",\"refactor\",\"refactor.extract\",\"refactor.inline\",\"refactor.rewrite\",\"source\",\"source.organizeImports\",\"source.fixAll\"]}}},\"rename\":{\"prepareSupport\":false},\"formatting\":{\"dynamicRegistration\":false},\"publishDiagnostics\":{\"relatedInformation\":false},\"diagnostic\":{\"dynamicRegistration\":false}}}}}")
     std.text.from_utf8_lossy(out.view_of())
 }
 
@@ -372,6 +423,26 @@ pub fn build_hover_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
 
 pub fn build_definition_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
     build_text_position_req_json(id, "textDocument/definition", uri, line, col_u16)
+}
+
+pub fn build_type_definition_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/typeDefinition", uri, line, col_u16)
+}
+
+pub fn build_implementation_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/implementation", uri, line, col_u16)
+}
+
+pub fn build_declaration_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/declaration", uri, line, col_u16)
+}
+
+pub fn build_signature_help_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/signatureHelp", uri, line, col_u16)
+}
+
+pub fn build_document_highlight_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {
+    build_text_position_req_json(id, "textDocument/documentHighlight", uri, line, col_u16)
 }
 
 pub fn build_references_json(id: u64, uri: str, line: u64, col_u16: u64) -> str {

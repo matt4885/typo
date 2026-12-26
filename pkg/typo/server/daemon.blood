@@ -345,6 +345,11 @@ pub fn DaemonHub.apply_lsp_event(
     let client_local = match ev {
         LspEvent.HoverResult { .. }
         | LspEvent.DefinitionResult { .. }
+        | LspEvent.TypeDefinitionResult { .. }
+        | LspEvent.ImplementationResult { .. }
+        | LspEvent.DeclarationResult { .. }
+        | LspEvent.SignatureHelpResult { .. }
+        | LspEvent.DocumentHighlightResult { .. }
         | LspEvent.ReferencesResult { .. }
         | LspEvent.DocumentSymbolsResult { .. }
         | LspEvent.WorkspaceSymbolsResult { .. }

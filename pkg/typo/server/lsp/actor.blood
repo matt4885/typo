@@ -61,6 +61,36 @@ priv fn dispatch_outgoing_after_init(
             pending_reqs.insert(id, PendingLspReq { kind: .Definition, context: uri.clone() })
             write_lsp_framed(mut child, build_definition_json(id, uri, line, col_u16))
         }
+        LspOutgoing.RequestTypeDefinition { uri, line, col_u16 } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .TypeDefinition, context: uri.clone() })
+            write_lsp_framed(mut child, build_type_definition_json(id, uri, line, col_u16))
+        }
+        LspOutgoing.RequestImplementation { uri, line, col_u16 } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .Implementation, context: uri.clone() })
+            write_lsp_framed(mut child, build_implementation_json(id, uri, line, col_u16))
+        }
+        LspOutgoing.RequestDeclaration { uri, line, col_u16 } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .Declaration, context: uri.clone() })
+            write_lsp_framed(mut child, build_declaration_json(id, uri, line, col_u16))
+        }
+        LspOutgoing.RequestSignatureHelp { uri, line, col_u16 } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .SignatureHelp, context: uri.clone() })
+            write_lsp_framed(mut child, build_signature_help_json(id, uri, line, col_u16))
+        }
+        LspOutgoing.RequestDocumentHighlight { uri, path, line, col_u16 } => {
+            let id = next_req_id
+            next_req_id = next_req_id + 1
+            pending_reqs.insert(id, PendingLspReq { kind: .DocumentHighlight, context: move path })
+            write_lsp_framed(mut child, build_document_highlight_json(id, uri, line, col_u16))
+        }
         LspOutgoing.RequestReferences { uri, line, col_u16 } => {
             let id = next_req_id
             next_req_id = next_req_id + 1

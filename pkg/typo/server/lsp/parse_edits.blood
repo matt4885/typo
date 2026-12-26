@@ -1,9 +1,19 @@
 namespace typo.server
 
-/// Strip simple LSP snippet placeholders (`$0`, `$1`, `${1:default}`) so plain insertion never leaks `$1`.
-pub fn strip_lsp_snippet(text: str) -> str {
+@derive(Copy, Eq)
+pub struct SnippetTabStop {
+    pub index: u64
+    pub start: u64
+    pub end: u64
+}
+
+pub struct ParsedSnippet {
+    pub text: str
+    pub stops: Vec<SnippetTabStop>
+}
+
+priv fn parse_snippet_into(text: str, mut out: std.bytes.Bytes, mut stops: Vec<SnippetTabStop>) {
     let n = text.len()
-    let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     while i < n {
         let b = text.byte(i)
@@ -17,52 +27,75 @@ pub fn strip_lsp_snippet(text: str) -> str {
         }
         if b == 36u8 && i + 1 < n {
             let next = text.byte(i + 1)
-            // $0, $12
+            // $0, $1, $12
             if next >= 48u8 && next <= 57u8 {
-                i = i + 2
-                while i < n && text.byte(i) >= 48u8 && text.byte(i) <= 57u8 {
-                    i = i + 1
-                }
-                continue
-            }
-            // ${1:placeholder} or ${1}
-            if next == 123u8 {
-                let j = i + 2
+                let dstart = i + 1
+                let j = dstart
                 while j < n && text.byte(j) >= 48u8 && text.byte(j) <= 57u8 {
                     j = j + 1
                 }
-                if j < n && text.byte(j) == 125u8 {
-                    i = j + 1
-                    continue
+                let num_str = typo.core.slice_str(text, dstart, j)
+                let idx = (try { std.num.parse_u64(num_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 })
+                let pos = out.len()
+                stops.push(SnippetTabStop { index: idx, start: pos, end: pos })
+                i = j
+                continue
+            }
+            // ${1}, ${1:placeholder}, ${1|choiceA,choiceB|}
+            if next == 123u8 {
+                let dstart = i + 2
+                let j = dstart
+                while j < n && text.byte(j) >= 48u8 && text.byte(j) <= 57u8 {
+                    j = j + 1
                 }
-                if j < n && text.byte(j) == 58u8 {
-                    let start_def = j + 1
-                    let depth: u64 = 1
-                    let k = start_def
-                    while k < n && depth > 0 {
-                        let kb = text.byte(k)
-                        if kb == 92u8 && k + 1 < n {
-                            k = k + 2
+                if j > dstart {
+                    let num_str = typo.core.slice_str(text, dstart, j)
+                    let idx = (try { std.num.parse_u64(num_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 })
+                    if j < n && text.byte(j) == 125u8 {
+                        let pos = out.len()
+                        stops.push(SnippetTabStop { index: idx, start: pos, end: pos })
+                        i = j + 1
+                        continue
+                    }
+                    if j < n && (text.byte(j) == 58u8 || text.byte(j) == 124u8) {
+                        let is_choice = text.byte(j) == 124u8
+                        let start_def = j + 1
+                        let depth: u64 = 1
+                        let k = start_def
+                        while k < n && depth > 0 {
+                            let kb = text.byte(k)
+                            if kb == 92u8 && k + 1 < n {
+                                k = k + 2
+                                continue
+                            }
+                            if kb == 123u8 {
+                                depth = depth + 1
+                            } else if kb == 125u8 {
+                                depth = depth - 1
+                                if depth == 0 {
+                                    break
+                                }
+                            }
+                            k = k + 1
+                        }
+                        if depth == 0 {
+                            let stop_start = out.len()
+                            if is_choice {
+                                let raw_choice = typo.core.slice_str(text, start_def, k)
+                                let trimmed = raw_choice.strip_suffix("|") ?? raw_choice
+                                let parts = trimmed.split(",")
+                                if !parts.is_empty() {
+                                    out.push_str(parts[0])
+                                }
+                            } else {
+                                let inner = typo.core.slice_str(text, start_def, k)
+                                parse_snippet_into(inner, mut out, mut stops)
+                            }
+                            let stop_end = out.len()
+                            stops.push(SnippetTabStop { index: idx, start: stop_start, end: stop_end })
+                            i = k + 1
                             continue
                         }
-                        if kb == 123u8 {
-                            depth = depth + 1
-                        } else if kb == 125u8 {
-                            depth = depth - 1
-                            if depth == 0 {
-                                break
-                            }
-                        }
-                        k = k + 1
-                    }
-                    if depth == 0 {
-                        let inner_v: view str = text[start_def..k]
-                        let inner_buf = std.bytes.Bytes.with_capacity(inner_v.len())
-                        inner_buf.push_str(inner_v)
-                        let inner = strip_lsp_snippet(std.text.from_utf8_lossy(inner_buf.view_of()))
-                        out.push_str(inner)
-                        i = k + 1
-                        continue
                     }
                 }
             }
@@ -70,7 +103,39 @@ pub fn strip_lsp_snippet(text: str) -> str {
         out.push_byte(b)
         i = i + 1
     }
-    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Parse an LSP snippet (`insertTextFormat == 2`) into expanded plain text and ordered tabstop byte ranges
+/// (sorted 1, 2, ..., with `$0` placed last).
+pub fn parse_lsp_snippet(raw: str) -> ParsedSnippet {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let raw_stops: Vec<SnippetTabStop> = []
+    parse_snippet_into(raw, mut out, mut raw_stops)
+    let text = std.text.from_utf8_lossy(out.view_of())
+
+    // Deduplicate by tabstop index (keep first occurrence of each index) and order 1..N then 0 last
+    raw_stops.sort_by { a, b =>
+        let ka = if a.index == 0 { 1000000000u64 } else { a.index }
+        let kb = if b.index == 0 { 1000000000u64 } else { b.index }
+        if ka < kb { Ordering.Less }
+        else if ka > kb { Ordering.Greater }
+        else if a.start < b.start { Ordering.Less }
+        else if a.start > b.start { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    let stops: Vec<SnippetTabStop> = []
+    let seen = Set.new<u64>()
+    for st in raw_stops {
+        if seen.insert(st.index) {
+            stops.push(st)
+        }
+    }
+    ParsedSnippet { text: move text, stops: move stops }
+}
+
+/// Strip simple LSP snippet placeholders (`$0`, `$1`, `${1:default}`) so plain insertion never leaks `$1`.
+pub fn strip_lsp_snippet(text: str) -> str {
+    parse_lsp_snippet(text).text
 }
 
 priv fn completion_kind_label(kind: u64) -> str {
@@ -300,16 +365,27 @@ priv fn parse_one_completion_item(item: std.json.Value) -> Option<LspCompletionI
         .Some(fv) => fv.as_str() ?? label.clone()
         .None => label.clone()
     }
+    let insert_format: u64 = match item.get_view("insertTextFormat") {
+        .Some(fv) => fv.as_u64() ?? 1
+        .None => 1
+    }
+    let is_snippet = insert_format == 2
+    let raw_snippet = ""
     let text_edit_opt: Option<LspTextEdit> = match item.get_view("textEdit") {
         .Some(tv) => {
             match parse_text_edit_value(tv) {
-                .Some(te) => .Some(LspTextEdit {
-                    start_line: te.start_line
-                    start_col_u16: te.start_col_u16
-                    end_line: te.end_line
-                    end_col_u16: te.end_col_u16
-                    new_text: strip_lsp_snippet(te.new_text)
-                })
+                .Some(te) => {
+                    if is_snippet {
+                        raw_snippet = te.new_text.clone()
+                    }
+                    .Some(LspTextEdit {
+                        start_line: te.start_line
+                        start_col_u16: te.start_col_u16
+                        end_line: te.end_line
+                        end_col_u16: te.end_col_u16
+                        new_text: strip_lsp_snippet(te.new_text)
+                    })
+                }
                 .None => .None
             }
         }
@@ -318,7 +394,13 @@ priv fn parse_one_completion_item(item: std.json.Value) -> Option<LspCompletionI
     let insert_text = match text_edit_opt {
         .Some(te) => te.new_text.clone()
         .None => match item.get_view("insertText") {
-            .Some(iv) => strip_lsp_snippet(iv.as_str() ?? label.clone())
+            .Some(iv) => {
+                let raw = iv.as_str() ?? label.clone()
+                if is_snippet {
+                    raw_snippet = raw.clone()
+                }
+                strip_lsp_snippet(raw)
+            }
             .None => label.clone()
         }
     }
@@ -334,6 +416,8 @@ priv fn parse_one_completion_item(item: std.json.Value) -> Option<LspCompletionI
         text_edit: move text_edit_opt
         raw_json: move raw_json
         resolved: has_info
+        is_snippet: is_snippet && !raw_snippet.is_empty()
+        raw_snippet: move raw_snippet
     })
 }
 

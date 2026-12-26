@@ -65,6 +65,7 @@ pub enum SpanKind {
     JumpLabel
     JumpDim
     Whitespace
+    SymbolHighlight
 }
 
 @derive(Copy, Eq, bind.Pack)
@@ -294,6 +295,16 @@ pub struct HoverOverlay {
 }
 
 @derive(bind.Pack)
+pub struct SignatureHelpOverlay {
+    pub signature: str
+    pub active_param_start: u64
+    pub active_param_end: u64
+    pub active_sig_index: u64
+    pub total_sigs: u64
+    pub doc: str
+}
+
+@derive(bind.Pack)
 pub struct CompletionOverlay {
     pub title: str
     pub prefix: str
@@ -358,6 +369,7 @@ pub struct ViewFrame {
     pub picker: Option<PickerOverlay>
     pub completion: Option<CompletionOverlay>
     pub hover: Option<HoverOverlay>
+    pub signature_help: Option<SignatureHelpOverlay> = .None
     pub prompt: Option<PromptOverlay>
     pub search_prompt: Option<SearchPrompt>
     pub clipboard_copy: Option<str>

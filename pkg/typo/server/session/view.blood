@@ -681,6 +681,7 @@ priv fn style_at_cluster(
     search: Option<SearchState>,
     bracket_pair: Option<(u64, u64)>,
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
+    highlight_ranges: Vec<(u64, u64)>,
     cluster_start: u64,
     cluster_end: u64,
 ) -> typo.proto.SpanKind {
@@ -725,10 +726,18 @@ priv fn style_at_cluster(
         }
     }
     match best_diag {
-        typo.proto.DiagSeverity.Error => .DiagError
-        typo.proto.DiagSeverity.Warning => .DiagWarning
-        _ => .Normal
+        typo.proto.DiagSeverity.Error => return .DiagError
+        typo.proto.DiagSeverity.Warning => return .DiagWarning
+        _ => {}
     }
+    if is_active_pane {
+        for hr in highlight_ranges {
+            if cluster_start < hr.1 && cluster_end > hr.0 {
+                return .SymbolHighlight
+            }
+        }
+    }
+    .Normal
 }
 
 priv fn push_styled_piece(
@@ -815,6 +824,7 @@ priv struct LineRenderMeta {
     gutter: typo.proto.GutterMark
     diag_sev: typo.proto.DiagSeverity
     diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>
+    highlight_ranges: Vec<(u64, u64)>
     inline_diag_msg: str
     jump_labels: Vec<LineJumpLabel>
 }
@@ -895,6 +905,7 @@ priv fn emit_line_cluster(
         search,
         cfg.bracket_pair,
         meta.diag_ranges,
+        meta.highlight_ranges,
         abs_byte,
         abs_next_byte,
     )
@@ -1006,7 +1017,7 @@ priv fn build_visible_line_slice(
         pos = next
     }
 
-    let eol_kind = style_at_cluster(pane, cfg.is_active, search, cfg.bracket_pair, meta.diag_ranges, meta.line_end, meta.line_end)
+    let eol_kind = style_at_cluster(pane, cfg.is_active, search, cfg.bracket_pair, meta.diag_ranges, meta.highlight_ranges, meta.line_end, meta.line_end)
     let emitted_eol_cursor = (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
         && slice_start_byte + pos >= meta.line_end
         && col >= win_start && col < win_end
@@ -1247,6 +1258,30 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         } else {
             []
         }
+        let line_hl_ranges: Vec<(u64, u64)> = []
+        if is_active && !s.ui.doc_highlights.is_empty() {
+            if buf.path is .Some(bp) {
+                if normalize_file_path(bp) == s.ui.doc_highlights_path {
+                    for hl_item in s.ui.doc_highlights {
+                        if hl_item.start_line <= line_idx && hl_item.end_line >= line_idx {
+                            let hlo = if hl_item.start_line < line_idx {
+                                line_start
+                            } else {
+                                buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: line_idx, col: hl_item.start_col_u16 }) ?? line_start
+                            }
+                            let hhi = if hl_item.end_line > line_idx {
+                                line_end
+                            } else {
+                                buf.rope.utf16_pos_to_byte(typo.core.TextPos { line: line_idx, col: hl_item.end_col_u16 }) ?? line_end
+                            }
+                            if hhi > hlo {
+                                line_hl_ranges.push((hlo, hhi))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let line_meta = LineRenderMeta {
             line_idx: line_idx
             line_end: line_end
@@ -1257,6 +1292,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
             gutter: gutter
             diag_sev: diag_sev
             diag_ranges: move diag_ranges
+            highlight_ranges: move line_hl_ranges
             inline_diag_msg: move inline_msg
             jump_labels: move line_jump_labels
         }
@@ -1591,6 +1627,18 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         .None => .None
     }
 
+    let sig_help_overlay: Option<typo.proto.SignatureHelpOverlay> = match s.ui.signature_help {
+        .Some(sh) => .Some(typo.proto.SignatureHelpOverlay {
+            signature: sh.signature.clone()
+            active_param_start: sh.active_param_start
+            active_param_end: sh.active_param_end
+            active_sig_index: sh.active_sig_index
+            total_sigs: sh.total_sigs
+            doc: sh.doc.clone()
+        })
+        .None => .None
+    }
+
     let prompt_overlay: Option<typo.proto.PromptOverlay> = match s.ui.prompt {
         .Some(pr) => .Some(typo.proto.PromptOverlay { label: pr.label.clone(), input: pr.input.clone(), cursor: pr.cursor })
         .None => .None
@@ -1665,6 +1713,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
         picker: move picker_overlay
         completion: move completion_overlay
         hover: move hover_overlay
+        signature_help: move sig_help_overlay
         prompt: move prompt_overlay
         search_prompt: move search_prompt
         clipboard_copy: match s.ui.pending_clipboard {

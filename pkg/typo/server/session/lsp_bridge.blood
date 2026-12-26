@@ -47,6 +47,8 @@ priv fn mark_buffer_mutated(mut s: Session, bidx: u64) needs { std.sys.Fs } {
     if bidx >= s.buffers.len() {
         return
     }
+    s.ui.doc_highlights.clear()
+    s.ui.doc_highlights_path = ""
     if s.debounce_enabled {
         let bid_raw = s.buffers[bidx].id.raw
         if s.buffers[bidx].path.is_some() {
@@ -348,6 +350,65 @@ priv fn jump_diagnostic(mut s: Session, forward: bool) {
     s.message = "[${chosen_idx + 1}/${items.len()}] ${target_msg}"
 }
 
+priv fn utf16_offset_to_utf8_byte(s: str, u16_off: u64) -> u64 {
+    let seen_u16: u64 = 0
+    let byte_off: u64 = 0
+    for ch in s.chars() {
+        if seen_u16 >= u16_off {
+            break
+        }
+        seen_u16 = seen_u16 + (if ch > 0xFFFFu32 { 2u64 } else { 1u64 })
+        let tmp = std.text.from_scalar(ch)
+        byte_off = byte_off + tmp.len()
+    }
+    if byte_off > s.len() { s.len() } else { byte_off }
+}
+
+priv fn build_signature_help_overlay(help: LspSignatureHelp) -> Option<typo.proto.SignatureHelpOverlay> {
+    if help.signatures.is_empty() {
+        return .None
+    }
+    let sig_idx = if help.active_signature < help.signatures.len() {
+        help.active_signature
+    } else {
+        0u64
+    }
+    let sig = help.signatures[sig_idx]
+    let param_idx = match sig.active_parameter {
+        .Some(ap) => ap
+        .None => help.active_parameter
+    }
+    let ap_start: u64 = 0
+    let ap_end: u64 = 0
+    let param_doc = ""
+    if param_idx < sig.parameters.len() {
+        let p = sig.parameters[param_idx]
+        param_doc = p.documentation.clone()
+        if p.label_start is .Some(ls) {
+            if p.label_end is .Some(le) {
+                ap_start = utf16_offset_to_utf8_byte(sig.label, ls)
+                ap_end = utf16_offset_to_utf8_byte(sig.label, le)
+            }
+        } else if !p.label.is_empty() {
+            let found_opt: Option<u64> = try { .Some(sig.label.find(p.label)?) } catch { NotFound => .None }
+            if found_opt is .Some(pos) {
+                ap_start = pos
+                ap_end = pos + p.label.len()
+            }
+        }
+    }
+    let raw_doc = if !param_doc.is_empty() { param_doc } else { sig.documentation.clone() }
+    let first_doc = first_line_only(raw_doc.trim())
+    .Some(typo.proto.SignatureHelpOverlay {
+        signature: sig.label.clone()
+        active_param_start: ap_start
+        active_param_end: ap_end
+        active_sig_index: sig_idx
+        total_sigs: help.signatures.len()
+        doc: move first_doc
+    })
+}
+
 /// Apply an asynchronous `LspEvent` delivered by the background LSP actor.
 pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs { std.sys.Fs } {
     match move ev {
@@ -391,6 +452,67 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             } else {
                 open_locations_picker(mut s, "Definitions (M-.)", locations)
             }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.TypeDefinitionResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No type definition found"
+            } else if locations.len() == 1 {
+                jump_to_lsp_location(mut s, locations[0].path, locations[0].line, locations[0].col_u16)
+            } else {
+                open_locations_picker(mut s, "Type Definitions (M-g t)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.ImplementationResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No implementation found"
+            } else if locations.len() == 1 {
+                jump_to_lsp_location(mut s, locations[0].path, locations[0].line, locations[0].col_u16)
+            } else {
+                open_locations_picker(mut s, "Implementations (M-g i)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.DeclarationResult { lang: _, locations } => {
+            if locations.is_empty() {
+                s.message = "No declaration found"
+            } else if locations.len() == 1 {
+                jump_to_lsp_location(mut s, locations[0].path, locations[0].line, locations[0].col_u16)
+            } else {
+                open_locations_picker(mut s, "Declarations (M-g D)", locations)
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.SignatureHelpResult { lang: _, help } => {
+            let was_silent = s.ui.sig_help_silent
+            s.ui.sig_help_silent = false
+            match move help {
+                .Some(h) => {
+                    s.ui.signature_help = build_signature_help_overlay(h)
+                    if !was_silent && s.ui.signature_help.is_none() {
+                        s.message = "No signature help at cursor"
+                    } else if !was_silent {
+                        s.message = ""
+                    }
+                }
+                .None => {
+                    s.ui.signature_help = .None
+                    if !was_silent {
+                        s.message = "No signature help at cursor"
+                    }
+                }
+            }
+            s.rev = typo.core.Revision.next(s.rev)
+            true
+        }
+        LspEvent.DocumentHighlightResult { lang: _, path, highlights } => {
+            s.ui.doc_highlights_path = normalize_file_path(path)
+            s.ui.doc_highlights = move highlights
             s.rev = typo.core.Revision.next(s.rev)
             true
         }
@@ -607,8 +729,10 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
                 .Some(r) => r.is_auto
                 .None => false
             }
+            let was_silent_sig = s.ui.sig_help_silent
+            s.ui.sig_help_silent = false
             let saved_fallback = flush_pending_format_saves_for_lang(mut s, lang)
-            if is_auto_comp && !saved_fallback {
+            if (is_auto_comp || was_silent_sig) && !saved_fallback {
                 return false
             }
             if !saved_fallback {

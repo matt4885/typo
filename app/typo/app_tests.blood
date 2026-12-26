@@ -47,3 +47,23 @@ test "parse_cli handles +line[:col], file:line:col, directory, and stdin '-' fla
     assert parsed.files.len() == 1
     assert parsed.files[0] == "src/main.blood:42:5"
 }
+
+test "TUI renders LSP SignatureHelpOverlay cleanly above cursor" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("sig.blood", "\n\n\n\n\nfn main() { add( }\n")?
+        let s = typo.server.Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 18 })
+        s.open_file("sig.blood")?
+        let raw_sig = "{\"signatures\":[{\"label\":\"fn add(a: u64, b: u64) -> u64\",\"documentation\":\"Adds two numbers\",\"parameters\":[{\"label\":\"a: u64\",\"documentation\":\"first value\"}]}],\"activeSignature\":0,\"activeParameter\":0}"
+        if typo.server.parse_signature_help_result(raw_sig) is .Some(help) {
+            let _ = s.apply_lsp_event(typo.server.LspEvent.SignatureHelpResult { lang: "blood", help: .Some(move help) })
+        }
+        let frame = s.snapshot()
+        let app = tui.TestApp.new_mono<typo.tui.UiMsg>(80, 18)
+        let _ = app.draw { mut v =>
+            typo.tui.draw_frame(frame, mut v)
+        }
+        assert app.contains("fn add(")
+        assert app.contains("first value")
+    }
+}

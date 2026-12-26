@@ -400,3 +400,162 @@ priv fn parse_pull_diagnostics_result(result_json: str, uri: str, workspace_abs:
     }
     diags
 }
+
+/// Parse `textDocument/signatureHelp` result JSON (`SignatureHelp | null`).
+pub fn parse_signature_help_result(result_json: str) -> Option<LspSignatureHelp> {
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let val = match move val_opt {
+        .Some(v) => v
+        .None => return .None
+    }
+    if val.is_null() {
+        return .None
+    }
+    let sigs_arr = match val.get_view("signatures") {
+        .Some(a) => a
+        .None => return .None
+    }
+    if !sigs_arr.is_array() || sigs_arr.len() == 0 {
+        return .None
+    }
+    let active_sig: u64 = match val.get_view("activeSignature") {
+        .Some(v) => v.as_u64() ?? 0
+        .None => 0
+    }
+    let active_param: u64 = match val.get_view("activeParameter") {
+        .Some(v) => v.as_u64() ?? 0
+        .None => 0
+    }
+    let sigs: Vec<LspSignatureInfo> = []
+    let n = sigs_arr.len()
+    let i: u64 = 0
+    while i < n {
+        if sigs_arr.at_view(i) is .Some(sv) {
+            let label = match sv.get_view("label") {
+                .Some(lv) => lv.as_str() ?? ""
+                .None => ""
+            }
+            if !label.is_empty() {
+                let doc = match sv.get_view("documentation") {
+                    .Some(dv) => extract_marked_string(dv)
+                    .None => ""
+                }
+                let sig_ap: Option<u64> = match sv.get_view("activeParameter") {
+                    .Some(av) => av.as_u64()
+                    .None => .None
+                }
+                let params: Vec<LspSignatureParam> = []
+                if sv.get_view("parameters") is .Some(parr) {
+                    if parr.is_array() {
+                        let pn = parr.len()
+                        let j: u64 = 0
+                        while j < pn {
+                            if parr.at_view(j) is .Some(pv) {
+                                let pdoc = match pv.get_view("documentation") {
+                                    .Some(pdv) => extract_marked_string(pdv)
+                                    .None => ""
+                                }
+                                if pv.get_view("label") is .Some(plv) {
+                                    if plv.as_str() is .Some(pl_str) {
+                                        params.push(LspSignatureParam {
+                                            label: move pl_str
+                                            label_start: .None
+                                            label_end: .None
+                                            documentation: move pdoc
+                                        })
+                                    } else if plv.is_array() && plv.len() >= 2 {
+                                        let ls: Option<u64> = match plv.at_view(0) {
+                                            .Some(x) => x.as_u64()
+                                            .None => .None
+                                        }
+                                        let le: Option<u64> = match plv.at_view(1) {
+                                            .Some(x) => x.as_u64()
+                                            .None => .None
+                                        }
+                                        params.push(LspSignatureParam {
+                                            label: ""
+                                            label_start: ls
+                                            label_end: le
+                                            documentation: move pdoc
+                                        })
+                                    }
+                                }
+                            }
+                            j = j + 1
+                        }
+                    }
+                }
+                sigs.push(LspSignatureInfo {
+                    label: move label
+                    documentation: move doc
+                    parameters: move params
+                    active_parameter: sig_ap
+                })
+            }
+        }
+        i = i + 1
+    }
+    if sigs.is_empty() {
+        return .None
+    }
+    .Some(LspSignatureHelp {
+        signatures: move sigs
+        active_signature: active_sig
+        active_parameter: active_param
+    })
+}
+
+/// Parse `textDocument/documentHighlight` result JSON (`DocumentHighlight[] | null`).
+pub fn parse_document_highlight_result(result_json: str) -> Vec<LspDocHighlight> {
+    let out: Vec<LspDocHighlight> = []
+    let val_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(result_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let val = match move val_opt {
+        .Some(v) => v
+        .None => return out
+    }
+    if !val.is_array() {
+        return out
+    }
+    let n = val.len()
+    let cap = if n > 500 { 500 } else { n }
+    let i: u64 = 0
+    while i < cap {
+        if val.at_view(i) is .Some(item) {
+            if item.get_view("range") is .Some(rv) {
+                let sl: u64 = 0
+                let sc: u64 = 0
+                let el: u64 = 0
+                let ec: u64 = 0
+                if rv.get_view("start") is .Some(st) {
+                    if st.get_view("line") is .Some(lv) { sl = lv.as_u64() ?? 0 }
+                    if st.get_view("character") is .Some(cv) { sc = cv.as_u64() ?? 0 }
+                }
+                if rv.get_view("end") is .Some(en) {
+                    if en.get_view("line") is .Some(lv) { el = lv.as_u64() ?? sl }
+                    if en.get_view("character") is .Some(cv) { ec = cv.as_u64() ?? sc }
+                }
+                let kind: u64 = match item.get_view("kind") {
+                    .Some(kv) => kv.as_u64() ?? 1
+                    .None => 1
+                }
+                out.push(LspDocHighlight {
+                    start_line: sl
+                    start_col_u16: sc
+                    end_line: el
+                    end_col_u16: ec
+                    kind: kind
+                })
+            }
+        }
+        i = i + 1
+    }
+    out
+}

@@ -118,6 +118,292 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
     })
 }
 
+/// Automatically trigger or dismiss LSP signature help on `(`, `,`, and `)`.
+priv fn maybe_auto_trigger_signature_help(mut s: Session, bidx: u64, pidx: u64, inserted_scalar: u32) {
+    if inserted_scalar == 41u32 {
+        s.ui.signature_help = .None
+        return
+    }
+    if inserted_scalar != 40u32 && inserted_scalar != 44u32 {
+        return
+    }
+    if !s.config.lsp_enabled || s.layout.panes[pidx].selections.len() != 1 {
+        return
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let lang = s.buffer_lang(bidx).mode_name
+    if s.config.lsp_for_lang(lang).is_none() {
+        return
+    }
+    flush_lsp_dirty_for_buffer(mut s, bidx, false)
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+    s.ui.sig_help_silent = true
+    s.lsp_outbox.push(LspDocSync.RequestSignatureHelp {
+        lang: move lang
+        path: move path
+        line: u16_pos.line
+        col_u16: u16_pos.col
+    })
+}
+
+priv const DABBREV_WINDOW_BYTES: u64 = 131072
+priv const MAX_DABBREV_ITEMS: u64 = 100
+
+priv struct DabbrevQuery {
+    prefix: str
+    prefix_lower: str
+    source_label: str
+}
+
+priv fn scan_dabbrev_words_in_text(
+    text: str,
+    query: DabbrevQuery,
+    mut seen: Set<str>,
+    mut exact_out: Vec<LspCompletionItem>,
+    mut fold_out: Vec<LspCompletionItem>,
+) {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n && (exact_out.len() + fold_out.len()) < MAX_DABBREV_ITEMS {
+        let b = text.byte(i)
+        let is_start = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+        if !is_start {
+            i = i + 1
+            continue
+        }
+        let start = i
+        i = i + 1
+        while i < n && typo.core.is_word_byte(text.byte(i)) {
+            i = i + 1
+        }
+        let wlen = i - start
+        if wlen < 2 || wlen <= query.prefix.len() {
+            continue
+        }
+        let word = typo.core.slice_str(text, start, i)
+        if word == query.prefix {
+            continue
+        }
+        let is_exact = query.prefix.is_empty() || word.starts_with(query.prefix)
+        let is_fold = !is_exact && ascii_lower(word).starts_with(query.prefix_lower)
+        if !is_exact && !is_fold {
+            continue
+        }
+        if seen.insert(word.clone()) {
+            let item = LspCompletionItem {
+                label: word.clone()
+                kind_label: "word"
+                detail: query.source_label.clone()
+                documentation: ""
+                insert_text: word.clone()
+                filter_text: move word
+                text_edit: .None
+                raw_json: ""
+                resolved: true
+            }
+            if is_exact {
+                exact_out.push(move item)
+            } else {
+                fold_out.push(move item)
+            }
+        }
+    }
+}
+
+/// Collect unique identifier words from the active buffer (outward from cursor) and open buffers
+/// for non-LSP `M-/` (`dabbrev`) completion.
+priv fn collect_dabbrev_candidates(s: Session, bidx: u64, cursor_byte: u64, prefix: str) -> Vec<LspCompletionItem> {
+    let seen = Set.new<str>()
+    let exact: Vec<LspCompletionItem> = []
+    let folded: Vec<LspCompletionItem> = []
+    let prefix_lower = ascii_lower(prefix)
+
+    // 1. Scan active buffer (before cursor, then after cursor)
+    let rope = s.buffers[bidx].rope
+    let total = rope.byte_len()
+    let lo = if cursor_byte > DABBREV_WINDOW_BYTES {
+        rope.floor_char_boundary(cursor_byte - DABBREV_WINDOW_BYTES)
+    } else {
+        0u64
+    }
+    let hi = if cursor_byte + DABBREV_WINDOW_BYTES < total {
+        rope.ceil_char_boundary(cursor_byte + DABBREV_WINDOW_BYTES)
+    } else {
+        total
+    }
+    let pstart = ident_prefix_start_before(rope, cursor_byte)
+    let active_q = DabbrevQuery {
+        prefix: prefix.clone()
+        prefix_lower: prefix_lower.clone()
+        source_label: s.buffers[bidx].name.clone()
+    }
+    if pstart > lo {
+        let before_txt = rope.slice(lo, pstart) ?? ""
+        scan_dabbrev_words_in_text(before_txt, active_q, mut seen, mut exact, mut folded)
+    }
+    if hi > cursor_byte {
+        let after_txt = rope.slice(cursor_byte, hi) ?? ""
+        scan_dabbrev_words_in_text(after_txt, active_q, mut seen, mut exact, mut folded)
+    }
+
+    // 2. Scan other open non-special buffers
+    let bi: u64 = 0
+    while bi < s.buffers.len() && (exact.len() + folded.len()) < MAX_DABBREV_ITEMS {
+        if bi != bidx && s.buffers[bi].name != "*messages*" {
+            let ob = s.buffers[bi].rope
+            let cap = if ob.byte_len() > DABBREV_WINDOW_BYTES {
+                ob.floor_char_boundary(DABBREV_WINDOW_BYTES)
+            } else {
+                ob.byte_len()
+            }
+            let txt = ob.slice(0, cap) ?? ""
+            let other_q = DabbrevQuery {
+                prefix: prefix.clone()
+                prefix_lower: prefix_lower.clone()
+                source_label: s.buffers[bi].name.clone()
+            }
+            scan_dabbrev_words_in_text(txt, other_q, mut seen, mut exact, mut folded)
+        }
+        bi = bi + 1
+    }
+
+    for item in move folded {
+        if exact.len() < MAX_DABBREV_ITEMS {
+            exact.push(move item)
+        }
+    }
+    exact
+}
+
+/// Open the floating completion popup populated by open-buffer word (`dabbrev`) candidates.
+priv fn open_dabbrev_completion(mut s: Session) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+    let prefix = if head > pstart { s.buffers[bidx].rope.slice(pstart, head) ?? "" } else { "" }
+    let items = collect_dabbrev_candidates(s, bidx, head, prefix)
+    if items.is_empty() {
+        s.ui.completion = .None
+        s.message = if prefix.is_empty() {
+            "No buffer words to complete"
+        } else {
+            "No buffer word matches for '${prefix}'"
+        }
+        return
+    }
+    let comp = CompletionState {
+        lang: "words"
+        buffer_id: bid
+        prefix_start_byte: pstart
+        user_navigated: true
+        items: move items
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    refilter_completion(mut comp, prefix)
+    s.ui.hover = .None
+    s.ui.completion = .Some(move comp)
+    s.message = ""
+}
+
+priv fn select_snippet_stop(mut s: Session, pidx: u64, bidx: u64, stop: (u64, u64)) {
+    let max_b = s.buffers[bidx].rope.byte_len()
+    let lo = s.buffers[bidx].rope.floor_char_boundary(if stop.0 > max_b { max_b } else { stop.0 })
+    let hi = s.buffers[bidx].rope.floor_char_boundary(if stop.1 > max_b { max_b } else { stop.1 })
+    if hi > lo {
+        let items: Vec<typo.core.Selection> = []
+        items.push(typo.core.Selection { anchor: lo, head: hi, active: true, sticky_col: 0 })
+        s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
+    } else {
+        s.layout.panes[pidx].selections = typo.core.Selections.single(lo)
+    }
+    ensure_cursor_visible(mut s)
+}
+
+/// Adjust all tracked snippet tabstop ranges after a single-range buffer splice `[lo, hi) -> ins_len`.
+priv fn adjust_snippet_for_splice(mut s: Session, bid: typo.core.BufferId, lo: u64, hi: u64, ins_len: u64) {
+    let sn = match std.mem.take(mut s.ui.snippet) {
+        .Some(v) => v
+        .None => return
+    }
+    if sn.buffer_id != bid {
+        return
+    }
+    let old_len = if hi >= lo { hi - lo } else { 0 }
+    let delta: i64 = ins_len.to_i64() - old_len.to_i64()
+    let i: u64 = 0
+    while i < sn.stops.len() {
+        let st = sn.stops[i]
+        let ns = if st.0 >= hi {
+            let raw = st.0.to_i64() + delta
+            if raw < 0 { 0u64 } else { raw.to_u64() }
+        } else if st.0 > lo {
+            lo + ins_len
+        } else {
+            st.0
+        }
+        let ne = if st.1 >= hi {
+            let raw = st.1.to_i64() + delta
+            if raw < 0 { 0u64 } else { raw.to_u64() }
+        } else if st.1 > lo {
+            lo + ins_len
+        } else {
+            st.1
+        }
+        if ne < ns {
+            ne = ns
+        }
+        sn.stops[i] = (ns, ne)
+        i = i + 1
+    }
+    s.ui.snippet = .Some(move sn)
+}
+
+/// Advance (`delta > 0`) or rewind (`delta < 0`) through active LSP snippet tabstops.
+priv fn step_snippet_tabstop(mut s: Session, delta: i64) -> bool {
+    let sn = match std.mem.take(mut s.ui.snippet) {
+        .Some(v) => v
+        .None => return false
+    }
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].id != sn.buffer_id || sn.stops.is_empty() {
+        return false
+    }
+    let next_i = sn.current.to_i64() + delta
+    if next_i < 0 {
+        sn.current = 0
+        let stop = sn.stops[0]
+        s.ui.snippet = .Some(move sn)
+        select_snippet_stop(mut s, pidx, bidx, stop)
+        s.message = "Snippet tabstop 1"
+        return true
+    }
+    let nu = next_i.to_u64()
+    if nu >= sn.stops.len() {
+        // Reached end of snippet stops
+        s.message = ""
+        return false
+    }
+    sn.current = nu
+    let total = sn.stops.len()
+    let stop = sn.stops[nu]
+    let is_last = nu + 1 >= total
+    if !is_last {
+        s.ui.snippet = .Some(move sn)
+    }
+    select_snippet_stop(mut s, pidx, bidx, stop)
+    s.message = if is_last { "" } else { "Snippet tabstop ${nu + 1}/${total} (Tab next)" }
+    true
+}
+
 /// Find the byte offset of the start of the identifier prefix immediately before `head`.
 priv fn ident_prefix_start_before(rope: typo.core.Rope, head: u64) -> u64 {
     let line_idx = rope.byte_to_line(head) ?? 0
@@ -485,17 +771,58 @@ priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
         }
     }
 
-    let insert = if !item.insert_text.is_empty() { item.insert_text.clone() } else { item.label.clone() }
+    let raw_insert = if item.is_snippet && !item.raw_snippet.is_empty() {
+        item.raw_snippet.clone()
+    } else if !item.insert_text.is_empty() {
+        item.insert_text.clone()
+    } else {
+        item.label.clone()
+    }
+
+    let (insert, snippet_stops): (str, Vec<(u64, u64)>) = if item.is_snippet && !item.raw_snippet.is_empty() {
+        let parsed = parse_lsp_snippet(raw_insert)
+        let abs_stops: Vec<(u64, u64)> = []
+        for st in parsed.stops {
+            abs_stops.push((start_b + st.start, start_b + st.end))
+        }
+        (move parsed.text, move abs_stops)
+    } else {
+        let empty_stops: Vec<(u64, u64)> = []
+        (move raw_insert, move empty_stops)
+    }
+
     let new_head = start_b + insert.len()
     let cs = typo.core.ChangeSet.single(start_b, end_b, move insert)
-    let after_sels = typo.core.Selections.single(new_head)
-    let applied = s.buffers[bidx].try_apply_edit(move cs, sels, after_sels, .Command)
+    let after_sels = if !snippet_stops.is_empty() {
+        let first = snippet_stops[0]
+        if first.1 > first.0 {
+            let items: Vec<typo.core.Selection> = []
+            items.push(typo.core.Selection { anchor: first.0, head: first.1, active: true, sticky_col: 0 })
+            typo.core.Selections { items: move items, primary: 0 }
+        } else {
+            typo.core.Selections.single(first.0)
+        }
+    } else {
+        typo.core.Selections.single(new_head)
+    }
+    let applied = s.buffers[bidx].try_apply_edit(move cs, sels, after_sels.clone_sels(), .Command)
     if applied {
         s.layout.panes[pidx].selections = move after_sels
+        if snippet_stops.len() > 1 {
+            let total_stops = snippet_stops.len()
+            s.ui.snippet = .Some(SnippetSession {
+                buffer_id: active_bid
+                stops: move snippet_stops
+                current: 0
+            })
+            s.message = "Snippet tabstop 1/${total_stops} (Tab next, Esc done)"
+        } else {
+            s.ui.snippet = .None
+            s.message = ""
+        }
         clamp_sibling_panes(mut s, active_bid, active_pid)
         mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
-        s.message = ""
     }
 }
 

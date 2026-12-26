@@ -1,0 +1,187 @@
+namespace typo.server
+
+test "Section 1 LSP signature help: JSON parsing, active parameter highlight, auto-trigger on '(' and ',', dismiss on ')'" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("main.blood", "fn add(a: u64, b: u64) -> u64 { a + b }\nfn main() { add }\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("main.blood")?
+        let _ = s.drain_lsp_outbox()
+
+        // Parse signatureHelp JSON with tuple [start, end] offsets
+        let raw_tuple = "{\"signatures\":[{\"label\":\"fn add(a: u64, b: u64) -> u64\",\"documentation\":\"Adds two numbers\",\"parameters\":[{\"label\":[7,13],\"documentation\":\"first arg\"},{\"label\":[15,21],\"documentation\":\"second arg\"}]}],\"activeSignature\":0,\"activeParameter\":1}"
+        let parsed = parse_signature_help_result(raw_tuple)
+        match move parsed {
+            .Some(help) => {
+                assert s.apply_lsp_event(LspEvent.SignatureHelpResult { lang: "blood", help: .Some(move help) })
+                let snap = s.snapshot()
+                match snap.signature_help {
+                    .Some(sh) => {
+                        assert sh.signature == "fn add(a: u64, b: u64) -> u64"
+                        assert typo.core.slice_str(sh.signature, sh.active_param_start, sh.active_param_end) == "b: u64"
+                        assert sh.doc == "second arg"
+                    }
+                    .None => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // Typing ')' dismisses signature help
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(")")))
+        assert s.snapshot().signature_help.is_none()
+
+        // Typing '(' auto-triggers RequestSignatureHelp in LSP-enabled buffer
+        let _ = s.drain_lsp_outbox()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("(")))
+        let out = s.drain_lsp_outbox()
+        let saw_sig = false
+        for item in out {
+            if item is LspDocSync.RequestSignatureHelp { .. } {
+                saw_sig = true
+            }
+        }
+        assert saw_sig
+    }
+}
+
+test "Section 1 LSP type-definition (M-g t), implementation (M-g i), declaration (M-g D), and document highlights (C-c H)" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("defs.blood", "pub struct Foo { x: u64 }\nfn use_foo(f: Foo) -> Foo { f }\n")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("defs.blood")?
+        let _ = s.drain_lsp_outbox()
+
+        // M-g t queues RequestTypeDefinition
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let out1 = s.drain_lsp_outbox()
+        assert out1.len() == 1
+        match out1[0] {
+            LspDocSync.RequestTypeDefinition { lang, .. } => assert lang == "blood"
+            _ => assert false
+        }
+
+        // M-g i queues RequestImplementation
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("i")))
+        let out2 = s.drain_lsp_outbox()
+        assert out2.len() == 1
+        match out2[0] {
+            LspDocSync.RequestImplementation { lang, .. } => assert lang == "blood"
+            _ => assert false
+        }
+
+        // M-g D queues RequestDeclaration
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("D")))
+        let out3 = s.drain_lsp_outbox()
+        assert out3.len() == 1
+        match out3[0] {
+            LspDocSync.RequestDeclaration { lang, .. } => assert lang == "blood"
+            _ => assert false
+        }
+
+        // Single TypeDefinitionResult jumps cleanly & pushes onto jump-back stack
+        let locs: Vec<LspLocation> = []
+        locs.push(LspLocation { path: "defs.blood", line: 1, col_u16: 14 })
+        assert s.apply_lsp_event(LspEvent.TypeDefinitionResult { lang: "blood", locations: move locs })
+        assert s.snapshot().status.cursor.line == 2
+
+        // Document highlights parse and emit SpanKind.SymbolHighlight spans on matching ranges
+        let raw_hl = "[{\"range\":{\"start\":{\"line\":0,\"character\":11},\"end\":{\"line\":0,\"character\":14}},\"kind\":1},{\"range\":{\"start\":{\"line\":1,\"character\":14},\"end\":{\"line\":1,\"character\":17}},\"kind\":2}]"
+        let hls = parse_document_highlight_result(raw_hl)
+        assert hls.len() == 2
+        assert s.apply_lsp_event(LspEvent.DocumentHighlightResult { lang: "blood", path: "defs.blood", highlights: move hls })
+        let snap = s.snapshot()
+        let saw_hl_span = false
+        match snap.layout {
+            typo.proto.LayoutView.Leaf(pv) => {
+                for line in pv.lines {
+                    for sp in line.spans {
+                        if sp.kind == .SymbolHighlight && sp.text.contains("Foo") {
+                            saw_hl_span = true
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        assert saw_hl_span
+    }
+}
+
+test "Section 1 LSP snippet tabstops: parse, expand, type replacement, Tab/S-Tab jump, and atomic undo" {
+    provide { std.sys.MemFs } {
+        let parsed = parse_lsp_snippet(r#"add(${1:lhs}, ${2:rhs})$0"#)
+        assert parsed.text == "add(lhs, rhs)"
+        assert parsed.stops.len() == 3
+        assert parsed.stops[0].index == 1
+        assert parsed.stops[1].index == 2
+        assert parsed.stops[2].index == 0
+
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = s.step(typo.proto.ClientEvent.Paste("ad"))
+
+        let items = parse_completion_result(r#"[{"label":"add","kind":3,"insertText":"add(${1:lhs}, ${2:rhs})$0","insertTextFormat":2}]"#)
+        assert items.len() == 1
+        assert items[0].is_snippet
+        assert items[0].raw_snippet == r#"add(${1:lhs}, ${2:rhs})$0"#
+
+        assert s.apply_lsp_event(LspEvent.CompletionResult { lang: "blood", items: move items })
+        // Accept completion with Enter -> expands snippet and selects first tabstop "lhs"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "add(lhs, rhs)"
+        let sel1 = s.layout.panes[s.layout.active_index()].selections.primary_sel()
+        assert sel1.active
+        assert s.buffers[s.active_buffer_index()].rope.slice(sel1.start(), sel1.end())? == "lhs"
+
+        // Type "100" replacing "lhs" -> second tabstop shifts cleanly!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("1")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("0")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("0")))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "add(100, rhs)"
+
+        // Press Tab -> jumps to and selects "rhs"!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        let sel2 = s.layout.panes[s.layout.active_index()].selections.primary_sel()
+        assert sel2.active
+        assert s.buffers[s.active_buffer_index()].rope.slice(sel2.start(), sel2.end())? == "rhs"
+
+        // Type "200" replacing "rhs", then Tab -> jumps to $0 after ')' and exits snippet mode!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("2")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("0")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("0")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "add(100, 200)"
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 13
+    }
+}
+
+test "Section 1 dabbrev word completion fallback on M-/ in non-LSP buffers" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("notes.md", "architecture authentication\nauth")?
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("notes.md")?
+
+        // Move cursor to end of "auth" and press M-/ -> no LSP for markdown, falls back to dabbrev!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch(">")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("/")))
+        let snap = s.snapshot()
+        match snap.completion {
+            .Some(comp) => {
+                assert comp.title.contains("words")
+                assert comp.total_count >= 1
+                assert comp.rows[0].label == "authentication"
+            }
+            .None => assert false
+        }
+
+        // Press Tab to accept "authentication"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Tab)))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "architecture authentication\nauthentication"
+    }
+}

@@ -95,6 +95,15 @@ priv fn dispatch_lsp_command(
             s.message = "Requesting hover..."
         }
         return .Done
+    } else if name == "lsp.signature-help" {
+        if require_buffer_lsp(mut s, bidx, "Signature help requires a file buffer") is .Some((lang, p)) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.ui.sig_help_silent = false
+            s.lsp_outbox.push(LspDocSync.RequestSignatureHelp { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Requesting signature help..."
+        }
+        return .Done
     } else if name == "lsp.complete" {
         if require_buffer_lsp(mut s, bidx, "Completion requires a file buffer") is .Some((lang, p)) {
             flush_lsp_dirty_for_buffer(mut s, bidx, false)
@@ -109,6 +118,64 @@ priv fn dispatch_lsp_command(
             })
             s.lsp_outbox.push(LspDocSync.RequestCompletion { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
             s.message = "Requesting completions..."
+        }
+        return .Done
+    } else if name == "edit.complete-at-point" {
+        if s.config.lsp_enabled {
+            if s.buffers[bidx].path is .Some(p) {
+                let lang = s.buffer_lang(bidx).mode_name
+                if s.config.lsp_for_lang(lang).is_some() {
+                    flush_lsp_dirty_for_buffer(mut s, bidx, false)
+                    let head = sels.primary_sel().head
+                    let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
+                    let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+                    s.ui.pending_comp_req = .Some(PendingCompReq {
+                        buffer_id: active_bid
+                        line: u16_pos.line
+                        prefix_start_byte: pstart
+                        is_auto: false
+                    })
+                    s.lsp_outbox.push(LspDocSync.RequestCompletion { lang: move lang, path: p.clone(), line: u16_pos.line, col_u16: u16_pos.col })
+                    s.message = "Requesting completions..."
+                    return .Done
+                }
+            }
+        }
+        open_dabbrev_completion(mut s)
+        return .Done
+    } else if name == "lsp.type-definition" {
+        if require_buffer_lsp(mut s, bidx, "Goto type definition requires a file buffer") is .Some((lang, p)) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestTypeDefinition { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding type definition..."
+        }
+        return .Done
+    } else if name == "lsp.implementation" {
+        if require_buffer_lsp(mut s, bidx, "Goto implementation requires a file buffer") is .Some((lang, p)) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestImplementation { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding implementation..."
+        }
+        return .Done
+    } else if name == "lsp.declaration" {
+        if require_buffer_lsp(mut s, bidx, "Goto declaration requires a file buffer") is .Some((lang, p)) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.ui.pending_comp_req = .None
+            s.lsp_outbox.push(LspDocSync.RequestDeclaration { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Finding declaration..."
+        }
+        return .Done
+    } else if name == "lsp.document-highlights" {
+        if require_buffer_lsp(mut s, bidx, "Document highlights require a file buffer") is .Some((lang, p)) {
+            flush_lsp_dirty_for_buffer(mut s, bidx, false)
+            let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(sels.primary_sel().head) ?? typo.core.TextPos { line: 0, col: 0 }
+            s.lsp_outbox.push(LspDocSync.RequestDocumentHighlight { lang: move lang, path: move p, line: u16_pos.line, col_u16: u16_pos.col })
+            s.message = "Highlighting symbol occurrences..."
         }
         return .Done
     } else if name == "lsp.rename" {
@@ -892,6 +959,9 @@ priv fn dispatch_edit_and_selection_command(
     } else if name == "edit.shell-insert" {
         open_shell_pipe_prompt(mut s, true)
         return .Done
+    } else if name == "edit.dabbrev-complete" {
+        open_dabbrev_completion(mut s)
+        return .Done
     } else if name == "edit.newline" {
         if jump_compile_error_at_cursor(mut s) {
             return .Done
@@ -899,6 +969,9 @@ priv fn dispatch_edit_and_selection_command(
         run_smart_newline(mut s)
         return .Done
     } else if name == "edit.tab" {
+        if s.ui.snippet.is_some() && step_snippet_tabstop(mut s, 1) {
+            return .Done
+        }
         if has_multiline_selection(s.buffers[bidx].rope, sels) {
             run_indent_lines(mut s, true)
             return .Done
@@ -911,7 +984,21 @@ priv fn dispatch_edit_and_selection_command(
         if try_autopair_backspace(mut s, bidx, pidx) {
             return .Done
         }
+        let prev_prim = sels.primary_sel()
+        let del_lo = if prev_prim.active && prev_prim.start() < prev_prim.end() {
+            prev_prim.start()
+        } else {
+            s.buffers[bidx].rope.prev_grapheme_boundary(prev_prim.head)
+        }
+        let del_hi = if prev_prim.active && prev_prim.start() < prev_prim.end() {
+            prev_prim.end()
+        } else {
+            prev_prim.head
+        }
         s.layout.panes[pidx].selections = s.buffers[bidx].delete_backward(sels) ?? sels
+        if s.ui.snippet.is_some() && del_hi > del_lo {
+            adjust_snippet_for_splice(mut s, s.buffers[bidx].id, del_lo, del_hi, 0)
+        }
         s.message = ""
         return .BufferMutated
     } else if name == "edit.delete-forward" {
@@ -1277,6 +1364,22 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
         handle_pending_op_key(mut s, key)
         return
     }
+    if s.ui.snippet.is_some() {
+        if key == typo.core.KeyEvent.plain(.Escape) {
+            s.ui.snippet = .None
+            s.message = ""
+            return
+        }
+        if key == (typo.core.KeyEvent { code: .Tab, mods: typo.core.KeyMods { shift: true } }) {
+            let _ = step_snippet_tabstop(mut s, -1)
+            return
+        }
+    }
+    if s.ui.signature_help.is_some() && (key == typo.core.KeyEvent.plain(.Escape) || key == typo.core.KeyEvent.ctrl_ch("g")) {
+        s.ui.signature_help = .None
+        s.message = ""
+        return
+    }
 
     if handle_terminal_key(mut s, key) {
         return
@@ -1311,6 +1414,12 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     let pidx = s.layout.active_index()
                     let bidx = s.active_buffer_index()
                     if try_autopair_insert(mut s, bidx, pidx, c) {
+                        if s.ui.snippet.is_some() {
+                            let prim_before = s.layout.panes[pidx].selections.primary_sel()
+                            let pos_before = if prim_before.head > 0 { prim_before.head - 1 } else { 0 }
+                            adjust_snippet_for_splice(mut s, s.buffers[bidx].id, pos_before, pos_before, 2)
+                        }
+                        maybe_auto_trigger_signature_help(mut s, bidx, pidx, c)
                         return
                     }
                     let ch = std.text.from_scalar(c)
@@ -1318,14 +1427,21 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     let bid = s.buffers[bidx].id
                     let active_pid = s.layout.active
                     let sels = s.layout.panes[pidx].selections.clone_sels()
+                    let prev_prim = sels.primary_sel()
+                    let sp_lo = if prev_prim.active { prev_prim.start() } else { prev_prim.head }
+                    let sp_hi = if prev_prim.active { prev_prim.end() } else { prev_prim.head }
                     s.layout.panes[pidx].recenter_phase = 0u8
                     s.layout.panes[pidx].window_line_phase = 0u8
                     clear_pane_ast_stack(mut s, active_pid)
                     s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
+                    if s.ui.snippet.is_some() {
+                        adjust_snippet_for_splice(mut s, bid, sp_lo, sp_hi, ch.len())
+                    }
                     clamp_sibling_panes(mut s, bid, active_pid)
                     s.message = ""
                     mark_buffer_mutated(mut s, bidx)
                     maybe_auto_trigger_completion(mut s, bidx, pidx, c)
+                    maybe_auto_trigger_signature_help(mut s, bidx, pidx, c)
                     ensure_cursor_visible(mut s)
                     return
                 }

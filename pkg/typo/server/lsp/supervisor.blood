@@ -127,6 +127,51 @@ pub fn forward_session_lsp_outbox(
                     })
                 }
             }
+            LspDocSync.RequestTypeDefinition { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestTypeDefinition { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestImplementation { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestImplementation { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestDeclaration { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestDeclaration { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestSignatureHelp { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestSignatureHelp { uri: move uri, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
+            LspDocSync.RequestDocumentHighlight { lang, path, line, col_u16 } => {
+                if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
+                    let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
+                    let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send {
+                        lang: move lang
+                        msg: LspOutgoing.RequestDocumentHighlight { uri: move uri, path: move path, line: line, col_u16: col_u16 }
+                    })
+                }
+            }
             LspDocSync.RequestReferences { lang, path, line, col_u16 } => {
                 if ensure_lang_started(s, lang, workspace_abs, home_dir, mut ensured, to_lsp_tx) {
                     let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
@@ -303,9 +348,14 @@ priv fn is_interactive_lsp_outgoing(msg: LspOutgoing) -> bool {
         LspOutgoing.RawJson(_)
         | LspOutgoing.PullDiagnostics { .. }
         | LspOutgoing.RequestCompletionResolve { .. }
+        | LspOutgoing.RequestDocumentHighlight { .. }
         | LspOutgoing.Shutdown => false
         LspOutgoing.RequestHover { .. }
         | LspOutgoing.RequestDefinition { .. }
+        | LspOutgoing.RequestTypeDefinition { .. }
+        | LspOutgoing.RequestImplementation { .. }
+        | LspOutgoing.RequestDeclaration { .. }
+        | LspOutgoing.RequestSignatureHelp { .. }
         | LspOutgoing.RequestReferences { .. }
         | LspOutgoing.RequestDocumentSymbols { .. }
         | LspOutgoing.RequestWorkspaceSymbols { .. }
@@ -482,6 +532,42 @@ priv fn handle_slot_incoming_frames(
                                     let _ = events_tx.try_send(LspEvent.DefinitionResult {
                                         lang: slot.lang.clone()
                                         locations: move locs
+                                    })
+                                }
+                                LspRequestKind.TypeDefinition => {
+                                    let locs = parse_locations_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.TypeDefinitionResult {
+                                        lang: slot.lang.clone()
+                                        locations: move locs
+                                    })
+                                }
+                                LspRequestKind.Implementation => {
+                                    let locs = parse_locations_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.ImplementationResult {
+                                        lang: slot.lang.clone()
+                                        locations: move locs
+                                    })
+                                }
+                                LspRequestKind.Declaration => {
+                                    let locs = parse_locations_result(result_json, slot.workspace_abs)
+                                    let _ = events_tx.try_send(LspEvent.DeclarationResult {
+                                        lang: slot.lang.clone()
+                                        locations: move locs
+                                    })
+                                }
+                                LspRequestKind.SignatureHelp => {
+                                    let help = parse_signature_help_result(result_json)
+                                    let _ = events_tx.try_send(LspEvent.SignatureHelpResult {
+                                        lang: slot.lang.clone()
+                                        help: move help
+                                    })
+                                }
+                                LspRequestKind.DocumentHighlight => {
+                                    let hls = parse_document_highlight_result(result_json)
+                                    let _ = events_tx.try_send(LspEvent.DocumentHighlightResult {
+                                        lang: slot.lang.clone()
+                                        path: move preq.context
+                                        highlights: move hls
                                     })
                                 }
                                 LspRequestKind.References => {
