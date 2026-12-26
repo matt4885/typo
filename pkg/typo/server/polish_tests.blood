@@ -940,3 +940,34 @@ tab = ">"
         }
     }
 }
+
+test "min_gutter_width configures line-number gutter width and validates bounds" {
+    let cfg = parse_config_toml("[editor]\nmin_gutter_width = 2\n")?
+    assert cfg.min_gutter_width == 2
+
+    provide { std.sys.MemFs } {
+        let s = Session.new_with_config(move cfg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 10 })
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv) {
+            assert pv.gutter_width == 2
+        } else {
+            assert false
+        }
+
+        // Update via M-x set.min-gutter-width -> 6
+        let fp0 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.min-gutter-width")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        polish_type_ascii(mut s, "6")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.min_gutter_width == 6
+        assert s.shared_fingerprint() != fp0
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv2) {
+            assert pv2.gutter_width == 6
+        } else {
+            assert false
+        }
+    }
+}

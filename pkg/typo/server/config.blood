@@ -62,6 +62,7 @@ pub struct EditorConfig {
     pub scrolloff: u64 = 3
     pub line_numbers: typo.proto.LineNumbers = .Absolute
     pub invalid_line_numbers: Option<str> = .None
+    pub min_gutter_width: u64 = 4
     pub tab_bar: typo.proto.TabBarMode = .Multiple
     pub invalid_tab_bar: Option<str> = .None
     pub pane_headers: typo.proto.PaneHeadersMode = .Split
@@ -391,6 +392,8 @@ use_tabs = false
 scrolloff = 3
 # Line numbers: "absolute" | "relative" | "none"
 line_numbers = "absolute"
+# Minimum digit columns reserved for line numbers (1..10):
+min_gutter_width = 4
 # Top buffer tab bar visibility: "multiple" | "always" | "never"
 tab_bar = "multiple"
 # Pane title header bars: "split" | "always" | "never"
@@ -529,6 +532,11 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 .None => {
                     base.invalid_line_numbers = .Some(ln.clone())
                 }
+            }
+        }
+        if ed.get_int("min_gutter_width") is .Some(mgw) {
+            if mgw >= 1 && mgw <= 10 {
+                base.min_gutter_width = mgw.to_u64()
             }
         }
         if ed.get_str("tab_bar") is .Some(tb) {

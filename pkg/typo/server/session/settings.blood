@@ -62,6 +62,8 @@ priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<st
         .Some(format_on_off(cfg.soft_wrap_at_fill_column))
     } else if cmd_name == "set.line-numbers" {
         .Some(format_line_numbers_mode(cfg.line_numbers))
+    } else if cmd_name == "set.min-gutter-width" {
+        .Some("${cfg.min_gutter_width}")
     } else if cmd_name == "set.cursorline" {
         .Some(format_on_off(cfg.cursorline))
     } else if cmd_name == "set.match-brackets" {
@@ -171,6 +173,16 @@ priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
         values: "absolute | relative | none"
         action: "Press Ret to cycle"
         doc: "Controls gutter line numbers: absolute, hybrid relative, or hidden."
+    })
+    push_setting_candidate(mut out, SettingEntrySpec {
+        title: "Minimum gutter width"
+        toml_key: "min_gutter_width"
+        category: "Appearance"
+        current: "${cfg.min_gutter_width}"
+        default_val: "4"
+        values: "1..10"
+        action: "Press Ret to enter width"
+        doc: "Minimum digit columns reserved for line numbers in the gutter."
     })
     push_setting_candidate(mut out, SettingEntrySpec {
         title: "Tab bar visibility"
@@ -876,6 +888,8 @@ priv fn open_setting_prompt(mut s: Session, key: str) {
         ("Scrolloff margin (0-20): ", "${s.config.scrolloff}")
     } else if key == "scroll_lines" {
         ("Mouse scroll lines (1-20): ", "${s.config.scroll_lines}")
+    } else if key == "min_gutter_width" {
+        ("Minimum gutter width (1-10): ", "${s.config.min_gutter_width}")
     } else if key == "auto_complete_min_chars" {
         ("Auto-complete min chars (0-16): ", "${s.config.auto_complete_min_chars}")
     } else if key == "compile_command" {
@@ -984,6 +998,19 @@ priv fn apply_setting_prompt_value(mut s: Session, key: str, raw: str) {
                 }
             }
             .None => s.message = "Invalid scroll lines: ${raw}"
+        }
+    } else if key == "min_gutter_width" {
+        match parse_setting_u64(raw) {
+            .Some(v) => {
+                if v >= 1 && v <= 10 {
+                    s.config.min_gutter_width = v
+                    ensure_cursor_visible(mut s)
+                    s.message = "Minimum gutter width: ${v} (session only)"
+                } else {
+                    s.message = "Minimum gutter width must be between 1 and 10"
+                }
+            }
+            .None => s.message = "Invalid gutter width: ${raw}"
         }
     } else if key == "auto_complete_min_chars" {
         match parse_setting_u64(raw) {
@@ -1115,6 +1142,9 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         return .Done
     } else if name == "set.line-numbers" {
         let _ = toggle_or_cycle_setting(mut s, "line_numbers")
+        return .Done
+    } else if name == "set.min-gutter-width" {
+        open_setting_prompt(mut s, "min_gutter_width")
         return .Done
     } else if name == "set.cursorline" {
         let _ = toggle_or_cycle_setting(mut s, "cursorline")

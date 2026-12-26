@@ -451,6 +451,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         + (if s.config.insert_final_newline { 1073741789 } else { 0 })
         + s.config.ruler_column * 353
         + s.config.tab_width * 409
+        + s.config.min_gutter_width * 413
         + s.config.soft_wrap_indicator.len() * 419
         + (if !s.config.soft_wrap_indicator.is_empty() { s.config.soft_wrap_indicator.byte(0).to_u64() * 421 } else { 0 })
         + s.config.whitespace_space.len() * 431
