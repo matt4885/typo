@@ -54,7 +54,7 @@ install -m 755 ./typo ~/.local/bin/typo
 
 ### Build from Source
 
-Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.23+`) and Clang 16+ (Linux x86_64/ARM64 or macOS 15+ Apple Silicon):
+Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.24+`) and Clang 16+ (Linux x86_64/ARM64 or macOS 15+ Apple Silicon):
 
 ```sh
 # Install Blood (if not already installed)

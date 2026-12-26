@@ -127,7 +127,7 @@ priv fn run_live_tui(initial_files: Vec<str>, read_stdin: bool, move extensions:
     }
 
     let ws = h.size()
-    let ui = new_tui_client_state(ws, caps, config, "")
+    let ui = new_tui_client_state(ws, move caps, config, "")
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
 

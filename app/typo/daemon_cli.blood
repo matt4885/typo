@@ -224,7 +224,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
     }
 
     let ws = h.size()
-    let ui = new_tui_client_state(ws, caps, config, session_name)
+    let ui = new_tui_client_state(ws, move caps, config, session_name)
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
     let waker = wch.waker()

@@ -89,6 +89,8 @@ All notable changes to Typo are documented in this file.
   - **Bookmarks & Named Registers (`C-x r` submenu)**: classic Emacs registers modernized with floating Helix previews — `C-x r Space`/`m` (bookmark point), `C-x r j` (jump to bookmark, pushing onto `M-,` jump-back stack and showing all saved bookmarks live in the floating hint popup), `C-x r s` (copy region/line to named text register), `C-x r i` (multi-cursor atomic insert from register), and `C-x r l` (floating two-pane **Bookmarks & Registers Picker** with live preview).
 
 ### Changed
+- **Blood `0.0.24` Toolchain & Dependency Upgrade (`package.lock`, `app/typo/tui_loop.blood`, `app/typo/daemon_cli.blood`, `app/typo/standalone.blood`, `README.md`)**:
+  - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.23` to `v0.0.24`, and updated `new_tui_client_state` (and its standalone/daemon call sites) to take `move caps: terminal.Caps` for Blood `0.0.24`'s stricter ownership checks.
 - **Blood `0.0.23` Toolchain & Dependency Upgrade (`package.lock`, `pkg/typo/server/term.blood`)**:
   - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.22` to `v0.0.23`, and updated `default_pty_env` for `pty.EnvPolicy.Overlay { set: ... }`.
 - **Blood Lint & Dead-Code Cleanup (`typo.core`, `typo.proto`, `typo.std`, `typo.server`, `typo.tui`, `AGENTS.md`)**:

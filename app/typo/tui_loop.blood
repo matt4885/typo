@@ -28,7 +28,7 @@ priv fn default_tui_run_config(title: str, mouse: bool) -> tui.RunConfig {
 
 priv fn new_tui_client_state(
     ws: terminal.Winsize,
-    caps: terminal.Caps,
+    move caps: terminal.Caps,
     config: tui.RunConfig,
     session_tag: str,
 ) -> TuiClientState {
@@ -37,7 +37,7 @@ priv fn new_tui_client_state(
     let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
     rt.note_host_size(ws)
     TuiClientState {
-        caps: caps
+        caps: move caps
         rt: move rt
         hit_map: typo.tui.PaneHitMap.new()
         mouse: typo.tui.MouseTracker.new()
