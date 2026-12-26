@@ -1266,6 +1266,8 @@ priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sy
             s.ui.hover = .None
             s.diagnostics.clear()
             s.lsp_active_lang = ""
+            s.lsp_ready_langs.clear()
+            s.lsp_resolve_langs.clear()
             s.message = "LSP disabled"
         } else {
             let i: u64 = 0

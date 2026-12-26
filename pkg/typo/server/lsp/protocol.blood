@@ -127,7 +127,7 @@ pub enum LspFrameDecode {
 }
 
 pub enum LspIncoming {
-    InitializeResult { server_name: str, supports_pull_diagnostics: bool }
+    InitializeResult { server_name: str, supports_pull_diagnostics: bool, supports_completion_resolve: bool = false }
     PublishDiagnostics { uri: str, diagnostics: Vec<Diagnostic> }
     ServerRequest { id_json: str, method: str, params_json: str }
     Response { id: u64, result_json: str }
@@ -200,7 +200,7 @@ pub enum LspOutgoing {
 
 /// Events pushed from the background `run_lsp_actor` task back to the UI / Session loop.
 pub enum LspEvent {
-    Ready { lang: str, server_name: str }
+    Ready { lang: str, server_name: str, supports_completion_resolve: bool = false }
     Diagnostics { lang: str, uri: str, path: str, diagnostics: Vec<Diagnostic> }
     HoverResult { lang: str, markdown: Option<str> }
     DefinitionResult { lang: str, locations: Vec<LspLocation> }

@@ -512,16 +512,24 @@ priv fn move_completion_selection(mut comp: CompletionState, delta: i64) {
     }
 }
 
+priv fn can_resolve_completion(s: Session, lang: str) -> bool {
+    !s.lsp_ready_langs.contains(lang) || s.lsp_resolve_langs.contains(lang)
+}
+
 priv fn request_resolve_for_selected_completion(mut s: Session) {
     if std.mem.take(mut s.ui.completion) is .Some(comp) {
         if comp.selected < comp.filtered.len() {
             let idx = comp.filtered[comp.selected].index
             if !comp.items[idx].resolved && !comp.items[idx].raw_json.is_empty() {
                 comp.items[idx].resolved = true
-                s.lsp_outbox.push(LspDocSync.RequestCompletionResolve {
-                    lang: comp.lang.clone()
-                    raw_item_json: comp.items[idx].raw_json.clone()
-                })
+                if can_resolve_completion(s, comp.lang) {
+                    s.lsp_outbox.push(LspDocSync.RequestCompletionResolve {
+                        lang: comp.lang.clone()
+                        raw_item_json: comp.items[idx].raw_json.clone()
+                    })
+                } else {
+                    comp.items[idx].raw_json = ""
+                }
             }
         }
         s.ui.completion = .Some(move comp)
@@ -692,7 +700,7 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
         let md = format_completion_doc_markdown(comp.lang, sel_item.detail, sel_item.documentation, wrap_cols)
         if !md.is_empty() {
             .Some(build_markdown_hover_overlay(doc_title, md, 14, s.config.tab_width))
-        } else if !sel_item.raw_json.is_empty() {
+        } else if !sel_item.raw_json.is_empty() && can_resolve_completion(s, comp.lang) {
             let loading_spans: Vec<typo.proto.StyledSpan> = []
             loading_spans.push(typo.proto.StyledSpan {
                 text: "Loading documentation..."

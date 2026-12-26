@@ -1511,22 +1511,36 @@ priv fn format_buffer_stats(rope: typo.core.Rope) -> str {
     }
 }
 
-priv fn build_lsp_status(s: Session) -> str {
+priv fn build_lsp_status(s: Session, active_bidx: u64) -> str {
+    let active_lang = s.buffer_lang(active_bidx).mode_name
+    let active_path: Option<str> = if active_bidx < s.buffers.len() {
+        match s.buffers[active_bidx].path {
+            .Some(p) => .Some(normalize_file_path(p))
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    let has_ready_for_buf = s.lsp_ready_langs.contains(active_lang)
+        || (s.lsp_ready_langs.is_empty() && !s.lsp_active_lang.is_empty() && s.lsp_active_lang == active_lang)
+
     let errors: u64 = 0
     let warnings: u64 = 0
-    s.diagnostics.for_each { _, list =>
-        for d in list {
-            if d.severity == .Error {
-                errors = errors + 1
-            } else if d.severity == .Warning {
-                warnings = warnings + 1
+    if active_path is .Some(ap) {
+        if s.diagnostics.get_view(ap) is .Some(list) {
+            for d in list.view_of() {
+                if d.severity == .Error {
+                    errors = errors + 1
+                } else if d.severity == .Warning {
+                    warnings = warnings + 1
+                }
             }
         }
     }
-    if s.lsp_active_lang.is_empty() && errors == 0 && warnings == 0 {
+    if !has_ready_for_buf && errors == 0 && warnings == 0 {
         return ""
     }
-    let tag = if s.lsp_active_lang.is_empty() { "lsp" } else { "lsp:${s.lsp_active_lang}" }
+    let tag = if has_ready_for_buf { "lsp:${active_lang}" } else { "lsp" }
     if errors > 0 || warnings > 0 {
         "${tag} E:${errors} W:${warnings}"
     } else {
@@ -1702,7 +1716,7 @@ pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
             dirty: active_buf.is_dirty()
             mode_name: final_mode_label
             git_branch: if s.config.status_git_branch { s.git_ctx.branch.clone() } else { "" }
-            lsp_status: if s.config.status_lsp { build_lsp_status(s) } else { "" }
+            lsp_status: if s.config.status_lsp { build_lsp_status(s, active_bidx) } else { "" }
             line_ending: if s.config.status_eol { detect_buffer_eol_label(active_buf.rope, active_eff.default_line_ending) } else { "" }
             file_stats: if s.config.status_file_stats { format_buffer_stats(active_buf.rope) } else { "" }
             cursor: typo.core.TextPos { line: status_line, col: status_col }

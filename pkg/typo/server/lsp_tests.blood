@@ -91,7 +91,7 @@ test "live blood lsp integration: initialize, live publishDiagnostics, and clean
 
             let ev = from_lsp.recv()?
             match ev {
-                LspEvent.Ready { lang, server_name: _ } => assert lang == "blood"
+                LspEvent.Ready { lang, .. } => assert lang == "blood"
                 _ => assert false
             }
 

@@ -185,3 +185,59 @@ test "Section 1 dabbrev word completion fallback on M-/ in non-LSP buffers" {
         assert s.buffers[s.active_buffer_index()].rope.to_str() == "architecture authentication\nauthentication"
     }
 }
+
+test "LSP resolveProvider capability prevents stuck Loading documentation and statusline tracks LSP per buffer language" {
+    provide { std.sys.MemFs } {
+        // Parse InitializeResult with and without resolveProvider
+        let init_no_res = parse_lsp_incoming("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"clangd\"},\"capabilities\":{\"completionProvider\":{}}}}", "/ws")
+        match move init_no_res {
+            LspIncoming.InitializeResult { server_name, supports_pull_diagnostics: _, supports_completion_resolve } => {
+                assert server_name == "clangd"
+                assert !supports_completion_resolve
+            }
+            _ => assert false
+        }
+        let init_with_res = parse_lsp_incoming("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"tsserver\"},\"capabilities\":{\"completionProvider\":{\"resolveProvider\":true}}}}", "/ws")
+        match move init_with_res {
+            LspIncoming.InitializeResult { server_name, supports_pull_diagnostics: _, supports_completion_resolve } => {
+                assert server_name == "tsserver"
+                assert supports_completion_resolve
+            }
+            _ => assert false
+        }
+
+        std.sys.write_text("demo.blood", "fn hi() {}\n")?
+        std.sys.write_text("main.c", "#include <stdlib\n")?
+
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("demo.blood")?
+        let _ = s.apply_lsp_event(LspEvent.Ready { lang: "blood", server_name: "blood-lsp", supports_completion_resolve: false })
+        assert s.snapshot().status.lsp_status == "lsp:blood"
+
+        // Opening main.c while only blood LSP is ready must NOT show [lsp:blood] on main.c!
+        s.open_file("main.c")?
+        assert s.snapshot().status.lsp_status == ""
+
+        // Once clangd reports ready (without resolveProvider), main.c shows [lsp:c/c++]
+        let _ = s.apply_lsp_event(LspEvent.Ready { lang: "c/c++", server_name: "clangd", supports_completion_resolve: false })
+        assert s.snapshot().status.lsp_status == "lsp:c/c++"
+        let _ = s.drain_lsp_outbox()
+
+        // Completion items without docs from clangd must NOT show "Loading documentation..." and must NOT send RequestCompletionResolve
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let items = parse_completion_result("[{\"label\":\"stdlib.h>\",\"kind\":17}]")
+        assert s.apply_lsp_event(LspEvent.CompletionResult { lang: "c/c++", items: move items })
+        let snap = s.snapshot()
+        match snap.completion {
+            .Some(comp) => assert comp.doc.is_none()
+            .None => assert false
+        }
+        assert s.drain_lsp_outbox().is_empty()
+
+        // Switching back to demo.blood shows [lsp:blood] again!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Escape)))
+        s.open_file("demo.blood")?
+        assert s.snapshot().status.lsp_status == "lsp:blood"
+    }
+}

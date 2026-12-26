@@ -115,6 +115,7 @@ pub fn parse_lsp_incoming(body: str, workspace_abs: str) -> LspIncoming {
         if id == 1 {
             let server_name = "lsp"
             let pull_diag = false
+            let comp_resolve = false
             if root.get_view("result") is .Some(resv) {
                 if resv.get_view("serverInfo") is .Some(siv) {
                     if siv.get_view("name") is .Some(nv) {
@@ -127,9 +128,18 @@ pub fn parse_lsp_incoming(body: str, workspace_abs: str) -> LspIncoming {
                             pull_diag = true
                         }
                     }
+                    if capv.get_view("completionProvider") is .Some(cpv) {
+                        if cpv.get_view("resolveProvider") is .Some(rpv) {
+                            comp_resolve = rpv.as_bool() ?? false
+                        }
+                    }
                 }
             }
-            return .InitializeResult { server_name: move server_name, supports_pull_diagnostics: pull_diag }
+            return .InitializeResult {
+                server_name: move server_name
+                supports_pull_diagnostics: pull_diag
+                supports_completion_resolve: comp_resolve
+            }
         }
         if root.get_view("result") is .Some(resv) {
             return .Response { id: id, result_json: resv.encode() }

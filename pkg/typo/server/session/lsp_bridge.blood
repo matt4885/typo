@@ -412,10 +412,16 @@ priv fn build_signature_help_overlay(help: LspSignatureHelp) -> Option<typo.prot
 /// Apply an asynchronous `LspEvent` delivered by the background LSP actor.
 pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs { std.sys.Fs } {
     match move ev {
-        LspEvent.Ready { lang, server_name } => {
+        LspEvent.Ready { lang, server_name, supports_completion_resolve } => {
+            let _ = s.lsp_ready_langs.insert(lang.clone())
+            if supports_completion_resolve {
+                let _ = s.lsp_resolve_langs.insert(lang.clone())
+            } else {
+                let _ = s.lsp_resolve_langs.remove(lang)
+            }
             s.lsp_active_lang = lang.clone()
             s.sync_open_buffers_to_lsp(lang)
-            log_message(mut s, "LSP ready: ${server_name} (${s.lsp_active_lang})")
+            log_message(mut s, "LSP ready: ${server_name} (${lang})")
             s.rev = typo.core.Revision.next(s.rev)
             true
         }
@@ -587,6 +593,14 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
 
                 if !stale_auto {
                     let prefix = if head > pstart { s.buffers[bidx].rope.slice(pstart, head) ?? "" } else { "" }
+                    if !can_resolve_completion(s, lang) {
+                        let k: u64 = 0
+                        while k < items.len() {
+                            items[k].raw_json = ""
+                            items[k].resolved = true
+                            k = k + 1
+                        }
+                    }
                     let comp = CompletionState {
                         lang: move lang
                         buffer_id: bid
@@ -619,20 +633,31 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
         LspEvent.CompletionResolved { lang: _, label, detail, documentation } => {
             let updated = false
             if std.mem.take(mut s.ui.completion) is .Some(comp) {
-                let i: u64 = 0
-                while i < comp.items.len() {
-                    if comp.items[i].label == label {
-                        if !detail.is_empty() {
-                            comp.items[i].detail = detail.clone()
+                if label.is_empty() {
+                    if comp.selected < comp.filtered.len() {
+                        let sel_i = comp.filtered[comp.selected].index
+                        if !comp.items[sel_i].raw_json.is_empty() {
+                            comp.items[sel_i].raw_json = ""
+                            comp.items[sel_i].resolved = true
+                            updated = true
                         }
-                        if !documentation.is_empty() {
-                            comp.items[i].documentation = documentation.clone()
-                        }
-                        comp.items[i].raw_json = ""
-                        comp.items[i].resolved = true
-                        updated = true
                     }
-                    i = i + 1
+                } else {
+                    let i: u64 = 0
+                    while i < comp.items.len() {
+                        if comp.items[i].label == label {
+                            if !detail.is_empty() {
+                                comp.items[i].detail = detail.clone()
+                            }
+                            if !documentation.is_empty() {
+                                comp.items[i].documentation = documentation.clone()
+                            }
+                            comp.items[i].raw_json = ""
+                            comp.items[i].resolved = true
+                            updated = true
+                        }
+                        i = i + 1
+                    }
                 }
                 s.ui.completion = .Some(move comp)
             }
@@ -742,8 +767,15 @@ pub fn Session.apply_lsp_event(mut s: Session, move ev: LspEvent) -> bool needs 
             true
         }
         LspEvent.Exited { lang, reason } => {
+            let _ = s.lsp_ready_langs.remove(lang)
+            let _ = s.lsp_resolve_langs.remove(lang)
             if s.lsp_active_lang == lang {
-                s.lsp_active_lang = ""
+                let next_active = ""
+                for rem in s.lsp_ready_langs.items_view() {
+                    next_active = rem.clone()
+                    break
+                }
+                s.lsp_active_lang = move next_active
             }
             s.ui.pending_comp_req = .None
             let _ = flush_pending_format_saves_for_lang(mut s, lang)

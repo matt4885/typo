@@ -300,6 +300,7 @@ priv struct LiveLspSlot {
     child: std.sys.IoChild
     initialized: bool
     supports_pull: bool
+    supports_completion_resolve: bool
     next_req_id: u64
     pending_outbound: Vec<LspOutgoing>
     pending_reqs: Map<u64, PendingLspReq>
@@ -314,6 +315,7 @@ priv fn abort_lsp_slot(move slot: LiveLspSlot) needs { std.sys.Process } {
         child,
         initialized: _,
         supports_pull: _,
+        supports_completion_resolve: _,
         next_req_id: _,
         pending_outbound: _,
         pending_reqs: _,
@@ -435,6 +437,7 @@ priv fn spawn_lsp_slot(
         child: move child
         initialized: false
         supports_pull: false
+        supports_completion_resolve: false
         next_req_id: 2
         pending_outbound: []
         pending_reqs: Map.new<u64, PendingLspReq>()
@@ -459,9 +462,10 @@ priv fn handle_slot_incoming_frames(
             LspFrameDecode.Message { body, consumed } => {
                 consume_lsp_prefix(mut slot.rx, consumed)
                 match parse_lsp_incoming(body, slot.workspace_abs) {
-                    LspIncoming.InitializeResult { server_name, supports_pull_diagnostics } => {
+                    LspIncoming.InitializeResult { server_name, supports_pull_diagnostics, supports_completion_resolve } => {
                         slot.initialized = true
                         slot.supports_pull = supports_pull_diagnostics
+                        slot.supports_completion_resolve = supports_completion_resolve
                         let _ = write_lsp_framed(mut slot.child, build_initialized_json())
                         let queued_list = std.mem.take(mut slot.pending_outbound)
                         for queued in move queued_list {
@@ -476,6 +480,7 @@ priv fn handle_slot_incoming_frames(
                         let _ = events_tx.try_send(LspEvent.Ready {
                             lang: slot.lang.clone()
                             server_name: move server_name
+                            supports_completion_resolve: supports_completion_resolve
                         })
                         on_wake()
                     }
@@ -637,12 +642,20 @@ priv fn handle_slot_incoming_frames(
                         }
                     }
                     LspIncoming.ErrorResponse { id, message } => {
-                        let _ = slot.pending_reqs.remove(id)
+                        let failed_req = slot.pending_reqs.remove(id)
                         if id == 1 {
                             let _ = events_tx.try_send(LspEvent.Exited { lang: slot.lang.clone(), reason: move message })
                             on_wake()
                             keep_alive = false
                             break
+                        } else if failed_req is .Some(PendingLspReq { kind: LspRequestKind.CompletionResolve, .. }) {
+                            let _ = events_tx.try_send(LspEvent.CompletionResolved {
+                                lang: slot.lang.clone()
+                                label: ""
+                                detail: ""
+                                documentation: ""
+                            })
+                            on_wake()
                         } else {
                             let _ = events_tx.try_send(LspEvent.RequestError { lang: slot.lang.clone(), message: move message })
                             on_wake()
@@ -737,6 +750,11 @@ pub fn run_lsp_supervisor(
                                 continue
                             }
                             let _ = queued_pulls.insert(move dedup_key)
+                        }
+                        if msg is LspOutgoing.RequestCompletionResolve { .. } {
+                            if !slots[si].supports_completion_resolve {
+                                continue
+                            }
                         }
                         if slots[si].initialized {
                             let ok = dispatch_outgoing_after_init(

@@ -201,6 +201,8 @@ pub struct Session {
     pub ast_ctx: AstContext
     pub diagnostics: Map<str, Vec<Diagnostic>>
     pub lsp_active_lang: str
+    pub lsp_ready_langs: Set<str>
+    pub lsp_resolve_langs: Set<str>
     pub lsp_outbox: Vec<LspDocSync>
     pub debounce_enabled: bool = false
     pub async_picker_enabled: bool = false
@@ -290,6 +292,8 @@ pub fn Session.new_with_config_and_extensions(
         ast_ctx: AstContext.new()
         diagnostics: Map.new<str, Vec<Diagnostic>>()
         lsp_active_lang: ""
+        lsp_ready_langs: Set.new<str>()
+        lsp_resolve_langs: Set.new<str>()
         lsp_outbox: []
         debounce_enabled: false
         async_picker_enabled: false
