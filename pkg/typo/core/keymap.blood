@@ -545,6 +545,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     km.bind(KeyEvent.ctrl_ch("s"), "search.forward", "Search forward")
     km.bind(KeyEvent.ctrl_ch("r"), "search.backward", "Search backward")
     km.bind(KeyEvent.ctrl_ch("g"), "editor.quit-action", "Cancel / quit mode")
+    km.bind(KeyEvent.ctrl_ch("u"), "editor.universal-argument", "Universal argument")
 
     // Nested C-x p Project, Compile & Terminal submenu
     let cxp = std.OrderedMap.new<KeyEvent, KeyBinding>()

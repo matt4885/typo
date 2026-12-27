@@ -1242,8 +1242,286 @@ priv fn dispatch_lifecycle_command(
     .NotHandled
 }
 
+priv const MAX_PREFIX_ARG: i64 = 10000
+
+priv fn format_prefix_arg_msg(pa: PrefixArgState) -> str {
+    let eff = if pa.has_digits {
+        if pa.negative { -pa.value } else { pa.value }
+    } else if pa.negative {
+        -1i64
+    } else {
+        pa.value
+    }
+    if pa.via_cu {
+        "C-u (${eff})-"
+    } else {
+        "M-${eff}-"
+    }
+}
+
+priv fn effective_prefix_count(pa: PrefixArgState) -> i64 {
+    let raw = if pa.has_digits {
+        if pa.negative { -pa.value } else { pa.value }
+    } else if pa.negative {
+        -1i64
+    } else {
+        pa.value
+    }
+    if raw > MAX_PREFIX_ARG {
+        MAX_PREFIX_ARG
+    } else if raw < -MAX_PREFIX_ARG {
+        -MAX_PREFIX_ARG
+    } else {
+        raw
+    }
+}
+
+priv fn apply_universal_argument(mut s: Session) {
+    match s.ui.prefix_arg {
+        .None => {
+            let pa = PrefixArgState {
+                value: 4
+                has_digits: false
+                negative: false
+                via_cu: true
+                accepting_plain_digits: true
+            }
+            s.message = format_prefix_arg_msg(pa)
+            s.ui.prefix_arg = .Some(pa)
+        }
+        .Some(prev) => {
+            if !prev.has_digits && prev.via_cu {
+                let next_val = if prev.value * 4 > MAX_PREFIX_ARG { MAX_PREFIX_ARG } else { prev.value * 4 }
+                let pa = PrefixArgState {
+                    value: next_val
+                    has_digits: false
+                    negative: prev.negative
+                    via_cu: true
+                    accepting_plain_digits: true
+                }
+                s.message = format_prefix_arg_msg(pa)
+                s.ui.prefix_arg = .Some(pa)
+            } else {
+                // C-u after digits ends digit collection so the next typed digit self-inserts N times
+                let pa = PrefixArgState {
+                    value: prev.value
+                    has_digits: prev.has_digits
+                    negative: prev.negative
+                    via_cu: prev.via_cu
+                    accepting_plain_digits: false
+                }
+                s.message = "${format_prefix_arg_msg(pa)} (insert/cmd)"
+                s.ui.prefix_arg = .Some(pa)
+            }
+        }
+    }
+}
+
+/// Handle `M-0..9`, `M--`, and post-`C-u` digits/minus before global keymap resolution.
+/// Returns `true` if the key was consumed as part of building a numeric prefix argument.
+priv fn handle_prefix_arg_key(mut s: Session, key: typo.core.KeyEvent) -> bool {
+    if !s.pending_keys.is_empty() {
+        return false
+    }
+    // M-0..M-9 (or M--) starts or extends a numeric prefix argument
+    if key.mods.meta && !key.mods.ctrl && !key.mods.super_key {
+        if key.code is typo.core.KeyCode.Char(c) {
+            if c >= 48u32 && c <= 57u32 {
+                let d = (c - 48u32).to_i64()
+                let next_pa = match s.ui.prefix_arg {
+                    .Some(prev) => {
+                        let base = if prev.has_digits { prev.value } else { 0i64 }
+                        let nv = base * 10i64 + d
+                        let capped = if nv > MAX_PREFIX_ARG { MAX_PREFIX_ARG } else { nv }
+                        PrefixArgState {
+                            value: capped
+                            has_digits: true
+                            negative: prev.negative
+                            via_cu: prev.via_cu
+                            accepting_plain_digits: prev.via_cu
+                        }
+                    }
+                    .None => PrefixArgState {
+                        value: d
+                        has_digits: true
+                        negative: false
+                        via_cu: false
+                        accepting_plain_digits: false
+                    }
+                }
+                s.message = format_prefix_arg_msg(next_pa)
+                s.ui.prefix_arg = .Some(next_pa)
+                return true
+            } else if c == 45u32 {
+                // M-- toggles negative prefix argument when no digits entered yet
+                let can_neg = match s.ui.prefix_arg {
+                    .None => true
+                    .Some(prev) => !prev.has_digits
+                }
+                if can_neg {
+                    let pa = PrefixArgState {
+                        value: 1
+                        has_digits: false
+                        negative: true
+                        via_cu: false
+                        accepting_plain_digits: false
+                    }
+                    s.message = format_prefix_arg_msg(pa)
+                    s.ui.prefix_arg = .Some(pa)
+                    return true
+                }
+            }
+        }
+    }
+
+    // Plain digits / '-' immediately following C-u
+    if s.ui.prefix_arg is .Some(prev) {
+        if prev.accepting_plain_digits && !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+            if key.code is typo.core.KeyCode.Char(c) {
+                if c >= 48u32 && c <= 57u32 {
+                    let d = (c - 48u32).to_i64()
+                    let base = if prev.has_digits { prev.value } else { 0i64 }
+                    let nv = base * 10i64 + d
+                    let capped = if nv > MAX_PREFIX_ARG { MAX_PREFIX_ARG } else { nv }
+                    let next_pa = PrefixArgState {
+                        value: capped
+                        has_digits: true
+                        negative: prev.negative
+                        via_cu: true
+                        accepting_plain_digits: true
+                    }
+                    s.message = format_prefix_arg_msg(next_pa)
+                    s.ui.prefix_arg = .Some(next_pa)
+                    return true
+                } else if c == 45u32 && !prev.has_digits && !prev.negative {
+                    let next_pa = PrefixArgState {
+                        value: 1
+                        has_digits: false
+                        negative: true
+                        via_cu: true
+                        accepting_plain_digits: true
+                    }
+                    s.message = format_prefix_arg_msg(next_pa)
+                    s.ui.prefix_arg = .Some(next_pa)
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn is_repeatable_command(name: str) -> bool {
+    name.starts_with("cursor.")
+        || name.starts_with("selection.extend-")
+        || name == "edit.newline"
+        || name == "edit.tab"
+        || name == "edit.delete-backward"
+        || name == "edit.delete-forward"
+        || name == "edit.kill-word-forward"
+        || name == "edit.kill-word-backward"
+        || name == "edit.kill-line"
+        || name == "edit.open-line"
+        || name == "edit.duplicate-line"
+        || name == "edit.move-lines-up"
+        || name == "edit.move-lines-down"
+        || name == "edit.indent-region"
+        || name == "edit.dedent-region"
+        || name == "edit.join-line"
+        || name == "edit.transpose-chars"
+        || name == "edit.downcase-word"
+        || name == "edit.upcase-word"
+        || name == "edit.capitalize-word"
+        || name == "edit.undo"
+        || name == "edit.redo"
+        || name == "edit.yank"
+        || name == "macro.call-last"
+        || name == "window.enlarge-horizontal"
+        || name == "window.shrink-horizontal"
+        || name == "window.enlarge-vertical"
+        || name == "window.shrink-vertical"
+        || name == "window.other"
+        || name == "buffer.next"
+        || name == "buffer.prev"
+        || name == "ast.expand-selection"
+        || name == "ast.shrink-selection"
+        || name == "ast.next-definition"
+        || name == "ast.prev-definition"
+        || name == "ast.next-sibling"
+        || name == "ast.prev-sibling"
+        || name == "git.next-hunk"
+        || name == "git.prev-hunk"
+        || name == "lsp.next-diagnostic"
+        || name == "lsp.prev-diagnostic"
+        || name == "compile.next-error"
+        || name == "compile.prev-error"
+}
+
+priv fn opposite_directional_command(name: str) -> str {
+    if name == "cursor.char-forward" { "cursor.char-backward" }
+    else if name == "cursor.char-backward" { "cursor.char-forward" }
+    else if name == "cursor.line-down" { "cursor.line-up" }
+    else if name == "cursor.line-up" { "cursor.line-down" }
+    else if name == "cursor.word-forward" { "cursor.word-backward" }
+    else if name == "cursor.word-backward" { "cursor.word-forward" }
+    else if name == "cursor.page-down" { "cursor.page-up" }
+    else if name == "cursor.page-up" { "cursor.page-down" }
+    else if name == "cursor.sentence-forward" { "cursor.sentence-backward" }
+    else if name == "cursor.sentence-backward" { "cursor.sentence-forward" }
+    else if name == "cursor.paragraph-forward" { "cursor.paragraph-backward" }
+    else if name == "cursor.paragraph-backward" { "cursor.paragraph-forward" }
+    else if name == "edit.delete-forward" { "edit.delete-backward" }
+    else if name == "edit.delete-backward" { "edit.delete-forward" }
+    else if name == "edit.kill-word-forward" { "edit.kill-word-backward" }
+    else if name == "edit.kill-word-backward" { "edit.kill-word-forward" }
+    else if name == "edit.move-lines-down" { "edit.move-lines-up" }
+    else if name == "edit.move-lines-up" { "edit.move-lines-down" }
+    else if name == "edit.indent-region" { "edit.dedent-region" }
+    else if name == "edit.dedent-region" { "edit.indent-region" }
+    else if name == "buffer.next" { "buffer.prev" }
+    else if name == "buffer.prev" { "buffer.next" }
+    else if name == "git.next-hunk" { "git.prev-hunk" }
+    else if name == "git.prev-hunk" { "git.next-hunk" }
+    else if name == "lsp.next-diagnostic" { "lsp.prev-diagnostic" }
+    else if name == "lsp.prev-diagnostic" { "lsp.next-diagnostic" }
+    else if name == "compile.next-error" { "compile.prev-error" }
+    else if name == "compile.prev-error" { "compile.next-error" }
+    else { name.clone() }
+}
+
 priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
     let name = typo.core.resolve_command_alias(raw_name)
+    if name == "editor.universal-argument" {
+        apply_universal_argument(mut s)
+        return
+    }
+    let pa_opt = std.mem.take(mut s.ui.prefix_arg)
+    if pa_opt is .Some(pa) {
+        let signed_count = effective_prefix_count(pa)
+        if signed_count == 0 {
+            s.message = ""
+            return
+        }
+        let eff_name = if signed_count < 0 { opposite_directional_command(name) } else { name.clone() }
+        let times: u64 = if signed_count < 0 { (-signed_count).to_u64() } else { signed_count.to_u64() }
+        if is_repeatable_command(eff_name) && times > 1 {
+            let i: u64 = 0
+            while i < times && !s.closed {
+                run_command_single(mut s, eff_name)
+                if s.ui.picker.is_some() || s.ui.prompt.is_some() || s.ui.search.is_some() {
+                    break
+                }
+                i = i + 1
+            }
+            return
+        }
+        run_command_single(mut s, eff_name)
+        return
+    }
+    run_command_single(mut s, name)
+}
+
+priv fn run_command_single(mut s: Session, name: str) needs { std.sys.Fs } {
     if name != "editor.exit" {
         s.ui.confirm_exit_pending = false
     }
@@ -1441,6 +1719,14 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     if handle_man_buffer_key(mut s, key) {
         return
     }
+    if handle_prefix_arg_key(mut s, key) {
+        return
+    }
+    if s.ui.prefix_arg.is_some() && s.pending_keys.is_empty() && key == typo.core.KeyEvent.plain(.Escape) {
+        s.ui.prefix_arg = .None
+        s.message = "Quit"
+        return
+    }
 
     if !s.pending_keys.is_empty() && (key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape)) {
         s.pending_keys.clear()
@@ -1470,6 +1756,29 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                 if key.code is typo.core.KeyCode.Char(c) {
                     let pidx = s.layout.active_index()
                     let bidx = s.active_buffer_index()
+                    let pa_opt = std.mem.take(mut s.ui.prefix_arg)
+                    if pa_opt is .Some(pa) {
+                        let signed_count = effective_prefix_count(pa)
+                        if signed_count <= 0 {
+                            s.message = ""
+                            return
+                        }
+                        let ch_one = std.text.from_scalar(c)
+                        let rep = std.text.repeat(ch_one, signed_count.to_u64())
+                        s.kill_ring.break_chain()
+                        let bid = s.buffers[bidx].id
+                        let active_pid = s.layout.active
+                        let sels = s.layout.panes[pidx].selections.clone_sels()
+                        s.layout.panes[pidx].recenter_phase = 0u8
+                        s.layout.panes[pidx].window_line_phase = 0u8
+                        clear_pane_ast_stack(mut s, active_pid)
+                        s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, rep) ?? sels
+                        clamp_sibling_panes(mut s, bid, active_pid)
+                        s.message = ""
+                        mark_buffer_mutated(mut s, bidx)
+                        ensure_cursor_visible(mut s)
+                        return
+                    }
                     if try_autopair_insert(mut s, bidx, pidx, c) {
                         if s.ui.snippet.is_some() {
                             let prim_before = s.layout.panes[pidx].selections.primary_sel()
@@ -1503,6 +1812,7 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                     return
                 }
             }
+            s.ui.prefix_arg = .None
             s.message = "${trail_str} is undefined"
         }
     }

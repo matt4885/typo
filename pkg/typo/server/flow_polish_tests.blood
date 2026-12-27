@@ -116,3 +116,71 @@ test "Recent Files picker (C-x p o / recentf): MRU order, external ~/ badge, ski
         assert s.buffers[s.active_buffer_index()].path == .Some("/ws/src/second.blood")
     }
 }
+
+test "Universal & numeric prefix arguments (C-u, M-0..9, M--): motions, repeated char insert, macro replay & negative flips" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+
+        // C-u 8 0 - inserts 80 dashes as a single atomic undoable edit!
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s, "80-")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == std.text.repeat("-", 80)
+
+        // Single undo removes all 80 dashes at once
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("/"))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == ""
+
+        // C-u C-u x inserts 16 'x's (4 * 4)
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s, "x")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == std.text.repeat("x", 16)
+
+        // C-u 5 C-u 0 inserts five '0's (C-u ends digit accumulation)
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("/"))
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s, "5")
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s, "0")
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "00000"
+
+        // Multi-line motion with C-u 1 2 C-n and negative M-- M-4 C-n (moves UP 4 lines!)
+        let many_lines = std.bytes.Bytes.new()
+        let li: u64 = 1
+        while li <= 25 {
+            many_lines.push_str("line ${li}\n")
+            li = li + 1
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+        let _ = s.step(typo.proto.ClientEvent.Paste(std.text.from_utf8_lossy(many_lines.view_of())))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("<"))
+        assert s.snapshot().status.cursor.line == 1
+
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s, "12")
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("n"))
+        assert s.snapshot().status.cursor.line == 13
+
+        // M-- M-4 C-n flips C-n into C-p 4 times -> line 9
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("-"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("4"))
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("n"))
+        assert s.snapshot().status.cursor.line == 9
+
+        // Macro replay with numeric prefix: record inserting "ab", replay 3 times via M-3 C-x e
+        let s2 = Session.new()
+        let _ = s2.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("x"))
+        fp_key(mut s2, typo.core.KeyEvent.ch("("))
+        fp_type(mut s2, "ab")
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("x"))
+        fp_key(mut s2, typo.core.KeyEvent.ch(")"))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "ab"
+
+        fp_key(mut s2, typo.core.KeyEvent.meta_ch("3"))
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("x"))
+        fp_key(mut s2, typo.core.KeyEvent.ch("e"))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "abababab"
+    }
+}

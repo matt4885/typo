@@ -5,6 +5,8 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Universal & Numeric Prefix Arguments (`C-u`, `M-0..9`, `M--`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/commands.blood`):
+  - Added Emacs-style `editor.universal-argument` (`C-u` = 4, `C-u C-u` = 16, `C-u N`, `C-u N C-u <digit>`, `M-0..9`, and negative `M--` / `C-u - N`) to repeat motions, edits, kills, macro replays (`C-u 5 C-x e`), pane resizing, and atomic repeated character insertion (`C-u 80 -`).
 - **Recent Files Picker (`C-x p o` / `file.recent` / `M-x recentf`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/memory.blood`, `pkg/typo/server/picker.blood`, `pkg/typo/server/session/`):
   - Added cross-project MRU recent-files picker powered by `memory.kv` (sorted most-recently-used first, skipping deleted files, showing workspace-relative paths or `~/` external badges with live syntax-highlighted previews, `C-o`/`M-o` split open, and `C-x '` repeat support).
 - **Repeat Last Picker (`C-x '` / `picker.repeat`) & `M-x grep` Alias** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`):

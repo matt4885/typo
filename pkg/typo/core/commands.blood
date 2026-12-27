@@ -332,6 +332,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
 
     // Editor & Config
     out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })
+    out.push(CommandInfo { name: "editor.universal-argument", title: "Universal prefix argument (C-u)", doc: "Set a numeric repeat count for the next command or typed character (C-u=4, C-u C-u=16, or type digits / M-0..9)", category: "Editor" })
     out.push(CommandInfo { name: "config.open", title: "Open config", doc: "Open ~/.config/typo/config.toml (creates default template if missing)", category: "Config" })
     out.push(CommandInfo { name: "config.reload", title: "Reload config", doc: "Reload user and project TOML configuration live", category: "Config" })
     out.push(CommandInfo { name: "editor.quit-action", title: "Cancel / quit mode", doc: "Dismiss popups/pickers or collapse multi-cursors", category: "Editor" })

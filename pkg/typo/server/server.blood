@@ -46,6 +46,15 @@ priv struct JumpMark {
     scroll_line: u64
 }
 
+@derive(Copy, Eq)
+priv struct PrefixArgState {
+    value: i64
+    has_digits: bool
+    negative: bool
+    via_cu: bool
+    accepting_plain_digits: bool
+}
+
 priv struct JumpState {
     targets: Vec<typo.core.JumpTarget>
     typed: str
@@ -112,6 +121,7 @@ priv struct ClientUiState {
     query_replace: Option<QueryReplaceState>
     jump: Option<JumpState>
     pending_op: Option<PendingOp>
+    prefix_arg: Option<PrefixArgState>
     macro_recording: bool
     macro_buffer: Vec<typo.core.KeyEvent>
     last_macro: Vec<typo.core.KeyEvent>
@@ -154,6 +164,7 @@ priv fn ClientUiState.new() -> ClientUiState {
         query_replace: .None
         jump: .None
         pending_op: .None
+        prefix_arg: .None
         macro_recording: false
         macro_buffer: []
         last_macro: []
@@ -399,6 +410,7 @@ priv fn dismiss_transient_modes(mut s: Session) {
     s.ui.prompt = .None
     s.ui.jump = .None
     s.ui.pending_op = .None
+    s.ui.prefix_arg = .None
     s.ui.describe_key_mode = false
     s.ui.describe_key_trail.clear()
     s.ui.confirm_exit_pending = false
