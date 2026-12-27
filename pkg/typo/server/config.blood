@@ -94,14 +94,10 @@ pub struct EditorConfig {
     pub use_tabs: bool = false
     pub scrolloff: u64 = 3
     pub line_numbers: typo.proto.LineNumbers = .Absolute
-    pub invalid_line_numbers: Option<str> = .None
     pub min_gutter_width: u64 = 4
     pub tab_bar: typo.proto.TabBarMode = .Multiple
-    pub invalid_tab_bar: Option<str> = .None
     pub pane_headers: typo.proto.PaneHeadersMode = .Split
-    pub invalid_pane_headers: Option<str> = .None
     pub cursor_shape: typo.proto.CursorShapeMode = .Block
-    pub invalid_cursor_shape: Option<str> = .None
     pub mouse: bool = true
     pub window_title: bool = true
     pub scroll_lines: u64 = 3
@@ -112,7 +108,6 @@ pub struct EditorConfig {
     pub soft_wrap_at_fill_column: bool = false
     pub soft_wrap_indicator: str = "↪ "
     pub whitespace: typo.proto.WhitespaceMode = .None
-    pub invalid_whitespace: Option<str> = .None
     pub whitespace_space: str = "·"
     pub whitespace_tab: str = "→"
     pub transparent_bg: bool = false
@@ -129,14 +124,12 @@ pub struct EditorConfig {
     pub insert_final_newline: bool = false
     pub format_on_save: bool = false
     pub default_line_ending: LineEnding = .Lf
-    pub invalid_default_line_ending: Option<str> = .None
     pub editorconfig: bool = true
     pub cursorline: bool = true
     pub match_brackets: bool = true
     pub indent_guides: bool = true
     pub ruler_column: u64 = 0
     pub inline_diagnostics: typo.proto.InlineDiagnosticsMode = .CursorLine
-    pub invalid_inline_diagnostics: Option<str> = .None
     pub lsp_enabled: bool = true
     pub lsp_debounce_ms: u64 = 150
     pub auto_complete: bool = true
@@ -148,7 +141,6 @@ pub struct EditorConfig {
     pub confirm_exit: bool = true
     pub confirm_kill_dirty: bool = true
     pub search_case: typo.core.SearchCaseMode = .Smart
-    pub invalid_search_case: Option<str> = .None
     pub search_wrap_around: bool = true
     pub picker_hidden: bool = true
     pub picker_respect_gitignore: bool = true
@@ -158,6 +150,7 @@ pub struct EditorConfig {
     pub shell: str = ""
     pub terminal_scrollback: u64 = 4000
     pub jump_label_alphabet: str = "jfkdlsaurieowpqnvmcxzghbty"
+    pub invalid_enum_values: Map<str, str> = Map.new()
     pub key_overrides: Vec<KeyOverride>
     pub lsp_servers: Vec<LspServerConfig>
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
@@ -166,87 +159,65 @@ pub struct EditorConfig {
 }
 
 pub fn parse_tab_bar_mode(raw: str) -> Option<typo.proto.TabBarMode> {
-    if raw == "multiple" {
-        .Some(.Multiple)
-    } else if raw == "always" {
-        .Some(.Always)
-    } else if raw == "never" || raw == "none" {
-        .Some(.Never)
-    } else {
-        .None
+    match raw {
+        "multiple" => .Some(.Multiple)
+        "always" => .Some(.Always)
+        "never" | "none" => .Some(.Never)
+        _ => .None
     }
 }
 
 pub fn parse_pane_headers_mode(raw: str) -> Option<typo.proto.PaneHeadersMode> {
-    if raw == "split" {
-        .Some(.Split)
-    } else if raw == "always" {
-        .Some(.Always)
-    } else if raw == "never" || raw == "none" {
-        .Some(.Never)
-    } else {
-        .None
+    match raw {
+        "split" => .Some(.Split)
+        "always" => .Some(.Always)
+        "never" | "none" => .Some(.Never)
+        _ => .None
     }
 }
 
 pub fn parse_cursor_shape_mode(raw: str) -> Option<typo.proto.CursorShapeMode> {
-    if raw == "block" {
-        .Some(.Block)
-    } else if raw == "bar" || raw == "beam" {
-        .Some(.Bar)
-    } else if raw == "underline" {
-        .Some(.Underline)
-    } else {
-        .None
+    match raw {
+        "block" => .Some(.Block)
+        "bar" | "beam" => .Some(.Bar)
+        "underline" => .Some(.Underline)
+        _ => .None
     }
 }
 
 pub fn parse_whitespace_mode(raw: str) -> Option<typo.proto.WhitespaceMode> {
-    if raw == "none" || raw == "off" {
-        .Some(.None)
-    } else if raw == "trailing" {
-        .Some(.Trailing)
-    } else if raw == "all" {
-        .Some(.All)
-    } else {
-        .None
+    match raw {
+        "none" | "off" => .Some(.None)
+        "trailing" => .Some(.Trailing)
+        "all" => .Some(.All)
+        _ => .None
     }
 }
 
 pub fn parse_search_case_mode(raw: str) -> Option<typo.core.SearchCaseMode> {
-    let low = ascii_lower(raw.trim())
-    if low == "smart" {
-        .Some(.Smart)
-    } else if low == "sensitive" || low == "exact" {
-        .Some(.Sensitive)
-    } else if low == "insensitive" || low == "ignore" {
-        .Some(.Insensitive)
-    } else {
-        .None
+    match ascii_lower(raw.trim()) {
+        "smart" => .Some(.Smart)
+        "sensitive" | "exact" => .Some(.Sensitive)
+        "insensitive" | "ignore" => .Some(.Insensitive)
+        _ => .None
     }
 }
 
 pub fn parse_line_numbers(raw: str) -> Option<typo.proto.LineNumbers> {
-    if raw == "absolute" {
-        .Some(.Absolute)
-    } else if raw == "relative" {
-        .Some(.Relative)
-    } else if raw == "none" {
-        .Some(.None)
-    } else {
-        .None
+    match raw {
+        "absolute" => .Some(.Absolute)
+        "relative" => .Some(.Relative)
+        "none" => .Some(.None)
+        _ => .None
     }
 }
 
 pub fn parse_inline_diagnostics(raw: str) -> Option<typo.proto.InlineDiagnosticsMode> {
-    if raw == "cursor-line" || raw == "cursor_line" {
-        .Some(.CursorLine)
-    } else if raw == "all" {
-        .Some(.All)
-    } else if raw == "none" || raw == "disable" {
-        .Some(.None)
-    } else {
-        .None
+    match raw {
+        "cursor-line" | "cursor_line" => .Some(.CursorLine)
+        "all" => .Some(.All)
+        "none" | "disable" => .Some(.None)
+        _ => .None
     }
 }
 
@@ -257,55 +228,19 @@ pub struct ConfigLoadResult {
 }
 
 pub fn EditorConfig.default_config() -> EditorConfig {
-    let default_lsps: Vec<LspServerConfig> = []
-
-    let blood_args: Vec<str> = []
-    blood_args.push("lsp")
-    default_lsps.push(LspServerConfig { lang: "blood", program: "blood", args: move blood_args })
-
-    let ts_args: Vec<str> = []
-    ts_args.push("--lsp")
-    ts_args.push("--stdio")
-    default_lsps.push(LspServerConfig { lang: "typescript", program: "tsc", args: move ts_args })
-
-    let js_args: Vec<str> = []
-    js_args.push("--lsp")
-    js_args.push("--stdio")
-    default_lsps.push(LspServerConfig { lang: "javascript", program: "tsc", args: move js_args })
-
-    let rs_args: Vec<str> = []
-    default_lsps.push(LspServerConfig { lang: "rust", program: "rust-analyzer", args: move rs_args })
-
-    let py_args: Vec<str> = []
-    py_args.push("--stdio")
-    default_lsps.push(LspServerConfig { lang: "python", program: "pyright-langserver", args: move py_args })
-
-    let c_args: Vec<str> = []
-    default_lsps.push(LspServerConfig { lang: "c/c++", program: "clangd", args: move c_args })
-
+    let default_lsps: Vec<LspServerConfig> = [
+        LspServerConfig { lang: "blood", program: "blood", args: ["lsp"] },
+        LspServerConfig { lang: "typescript", program: "tsc", args: ["--lsp", "--stdio"] },
+        LspServerConfig { lang: "javascript", program: "tsc", args: ["--lsp", "--stdio"] },
+        LspServerConfig { lang: "rust", program: "rust-analyzer", args: [] },
+        LspServerConfig { lang: "python", program: "pyright-langserver", args: ["--stdio"] },
+        LspServerConfig { lang: "c/c++", program: "clangd", args: [] },
+    ]
     EditorConfig {
-        theme: "tokyo-night"
-        tab_width: 4
-        use_tabs: false
-        scrolloff: 3
-        line_numbers: .Absolute
-        invalid_line_numbers: .None
-        scroll_lines: 3
-        fill_column: 80
-        git_gutter: true
-        soft_wrap: false
-        auto_complete: true
-        auto_complete_min_chars: 2
-        persistent_undo: true
-        crash_recovery: true
-        compile_command: ""
-        shell: ""
         jump_label_alphabet: typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone()
         key_overrides: []
         lsp_servers: move default_lsps
         tree_sitter_grammars: []
-        language_overrides: []
-        file_types: []
     }
 }
 
@@ -711,341 +646,110 @@ pub fn user_config_path() -> str needs { std.sys.Env } {
     ".typo.toml"
 }
 
+priv fn parse_rulers_array(r_arr: Vec<toml.Value>) -> Option<u64> {
+    if r_arr.is_empty() {
+        return .Some(0)
+    }
+    for item in r_arr {
+        match item {
+            toml.Value.Int { v } => {
+                if v > 0 && v <= 300 {
+                    return .Some(v.to_u64())
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+priv fn append_trimmed_toml_strings(mut out: Vec<str>, arr: Vec<toml.Value>) {
+    for item in arr {
+        match item {
+            toml.Value.Str { v } => {
+                let pat = v.trim()
+                if !pat.is_empty() {
+                    out.push(move pat)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Merge a TOML config document onto `base` (allowing `.typo.toml` to layer over global `config.toml`).
 pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error } {
     let doc = toml.parse(text)?
+    let descs = all_setting_descriptors()
 
     if doc.get_table("editor") is .Some(ed) {
-        if ed.get_str("theme") is .Some(th) {
-            if !th.is_empty() {
-                base.theme = th.clone()
-            }
-        }
-        if ed.get_int("tab_width") is .Some(w) {
-            if w > 0 && w <= 16 {
-                base.tab_width = w.to_u64()
-            }
-        }
-        if ed.get_bool("use_tabs") is .Some(u) {
-            base.use_tabs = u
-        }
-        if ed.get_int("scrolloff") is .Some(so) {
-            if so >= 0 && so <= 20 {
-                base.scrolloff = so.to_u64()
-            }
-        }
-        if ed.get_str("line_numbers") is .Some(ln) {
-            match parse_line_numbers(ln) {
-                .Some(mode) => {
-                    base.line_numbers = mode
-                    base.invalid_line_numbers = .None
+        let statusline_tbl = ed.get_table("statusline")
+        let ws_chars_tbl = ed.get_table("whitespace_chars")
+        for desc in descs {
+            match desc.kind {
+                SettingKind.Theme => {
+                    if ed.get_str(desc.key) is .Some(th) {
+                        if !th.is_empty() {
+                            base.theme = th.clone()
+                        }
+                    }
                 }
-                .None => {
-                    base.invalid_line_numbers = .Some(ln.clone())
+                SettingKind.Bool { .. } => {
+                    if ed.get_bool(desc.key) is .Some(v) {
+                        let _ = write_setting_bool(mut base, desc.id, v)
+                    }
+                    if desc.nested_table == "[editor.statusline]" {
+                        if statusline_tbl is .Some(stl) {
+                            if stl.get_bool(desc.nested_key) is .Some(v) {
+                                let _ = write_setting_bool(mut base, desc.id, v)
+                            }
+                        }
+                    }
                 }
-            }
-        }
-        if ed.get_int("min_gutter_width") is .Some(mgw) {
-            if mgw >= 1 && mgw <= 10 {
-                base.min_gutter_width = mgw.to_u64()
-            }
-        }
-        if ed.get_str("tab_bar") is .Some(tb) {
-            match parse_tab_bar_mode(tb) {
-                .Some(mode) => {
-                    base.tab_bar = mode
-                    base.invalid_tab_bar = .None
+                SettingKind.Int { min, max, .. } => {
+                    if ed.get_int(desc.key) is .Some(v) {
+                        if v >= min.to_i64() && v <= max.to_i64() {
+                            let _ = write_setting_u64(mut base, desc.id, v.to_u64())
+                        }
+                    }
                 }
-                .None => {
-                    base.invalid_tab_bar = .Some(tb.clone())
+                SettingKind.Str { rule, .. } => {
+                    if ed.get_str(desc.key) is .Some(raw) {
+                        if validate_str_setting(rule, raw) is .Some(v) {
+                            let _ = write_setting_str(mut base, desc.id, move v)
+                        }
+                    }
+                    if desc.nested_table == "[editor.whitespace_chars]" {
+                        if ws_chars_tbl is .Some(wsc) {
+                            if wsc.get_str(desc.nested_key) is .Some(raw) {
+                                if validate_str_setting(rule, raw) is .Some(v) {
+                                    let _ = write_setting_str(mut base, desc.id, move v)
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-        }
-        if ed.get_str("pane_headers") is .Some(phm) {
-            match parse_pane_headers_mode(phm) {
-                .Some(mode) => {
-                    base.pane_headers = mode
-                    base.invalid_pane_headers = .None
+                SettingKind.Cycle { .. } => {
+                    if ed.get_str(desc.key) is .Some(raw) {
+                        if parse_and_set_enum_setting(mut base, desc.id, raw) {
+                            let _ = base.invalid_enum_values.remove(desc.key)
+                        } else {
+                            base.invalid_enum_values.insert(desc.key.clone(), raw.clone())
+                        }
+                    }
                 }
-                .None => {
-                    base.invalid_pane_headers = .Some(phm.clone())
-                }
-            }
-        }
-        if ed.get_str("cursor_shape") is .Some(csm) {
-            match parse_cursor_shape_mode(csm) {
-                .Some(mode) => {
-                    base.cursor_shape = mode
-                    base.invalid_cursor_shape = .None
-                }
-                .None => {
-                    base.invalid_cursor_shape = .Some(csm.clone())
-                }
-            }
-        }
-        if ed.get_bool("mouse") is .Some(m) {
-            base.mouse = m
-        }
-        if ed.get_bool("window_title") is .Some(wt) {
-            base.window_title = wt
-        }
-        if ed.get_int("scroll_lines") is .Some(sl) {
-            if sl > 0 && sl <= 20 {
-                base.scroll_lines = sl.to_u64()
-            }
-        }
-        if ed.get_int("fill_column") is .Some(fc) {
-            if fc >= 20 && fc <= 240 {
-                base.fill_column = fc.to_u64()
-            }
-        }
-        if ed.get_bool("git_gutter") is .Some(gg) {
-            base.git_gutter = gg
-        }
-        if ed.get_bool("diagnostics_gutter") is .Some(dg) {
-            base.diagnostics_gutter = dg
-        }
-        if ed.get_bool("soft_wrap") is .Some(sw) {
-            base.soft_wrap = sw
-        }
-        if ed.get_bool("soft_wrap_at_fill_column") is .Some(swfc) {
-            base.soft_wrap_at_fill_column = swfc
-        }
-        if ed.get_str("soft_wrap_indicator") is .Some(swi) {
-            if !swi.is_empty() && ui.tokens.str_width_with(swi, .Unicode) <= 4 {
-                base.soft_wrap_indicator = swi.clone()
-            }
-        }
-        if ed.get_str("whitespace") is .Some(ws) {
-            match parse_whitespace_mode(ws) {
-                .Some(mode) => {
-                    base.whitespace = mode
-                    base.invalid_whitespace = .None
-                }
-                .None => {
-                    base.invalid_whitespace = .Some(ws.clone())
-                }
-            }
-        }
-        if ed.get_str("whitespace_space") is .Some(wsp) {
-            if !wsp.is_empty() && ui.tokens.str_width_with(wsp, .Unicode) == 1 {
-                base.whitespace_space = wsp.clone()
-            }
-        }
-        if ed.get_str("whitespace_tab") is .Some(wtb) {
-            if !wtb.is_empty() && ui.tokens.str_width_with(wtb, .Unicode) == 1 {
-                base.whitespace_tab = wtb.clone()
-            }
-        }
-        if ed.get_table("whitespace_chars") is .Some(wsc) {
-            if wsc.get_str("space") is .Some(wsp) {
-                if !wsp.is_empty() && ui.tokens.str_width_with(wsp, .Unicode) == 1 {
-                    base.whitespace_space = wsp.clone()
-                }
-            }
-            if wsc.get_str("tab") is .Some(wtb) {
-                if !wtb.is_empty() && ui.tokens.str_width_with(wtb, .Unicode) == 1 {
-                    base.whitespace_tab = wtb.clone()
-                }
-            }
-        }
-        if ed.get_bool("transparent_bg") is .Some(tbg) {
-            base.transparent_bg = tbg
-        }
-        if ed.get_bool("show_prefix_hints") is .Some(ph) {
-            base.show_prefix_hints = ph
-        }
-        if ed.get_bool("status_git_branch") is .Some(sgb) {
-            base.status_git_branch = sgb
-        }
-        if ed.get_bool("status_lsp") is .Some(slsp) {
-            base.status_lsp = slsp
-        }
-        if ed.get_bool("status_eol") is .Some(seol) {
-            base.status_eol = seol
-        }
-        if ed.get_bool("status_file_stats") is .Some(sfs) {
-            base.status_file_stats = sfs
-        }
-        if ed.get_table("statusline") is .Some(stl) {
-            if stl.get_bool("git_branch") is .Some(sgb) { base.status_git_branch = sgb }
-            if stl.get_bool("lsp_status") is .Some(slsp) { base.status_lsp = slsp }
-            if stl.get_bool("eol") is .Some(seol) { base.status_eol = seol }
-            if stl.get_bool("file_stats") is .Some(sfs) { base.status_file_stats = sfs }
-        }
-        if ed.get_bool("auto_pairs") is .Some(ap) {
-            base.auto_pairs = ap
-        }
-        if ed.get_bool("auto_indent") is .Some(ai) {
-            base.auto_indent = ai
-        }
-        if ed.get_bool("clipboard_sync") is .Some(cs) {
-            base.clipboard_sync = cs
-        }
-        if ed.get_bool("auto_reload") is .Some(ar) {
-            base.auto_reload = ar
-        }
-        if ed.get_bool("trim_trailing_whitespace_on_save") is .Some(ttw) {
-            base.trim_trailing_whitespace_on_save = ttw
-        }
-        if ed.get_bool("insert_final_newline") is .Some(ifn) {
-            base.insert_final_newline = ifn
-        }
-        if ed.get_bool("format_on_save") is .Some(fos) {
-            base.format_on_save = fos
-        }
-        if ed.get_str("default_line_ending") is .Some(dle) {
-            match parse_line_ending(dle) {
-                .Some(mode) => {
-                    base.default_line_ending = mode
-                    base.invalid_default_line_ending = .None
-                }
-                .None => {
-                    base.invalid_default_line_ending = .Some(dle.clone())
-                }
-            }
-        }
-        if ed.get_bool("editorconfig") is .Some(ec) {
-            base.editorconfig = ec
-        }
-        if ed.get_bool("cursorline") is .Some(cl) {
-            base.cursorline = cl
-        }
-        if ed.get_bool("match_brackets") is .Some(mb) {
-            base.match_brackets = mb
-        }
-        if ed.get_bool("indent_guides") is .Some(ig) {
-            base.indent_guides = ig
-        }
-        if ed.get_int("ruler_column") is .Some(rc) {
-            if rc >= 0 && rc <= 300 {
-                base.ruler_column = rc.to_u64()
             }
         }
         if ed.get_array("rulers") is .Some(r_arr) {
-            if r_arr.is_empty() {
-                base.ruler_column = 0
-            } else {
-                for item in r_arr {
-                    match item {
-                        toml.Value.Int { v } => {
-                            if v > 0 && v <= 300 {
-                                base.ruler_column = v.to_u64()
-                                break
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+            if parse_rulers_array(r_arr) is .Some(col) {
+                base.ruler_column = col
             }
-        }
-        if ed.get_str("inline_diagnostics") is .Some(id_raw) {
-            match parse_inline_diagnostics(id_raw) {
-                .Some(mode) => {
-                    base.inline_diagnostics = mode
-                    base.invalid_inline_diagnostics = .None
-                }
-                .None => {
-                    base.invalid_inline_diagnostics = .Some(id_raw.clone())
-                }
-            }
-        }
-        if ed.get_bool("lsp_enabled") is .Some(le) {
-            base.lsp_enabled = le
-        }
-        if ed.get_int("lsp_debounce_ms") is .Some(db) {
-            if db >= 20 && db <= 2000 {
-                base.lsp_debounce_ms = db.to_u64()
-            }
-        }
-        if ed.get_bool("auto_complete") is .Some(ac) {
-            base.auto_complete = ac
-        }
-        if ed.get_int("auto_complete_min_chars") is .Some(mc) {
-            if mc >= 0 && mc <= 16 {
-                base.auto_complete_min_chars = mc.to_u64()
-            }
-        }
-        if ed.get_bool("persistent_undo") is .Some(pu) {
-            base.persistent_undo = pu
-        }
-        if ed.get_bool("crash_recovery") is .Some(cr) {
-            base.crash_recovery = cr
-        }
-        if ed.get_bool("remember_cursor") is .Some(rc) {
-            base.remember_cursor = rc
-        }
-        if ed.get_bool("frecency_ranking") is .Some(fr) {
-            base.frecency_ranking = fr
-        }
-        if ed.get_bool("confirm_exit") is .Some(ce) {
-            base.confirm_exit = ce
-        }
-        if ed.get_bool("confirm_kill_dirty") is .Some(ckd) {
-            base.confirm_kill_dirty = ckd
-        }
-        if ed.get_str("search_case") is .Some(sc) {
-            match parse_search_case_mode(sc) {
-                .Some(mode) => {
-                    base.search_case = mode
-                    base.invalid_search_case = .None
-                }
-                .None => {
-                    base.invalid_search_case = .Some(sc.clone())
-                }
-            }
-        }
-        if ed.get_bool("search_wrap_around") is .Some(swa) {
-            base.search_wrap_around = swa
-        }
-        if ed.get_bool("picker_hidden") is .Some(phid) {
-            base.picker_hidden = phid
-        }
-        if ed.get_bool("picker_respect_gitignore") is .Some(prg) {
-            base.picker_respect_gitignore = prg
         }
         if ed.get_array("picker_ignore") is .Some(pi_arr) {
-            for item in pi_arr {
-                match item {
-                    toml.Value.Str { v } => {
-                        let pat = v.trim()
-                        if !pat.is_empty() {
-                            base.picker_ignore.push(move pat)
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            append_trimmed_toml_strings(mut base.picker_ignore, pi_arr)
         }
         if ed.get_array("watch_ignore") is .Some(wi_arr) {
-            for item in wi_arr {
-                match item {
-                    toml.Value.Str { v } => {
-                        let pat = v.trim()
-                        if !pat.is_empty() {
-                            base.watch_ignore.push(move pat)
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if ed.get_str("compile_command") is .Some(cc) {
-            base.compile_command = cc.trim()
-        }
-        if ed.get_str("shell") is .Some(sh) {
-            base.shell = sh.trim()
-        }
-        if ed.get_int("terminal_scrollback") is .Some(tsb) {
-            if tsb >= 0 && tsb <= 100000 {
-                base.terminal_scrollback = tsb.to_u64()
-            }
-        }
-        if ed.get_str("jump_label_alphabet") is .Some(alpha) {
-            let trimmed = alpha.trim()
-            if !trimmed.is_empty() {
-                base.jump_label_alphabet = move trimmed
-            }
+            append_trimmed_toml_strings(mut base.watch_ignore, wi_arr)
         }
     }
 
@@ -1139,82 +843,43 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                     }
                     let ov = LanguageOverrideConfig { lang: move norm_lang }
                     let any_set = false
-                    if entry.value.get_int("tab_width") is .Some(w) {
-                        if w > 0 && w <= 16 {
-                            ov.tab_width = .Some(w.to_u64())
-                            any_set = true
+                    for desc in descs {
+                        if !desc.lang_override {
+                            continue
                         }
-                    }
-                    if entry.value.get_bool("use_tabs") is .Some(u) {
-                        ov.use_tabs = .Some(u)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("soft_wrap") is .Some(sw) {
-                        ov.soft_wrap = .Some(sw)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("soft_wrap_at_fill_column") is .Some(swfc) {
-                        ov.soft_wrap_at_fill_column = .Some(swfc)
-                        any_set = true
-                    }
-                    if entry.value.get_int("fill_column") is .Some(fc) {
-                        if fc >= 20 && fc <= 240 {
-                            ov.fill_column = .Some(fc.to_u64())
-                            any_set = true
-                        }
-                    }
-                    if entry.value.get_int("ruler_column") is .Some(rc) {
-                        if rc >= 0 && rc <= 300 {
-                            ov.ruler_column = .Some(rc.to_u64())
-                            any_set = true
+                        match desc.kind {
+                            SettingKind.Bool { .. } => {
+                                if entry.value.get_bool(desc.key) is .Some(v) {
+                                    if write_lang_override_bool(mut ov, desc.id, v, .Set) {
+                                        any_set = true
+                                    }
+                                }
+                            }
+                            SettingKind.Int { min, max, .. } => {
+                                if entry.value.get_int(desc.key) is .Some(v) {
+                                    if v >= min.to_i64() && v <= max.to_i64() {
+                                        if write_lang_override_u64(mut ov, desc.id, v.to_u64(), .Set) {
+                                            any_set = true
+                                        }
+                                    }
+                                }
+                            }
+                            SettingKind.Cycle { .. } => {
+                                if desc.id == .DefaultLineEnding {
+                                    if entry.value.get_str(desc.key) is .Some(dle) {
+                                        if parse_line_ending(dle) is .Some(mode) {
+                                            ov.default_line_ending = .Some(mode)
+                                            any_set = true
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     if entry.value.get_array("rulers") is .Some(r_arr) {
-                        if r_arr.is_empty() {
-                            ov.ruler_column = .Some(0)
-                            any_set = true
-                        } else {
-                            for item in r_arr {
-                                match item {
-                                    toml.Value.Int { v } => {
-                                        if v > 0 && v <= 300 {
-                                            ov.ruler_column = .Some(v.to_u64())
-                                            any_set = true
-                                            break
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    if entry.value.get_bool("auto_pairs") is .Some(ap) {
-                        ov.auto_pairs = .Some(ap)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("indent_guides") is .Some(ig) {
-                        ov.indent_guides = .Some(ig)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("auto_indent") is .Some(ai) {
-                        ov.auto_indent = .Some(ai)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("trim_trailing_whitespace_on_save") is .Some(ttw) {
-                        ov.trim_trailing_whitespace_on_save = .Some(ttw)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("insert_final_newline") is .Some(ifn) {
-                        ov.insert_final_newline = .Some(ifn)
-                        any_set = true
-                    }
-                    if entry.value.get_bool("format_on_save") is .Some(fos) {
-                        ov.format_on_save = .Some(fos)
-                        any_set = true
-                    }
-                    if entry.value.get_str("default_line_ending") is .Some(dle) {
-                        if parse_line_ending(dle) is .Some(mode) {
-                            ov.default_line_ending = .Some(mode)
+                        if parse_rulers_array(r_arr) is .Some(col) {
+                            ov.ruler_column = .Some(col)
                             any_set = true
                         }
                     }
@@ -1514,24 +1179,14 @@ priv fn upsert_toml_table_key(text: str, upd: TomlKeyUpdate) -> str {
     }
 
     let out: Vec<str> = []
-    if active_match_idx is .Some(idx) {
+    let replace_idx: Option<u64> = match active_match_idx {
+        .Some(idx) => .Some(idx)
+        .None => commented_match_idx
+    }
+    if replace_idx is .Some(idx) {
         let k: u64 = 0
         while k < lines.len() {
-            if k == idx {
-                out.push(replacement.clone())
-            } else {
-                out.push(lines[k].clone())
-            }
-            k = k + 1
-        }
-    } else if commented_match_idx is .Some(idx) {
-        let k: u64 = 0
-        while k < lines.len() {
-            if k == idx {
-                out.push(replacement.clone())
-            } else {
-                out.push(lines[k].clone())
-            }
+            out.push(if k == idx { replacement.clone() } else { lines[k].clone() })
             k = k + 1
         }
     } else if table_header_idx.is_some() {
@@ -1569,32 +1224,13 @@ priv fn upsert_toml_table_key(text: str, upd: TomlKeyUpdate) -> str {
 /// `[editor.statusline]` / `[editor.whitespace_chars]` / `rulers` entry when present so nested
 /// tables never shadow persisted flat keys on reload).
 pub fn upsert_toml_editor_key(text: str, key: str, toml_value: str) -> str {
-    if toml_has_table(text, "[editor.statusline]") {
-        let sub_key: Option<str> = if key == "status_git_branch" {
-            .Some("git_branch")
-        } else if key == "status_lsp" {
-            .Some("lsp")
-        } else if key == "status_eol" {
-            .Some("eol")
-        } else if key == "status_file_stats" {
-            .Some("file_stats")
-        } else {
-            .None
-        }
-        if sub_key is .Some(sk) {
-            return upsert_toml_table_key(text, TomlKeyUpdate { table_header: "[editor.statusline]", key: move sk, value: toml_value.clone() })
-        }
-    }
-    if toml_has_table(text, "[editor.whitespace_chars]") {
-        let ws_key: Option<str> = if key == "whitespace_space" {
-            .Some("space")
-        } else if key == "whitespace_tab" {
-            .Some("tab")
-        } else {
-            .None
-        }
-        if ws_key is .Some(wk) {
-            return upsert_toml_table_key(text, TomlKeyUpdate { table_header: "[editor.whitespace_chars]", key: move wk, value: toml_value.clone() })
+    if find_setting_descriptor(key) is .Some(desc) {
+        if !desc.nested_table.is_empty() && toml_has_table(text, desc.nested_table) {
+            return upsert_toml_table_key(text, TomlKeyUpdate {
+                table_header: desc.nested_table.clone()
+                key: desc.nested_key.clone()
+                value: toml_value.clone()
+            })
         }
     }
     if key == "ruler_column" && toml_table_has_active_key(text, "[editor]", "rulers") {
@@ -1619,6 +1255,26 @@ pub fn suggest_closest(needle: str, candidates: Vec<str>, max_dist: u64) -> Opti
     best
 }
 
+priv fn format_expected_choices(choices: Vec<str>) -> str {
+    if choices.len() == 2 {
+        return "\"${choices[0]}\" or \"${choices[1]}\""
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < choices.len() {
+        if i > 0 {
+            if i + 1 == choices.len() {
+                out.push(", or ")
+            } else {
+                out.push(", ")
+            }
+        }
+        out.push("\"${choices[i]}\"")
+        i = i + 1
+    }
+    out
+}
+
 priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
     if !typo.core.is_builtin_theme(config.theme) {
         let valid_themes = typo.core.builtin_theme_names()
@@ -1628,98 +1284,24 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
         }
     }
 
-    if config.invalid_line_numbers is .Some(bad_ln) {
-        let valid_ln: Vec<str> = []
-        valid_ln.push("absolute")
-        valid_ln.push("relative")
-        valid_ln.push("none")
-        return match suggest_closest(bad_ln, valid_ln, 3) {
-            .Some(hint) => .Some("Unknown line_numbers '${bad_ln}' — did you mean '${hint}'?")
-            .None => .Some("Unknown line_numbers '${bad_ln}' (expected \"absolute\", \"relative\", or \"none\")")
-        }
-    }
-
-    if config.invalid_inline_diagnostics is .Some(bad_id) {
-        let valid_id: Vec<str> = []
-        valid_id.push("cursor-line")
-        valid_id.push("all")
-        valid_id.push("none")
-        return match suggest_closest(bad_id, valid_id, 3) {
-            .Some(hint) => .Some("Unknown inline_diagnostics '${bad_id}' — did you mean '${hint}'?")
-            .None => .Some("Unknown inline_diagnostics '${bad_id}' (expected \"cursor-line\", \"all\", or \"none\")")
-        }
-    }
-
-    if config.invalid_tab_bar is .Some(bad_tb) {
-        let valid_tb: Vec<str> = []
-        valid_tb.push("multiple")
-        valid_tb.push("always")
-        valid_tb.push("never")
-        return match suggest_closest(bad_tb, valid_tb, 3) {
-            .Some(hint) => .Some("Unknown tab_bar '${bad_tb}' — did you mean '${hint}'?")
-            .None => .Some("Unknown tab_bar '${bad_tb}' (expected \"multiple\", \"always\", or \"never\")")
-        }
-    }
-
-    if config.invalid_pane_headers is .Some(bad_ph) {
-        let valid_ph: Vec<str> = []
-        valid_ph.push("split")
-        valid_ph.push("always")
-        valid_ph.push("never")
-        return match suggest_closest(bad_ph, valid_ph, 3) {
-            .Some(hint) => .Some("Unknown pane_headers '${bad_ph}' — did you mean '${hint}'?")
-            .None => .Some("Unknown pane_headers '${bad_ph}' (expected \"split\", \"always\", or \"never\")")
-        }
-    }
-
-    if config.invalid_cursor_shape is .Some(bad_cs) {
-        let valid_cs: Vec<str> = []
-        valid_cs.push("block")
-        valid_cs.push("bar")
-        valid_cs.push("underline")
-        return match suggest_closest(bad_cs, valid_cs, 3) {
-            .Some(hint) => .Some("Unknown cursor_shape '${bad_cs}' — did you mean '${hint}'?")
-            .None => .Some("Unknown cursor_shape '${bad_cs}' (expected \"block\", \"bar\", or \"underline\")")
-        }
-    }
-
-    if config.invalid_whitespace is .Some(bad_ws) {
-        let valid_ws: Vec<str> = []
-        valid_ws.push("none")
-        valid_ws.push("trailing")
-        valid_ws.push("all")
-        return match suggest_closest(bad_ws, valid_ws, 3) {
-            .Some(hint) => .Some("Unknown whitespace '${bad_ws}' — did you mean '${hint}'?")
-            .None => .Some("Unknown whitespace '${bad_ws}' (expected \"none\", \"trailing\", or \"all\")")
-        }
-    }
-
-    if config.invalid_default_line_ending is .Some(bad_eol) {
-        let valid_eol: Vec<str> = []
-        valid_eol.push("lf")
-        valid_eol.push("crlf")
-        return match suggest_closest(bad_eol, valid_eol, 3) {
-            .Some(hint) => .Some("Unknown default_line_ending '${bad_eol}' — did you mean '${hint}'?")
-            .None => .Some("Unknown default_line_ending '${bad_eol}' (expected \"lf\" or \"crlf\")")
-        }
-    }
-
-    if config.invalid_search_case is .Some(bad_sc) {
-        let valid_sc: Vec<str> = []
-        valid_sc.push("smart")
-        valid_sc.push("sensitive")
-        valid_sc.push("insensitive")
-        return match suggest_closest(bad_sc, valid_sc, 3) {
-            .Some(hint) => .Some("Unknown search_case '${bad_sc}' — did you mean '${hint}'?")
-            .None => .Some("Unknown search_case '${bad_sc}' (expected \"smart\", \"sensitive\", or \"insensitive\")")
+    for desc in all_setting_descriptors() {
+        match desc.kind {
+            SettingKind.Cycle { options, .. } => {
+                if config.invalid_enum_values.get_view(desc.key) is .Some(bad) {
+                    let valid = [part.clone() for part in options.split("|")]
+                    let expected = format_expected_choices(valid)
+                    return match suggest_closest(bad, valid, 3) {
+                        .Some(hint) => .Some("Unknown ${desc.key} '${bad}' — did you mean '${hint}'?")
+                        .None => .Some("Unknown ${desc.key} '${bad}' (expected ${expected})")
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     let cmds = typo.core.builtin_commands()
-    let cmd_names: Vec<str> = []
-    for c in cmds {
-        cmd_names.push(c.name.clone())
-    }
+    let cmd_names = [c.name.clone() for c in cmds]
     for ov in config.key_overrides {
         if ov.command.starts_with("mode.") {
             continue
@@ -1735,45 +1317,35 @@ priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
     .None
 }
 
+priv fn load_config_file_layer(mut config: EditorConfig, path: str, mut loaded_count: u64) -> Option<str> needs { std.sys.Fs } {
+    if path.is_empty() || !(std.sys.Fs.exists(path) ?? false) {
+        return .None
+    }
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        merge_config_toml(mut config, text)?
+        loaded_count = loaded_count + 1
+        .None
+    } catch {
+        toml.Error { .. } => .Some("Invalid TOML in ${path}")
+        std.sys.IoError { .. } | std.Malformed { .. } => .Some("Could not read ${path}")
+    }
+}
+
 /// Load global `user_path` then layer project-local `.typo.toml` on top, returning any parse or typo warning.
 pub fn load_layered_config(user_path: str, workspace_root: str) -> ConfigLoadResult needs { std.sys.Fs } {
     let cfg = EditorConfig.default_config()
     let loaded_count: u64 = 0
-    let warning: Option<str> = .None
+    let warning = load_config_file_layer(mut cfg, user_path, mut loaded_count)
 
     let local_path = if workspace_root == "." || workspace_root.is_empty() {
         ".typo.toml"
     } else {
         std.path.join(workspace_root, ".typo.toml")
     }
-
-    if !user_path.is_empty() && (std.sys.Fs.exists(user_path) ?? false) {
-        let err_msg: Option<str> = try {
-            let text = std.sys.Fs.read_text(user_path)?
-            merge_config_toml(mut cfg, text)?
-            loaded_count = loaded_count + 1
-            .None
-        } catch {
-            toml.Error { .. } => .Some("Invalid TOML in ${user_path}")
-            std.sys.IoError { .. } | std.Malformed { .. } => .Some("Could not read ${user_path}")
-        }
-        if err_msg.is_some() {
-            warning = move err_msg
-        }
-    }
-
-    if local_path != user_path && (std.sys.Fs.exists(local_path) ?? false) {
-        let err_msg: Option<str> = try {
-            let text = std.sys.Fs.read_text(local_path)?
-            merge_config_toml(mut cfg, text)?
-            loaded_count = loaded_count + 1
-            .None
-        } catch {
-            toml.Error { .. } => .Some("Invalid TOML in ${local_path}")
-            std.sys.IoError { .. } | std.Malformed { .. } => .Some("Could not read ${local_path}")
-        }
-        if err_msg.is_some() {
-            warning = move err_msg
+    if local_path != user_path {
+        if load_config_file_layer(mut cfg, local_path, mut loaded_count) is .Some(err_msg) {
+            warning = .Some(move err_msg)
         }
     }
 

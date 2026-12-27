@@ -1,811 +1,1020 @@
 namespace typo.server
 
-priv fn format_line_numbers_mode(mode: typo.proto.LineNumbers) -> str {
+pub fn format_line_numbers_mode(mode: typo.proto.LineNumbers) -> str {
     match mode {
-        typo.proto.LineNumbers.Absolute => "absolute"
-        typo.proto.LineNumbers.Relative => "relative"
-        typo.proto.LineNumbers.None => "none"
+        .Absolute => "absolute"
+        .Relative => "relative"
+        .None => "none"
     }
 }
 
-priv fn format_inline_diagnostics_mode(mode: typo.proto.InlineDiagnosticsMode) -> str {
+pub fn format_inline_diagnostics_mode(mode: typo.proto.InlineDiagnosticsMode) -> str {
     match mode {
-        typo.proto.InlineDiagnosticsMode.CursorLine => "cursor-line"
-        typo.proto.InlineDiagnosticsMode.All => "all"
-        typo.proto.InlineDiagnosticsMode.None => "none"
+        .CursorLine => "cursor-line"
+        .All => "all"
+        .None => "none"
     }
 }
 
-priv fn format_tab_bar_mode(mode: typo.proto.TabBarMode) -> str {
+pub fn format_tab_bar_mode(mode: typo.proto.TabBarMode) -> str {
     match mode {
-        typo.proto.TabBarMode.Multiple => "multiple"
-        typo.proto.TabBarMode.Always => "always"
-        typo.proto.TabBarMode.Never => "never"
+        .Multiple => "multiple"
+        .Always => "always"
+        .Never => "never"
     }
 }
 
-priv fn format_pane_headers_mode(mode: typo.proto.PaneHeadersMode) -> str {
+pub fn format_pane_headers_mode(mode: typo.proto.PaneHeadersMode) -> str {
     match mode {
-        typo.proto.PaneHeadersMode.Split => "split"
-        typo.proto.PaneHeadersMode.Always => "always"
-        typo.proto.PaneHeadersMode.Never => "never"
+        .Split => "split"
+        .Always => "always"
+        .Never => "never"
     }
 }
 
-priv fn format_cursor_shape_mode(mode: typo.proto.CursorShapeMode) -> str {
+pub fn format_cursor_shape_mode(mode: typo.proto.CursorShapeMode) -> str {
     match mode {
-        typo.proto.CursorShapeMode.Block => "block"
-        typo.proto.CursorShapeMode.Bar => "bar"
-        typo.proto.CursorShapeMode.Underline => "underline"
+        .Block => "block"
+        .Bar => "bar"
+        .Underline => "underline"
     }
 }
 
-priv fn format_whitespace_mode(mode: typo.proto.WhitespaceMode) -> str {
+pub fn format_whitespace_mode(mode: typo.proto.WhitespaceMode) -> str {
     match mode {
-        typo.proto.WhitespaceMode.None => "none"
-        typo.proto.WhitespaceMode.Trailing => "trailing"
-        typo.proto.WhitespaceMode.All => "all"
+        .None => "none"
+        .Trailing => "trailing"
+        .All => "all"
     }
 }
 
-priv fn format_line_ending_mode(eol: LineEnding) -> str {
+pub fn format_line_ending_mode(eol: LineEnding) -> str {
     match eol {
-        LineEnding.Lf => "lf"
-        LineEnding.Crlf => "crlf"
+        .Lf => "lf"
+        .Crlf => "crlf"
     }
 }
 
-priv fn format_search_case_mode(mode: typo.core.SearchCaseMode) -> str {
+pub fn format_search_case_mode(mode: typo.core.SearchCaseMode) -> str {
     match mode {
-        typo.core.SearchCaseMode.Smart => "smart"
-        typo.core.SearchCaseMode.Sensitive => "sensitive"
-        typo.core.SearchCaseMode.Insensitive => "insensitive"
+        .Smart => "smart"
+        .Sensitive => "sensitive"
+        .Insensitive => "insensitive"
     }
+}
+
+@derive(Copy, Eq)
+pub enum SettingId {
+    Theme
+    LineNumbers
+    MinGutterWidth
+    TabBar
+    PaneHeaders
+    CursorShape
+    TransparentBg
+    WindowTitle
+    ShowPrefixHints
+    StatusGitBranch
+    StatusLsp
+    StatusEol
+    StatusFileStats
+    SoftWrap
+    SoftWrapAtFillColumn
+    SoftWrapIndicator
+    Whitespace
+    WhitespaceSpace
+    WhitespaceTab
+    Cursorline
+    MatchBrackets
+    IndentGuides
+    RulerColumn
+    GitGutter
+    DiagnosticsGutter
+    InlineDiagnostics
+    TabWidth
+    UseTabs
+    FillColumn
+    AutoPairs
+    AutoIndent
+    ClipboardSync
+    TrimTrailingWhitespaceOnSave
+    InsertFinalNewline
+    DefaultLineEnding
+    EditorConfig
+    FormatOnSave
+    LspEnabled
+    LspDebounceMs
+    AutoComplete
+    AutoCompleteMinChars
+    Scrolloff
+    ScrollLines
+    Mouse
+    JumpLabelAlphabet
+    SearchCase
+    SearchWrapAround
+    PickerHidden
+    PickerRespectGitignore
+    CompileCommand
+    Shell
+    TerminalScrollback
+    AutoReload
+    PersistentUndo
+    CrashRecovery
+    RememberCursor
+    FrecencyRanking
+    ConfirmExit
+    ConfirmKillDirty
+}
+
+@derive(Copy, Eq)
+pub enum StrValidation {
+    TrimmedAllowEmpty
+    TrimmedNonEmptyOrDefault
+    MaxCols4
+    ExactCols1
+}
+
+@derive(Copy, Eq)
+pub enum SettingEffect {
+    None
+    EnsureCursorVisible
+    SyncPanesAndCursor
+    SoftWrapToggle
+    GitGutterToggle
+    EditorConfigRefresh
+    LspEnabledToggle
+    AutoCompleteToggle
+    InvalidateWorkspaceFiles
+}
+
+@derive(Copy, Eq)
+pub enum BoolStyle {
+    OnOff
+    ShownHidden
+    TabsSpaces
+}
+
+@derive(Copy, Eq)
+pub enum OverrideWriteMode {
+    Set
+    UpdateExisting
+}
+
+pub enum SettingKind {
+    Theme
+    Bool { style: BoolStyle = .OnOff }
+    Cycle { options: str, action: str = "Press Ret to cycle" }
+    Int {
+        min: u64
+        max: u64
+        unit: str = ""
+        zero_picker_label: str = ""
+        cmd_prefix: str = ""
+        prompt: str
+        action: str
+        values_hint: str = ""
+        msg_unit: str = ""
+    }
+    Str {
+        rule: StrValidation
+        default_str: str = ""
+        empty_picker_label: str = ""
+        reset_label: str = "default"
+        prompt: str
+        action: str
+        values_hint: str
+    }
+}
+
+pub enum SettingValue {
+    Bool(bool)
+    Int(u64)
+    Str(str)
+}
+
+pub struct SettingDescriptor {
+    pub id: SettingId
+    pub key: str
+    pub cmd_name: str = ""
+    pub toggle_cmd: str = ""
+    pub title: str
+    pub status_label: str = ""
+    pub category: str
+    pub default_display: str
+    pub doc: str
+    pub kind: SettingKind = .Bool {}
+    pub nested_table: str = ""
+    pub nested_key: str = ""
+    pub lang_override: bool = false
+    pub effect: SettingEffect = .None
+}
+
+pub fn SettingDescriptor.effective_status_label(desc: SettingDescriptor) -> str {
+    if desc.status_label.is_empty() { desc.title.clone() } else { desc.status_label.clone() }
+}
+
+/// Single canonical table of all `[editor]` settings driving TOML parsing, semantic validation,
+/// `C-s` persistence routing, the `C-x .` Settings picker, `M-x` `set.*` previews, and dispatch.
+pub fn all_setting_descriptors() -> Vec<SettingDescriptor> {
+    let out: Vec<SettingDescriptor> = []
+
+    // Appearance & View
+    out.push(SettingDescriptor {
+        id: .Theme, key: "theme", cmd_name: "set.theme",
+        title: "Color theme", category: "Appearance", default_display: "tokyo-night", kind: .Theme,
+        doc: "Editor color palette with Oklab surface tinting and WCAG AA contrast derivation.",
+    })
+    out.push(SettingDescriptor {
+        id: .LineNumbers, key: "line_numbers", cmd_name: "set.line-numbers",
+        title: "Line numbers", category: "Appearance", default_display: "absolute",
+        kind: .Cycle { options: "absolute|relative|none" }, effect: .EnsureCursorVisible,
+        doc: "Controls gutter line numbers: absolute, hybrid relative, or hidden.",
+    })
+    out.push(SettingDescriptor {
+        id: .MinGutterWidth, key: "min_gutter_width", cmd_name: "set.min-gutter-width",
+        title: "Minimum gutter width", category: "Appearance", default_display: "4",
+        kind: .Int { min: 1, max: 10, prompt: "Minimum gutter width (1-10): ", action: "Press Ret to enter width" },
+        effect: .EnsureCursorVisible,
+        doc: "Minimum digit columns reserved for line numbers in the gutter.",
+    })
+    out.push(SettingDescriptor {
+        id: .TabBar, key: "tab_bar", cmd_name: "set.tab-bar",
+        title: "Tab bar visibility", status_label: "Tab bar", category: "Appearance", default_display: "multiple",
+        kind: .Cycle { options: "multiple|always|never" }, effect: .SyncPanesAndCursor,
+        doc: "Controls when the top buffer tab bar is displayed (multiple buffers, always, or never).",
+    })
+    out.push(SettingDescriptor {
+        id: .PaneHeaders, key: "pane_headers", cmd_name: "set.pane-headers",
+        title: "Pane headers", category: "Appearance", default_display: "split",
+        kind: .Cycle { options: "split|always|never" }, effect: .SyncPanesAndCursor,
+        doc: "Controls when per-pane title header bars are displayed (only in splits, always, or never).",
+    })
+    out.push(SettingDescriptor {
+        id: .CursorShape, key: "cursor_shape", cmd_name: "set.cursor-shape",
+        title: "Cursor shape", category: "Appearance", default_display: "block",
+        kind: .Cycle { options: "block|bar|underline" },
+        doc: "Terminal cursor shape used in editor panes (prompts/pickers still use bar).",
+    })
+    out.push(SettingDescriptor {
+        id: .TransparentBg, key: "transparent_bg", cmd_name: "set.transparent-bg",
+        title: "Transparent background", category: "Appearance", default_display: "off",
+        doc: "Use the terminal's default/transparent background color instead of the theme's background.",
+    })
+    out.push(SettingDescriptor {
+        id: .WindowTitle, key: "window_title", cmd_name: "set.window-title",
+        title: "Terminal window title", category: "Appearance", default_display: "on",
+        doc: "Dynamically update the terminal emulator's window title with the active buffer name.",
+    })
+    out.push(SettingDescriptor {
+        id: .ShowPrefixHints, key: "show_prefix_hints", cmd_name: "set.prefix-hints",
+        title: "Prefix key hints", category: "Appearance", default_display: "on",
+        doc: "Show the bottom-right floating key-hint popup when pressing prefix chords (C-x, M-s, M-g, C-c).",
+    })
+    out.push(SettingDescriptor {
+        id: .StatusGitBranch, key: "status_git_branch", cmd_name: "set.status-git-branch",
+        title: "Statusline: Git branch", status_label: "Statusline Git branch",
+        category: "Statusline", default_display: "on",
+        kind: .Bool { style: .ShownHidden }, nested_table: "[editor.statusline]", nested_key: "git_branch",
+        doc: "Display the [git:<branch>] badge in the bottom statusline.",
+    })
+    out.push(SettingDescriptor {
+        id: .StatusLsp, key: "status_lsp", cmd_name: "set.status-lsp",
+        title: "Statusline: LSP status", status_label: "Statusline LSP badge",
+        category: "Statusline", default_display: "on",
+        kind: .Bool { style: .ShownHidden }, nested_table: "[editor.statusline]", nested_key: "lsp_status",
+        doc: "Display the [lsp:...] language server & diagnostic count badge in the statusline.",
+    })
+    out.push(SettingDescriptor {
+        id: .StatusEol, key: "status_eol", cmd_name: "set.status-eol",
+        title: "Statusline: EOL indicator", status_label: "Statusline EOL indicator",
+        category: "Statusline", default_display: "off",
+        kind: .Bool { style: .ShownHidden }, nested_table: "[editor.statusline]", nested_key: "eol",
+        doc: "Display the active buffer's [LF] or [CRLF] line-ending style in the statusline.",
+    })
+    out.push(SettingDescriptor {
+        id: .StatusFileStats, key: "status_file_stats", cmd_name: "set.status-file-stats",
+        title: "Statusline: file stats", status_label: "Statusline file stats",
+        category: "Statusline", default_display: "off",
+        kind: .Bool { style: .ShownHidden }, nested_table: "[editor.statusline]", nested_key: "file_stats",
+        doc: "Display active buffer line count and byte/KB size in the statusline.",
+    })
+    out.push(SettingDescriptor {
+        id: .SoftWrap, key: "soft_wrap", cmd_name: "set.soft-wrap",
+        title: "Soft line wrap", status_label: "Soft wrap", category: "Appearance", default_display: "off",
+        lang_override: true, effect: .SoftWrapToggle,
+        doc: "Wrap long lines visually at the pane width instead of scrolling horizontally.",
+    })
+    out.push(SettingDescriptor {
+        id: .SoftWrapAtFillColumn, key: "soft_wrap_at_fill_column", cmd_name: "set.soft-wrap-at-fill-column",
+        title: "Soft wrap at fill column", category: "Appearance", default_display: "off",
+        lang_override: true, effect: .EnsureCursorVisible,
+        doc: "When soft_wrap is enabled, cap wrap width to fill_column instead of the full pane width.",
+    })
+    out.push(SettingDescriptor {
+        id: .SoftWrapIndicator, key: "soft_wrap_indicator",
+        title: "Soft wrap indicator", category: "Appearance", default_display: "↪ ",
+        kind: .Str {
+            rule: .MaxCols4, default_str: "↪ ",
+            prompt: "Soft wrap indicator (1-4 cols, empty = default): ",
+            action: "Press Ret to edit indicator", values_hint: "1-4 column string (empty = default)",
+        },
+        doc: "Gutter glyph shown on soft-wrapped continuation rows.",
+    })
+    out.push(SettingDescriptor {
+        id: .Whitespace, key: "whitespace", cmd_name: "set.whitespace",
+        title: "Visible whitespace", status_label: "Whitespace", category: "Appearance", default_display: "none",
+        kind: .Cycle { options: "none|trailing|all" },
+        doc: "Render subtle markers (· for spaces, → for tabs) on trailing whitespace or all whitespace.",
+    })
+    out.push(SettingDescriptor {
+        id: .WhitespaceSpace, key: "whitespace_space",
+        title: "Whitespace space glyph", category: "Appearance", default_display: "·",
+        kind: .Str {
+            rule: .ExactCols1, default_str: "·",
+            prompt: "Whitespace space glyph (1 col, empty = default): ",
+            action: "Press Ret to edit space glyph", values_hint: "1-column character (empty = default)",
+        },
+        nested_table: "[editor.whitespace_chars]", nested_key: "space",
+        doc: "Glyph used to render visible spaces when whitespace is trailing or all.",
+    })
+    out.push(SettingDescriptor {
+        id: .WhitespaceTab, key: "whitespace_tab",
+        title: "Whitespace tab glyph", category: "Appearance", default_display: "→",
+        kind: .Str {
+            rule: .ExactCols1, default_str: "→",
+            prompt: "Whitespace tab glyph (1 col, empty = default): ",
+            action: "Press Ret to edit tab glyph", values_hint: "1-column character (empty = default)",
+        },
+        nested_table: "[editor.whitespace_chars]", nested_key: "tab",
+        doc: "Glyph used to render visible tab stops when whitespace is trailing or all.",
+    })
+    out.push(SettingDescriptor {
+        id: .Cursorline, key: "cursorline", cmd_name: "set.cursorline",
+        title: "Cursorline highlight", status_label: "Cursorline", category: "Appearance", default_display: "on",
+        doc: "Subtle background highlight on the active cursor line.",
+    })
+    out.push(SettingDescriptor {
+        id: .MatchBrackets, key: "match_brackets", cmd_name: "set.match-brackets",
+        title: "Matching bracket highlight", category: "Appearance", default_display: "on",
+        doc: "Highlight the matching (), [], or {} delimiter at or before the cursor.",
+    })
+    out.push(SettingDescriptor {
+        id: .IndentGuides, key: "indent_guides", cmd_name: "set.indent-guides",
+        title: "Indent guides", category: "Appearance", default_display: "on", lang_override: true,
+        doc: "Render subtle vertical indentation guide bars every tab_width columns.",
+    })
+    out.push(SettingDescriptor {
+        id: .RulerColumn, key: "ruler_column", cmd_name: "set.ruler-column", toggle_cmd: "set.ruler",
+        title: "Column ruler", category: "Appearance", default_display: "0 (off)",
+        kind: .Int {
+            min: 0, max: 300, zero_picker_label: "off", cmd_prefix: "col ",
+            prompt: "Column ruler (0 disables, 1-300): ",
+            action: "Press Ret to enter column number", values_hint: "0 (off) or 1..300",
+        },
+        lang_override: true,
+        doc: "Optional vertical column guide bar (set to 0 to disable).",
+    })
+    out.push(SettingDescriptor {
+        id: .GitGutter, key: "git_gutter", cmd_name: "set.git-gutter",
+        title: "Git gutter", category: "Appearance", default_display: "on", effect: .GitGutterToggle,
+        doc: "Show live Git added/modified/deleted indicators beside line numbers.",
+    })
+    out.push(SettingDescriptor {
+        id: .DiagnosticsGutter, key: "diagnostics_gutter", cmd_name: "set.diagnostics-gutter",
+        title: "Diagnostics gutter", category: "Diagnostics", default_display: "on", effect: .SyncPanesAndCursor,
+        doc: "Show LSP error/warning/info icons in the gutter independently of git_gutter.",
+    })
+    out.push(SettingDescriptor {
+        id: .InlineDiagnostics, key: "inline_diagnostics", cmd_name: "set.inline-diagnostics",
+        title: "Inline LSP diagnostics", status_label: "Inline diagnostics",
+        category: "Diagnostics", default_display: "cursor-line",
+        kind: .Cycle { options: "cursor-line|all|none" },
+        doc: "Display single-line LSP error/warning annotations at the end of lines.",
+    })
+
+    // Editing & Indentation
+    out.push(SettingDescriptor {
+        id: .TabWidth, key: "tab_width", cmd_name: "set.tab-width",
+        title: "Tab width", category: "Editing", default_display: "4",
+        kind: .Int { min: 1, max: 16, prompt: "Tab width (1-16): ", action: "Press Ret to enter tab width" },
+        lang_override: true, effect: .EnsureCursorVisible,
+        doc: "Number of columns per tab stop and indentation level.",
+    })
+    out.push(SettingDescriptor {
+        id: .UseTabs, key: "use_tabs", cmd_name: "set.use-tabs",
+        title: "Use tabs (vs spaces)", category: "Editing", default_display: "spaces (false)",
+        kind: .Bool { style: .TabsSpaces }, lang_override: true,
+        doc: "Insert literal tab characters instead of spaces when pressing Tab or indenting.",
+    })
+    out.push(SettingDescriptor {
+        id: .FillColumn, key: "fill_column", cmd_name: "set.fill-column",
+        title: "Fill column", category: "Editing", default_display: "80",
+        kind: .Int { min: 20, max: 240, prompt: "Fill column (20-240): ", action: "Press Ret to enter fill column" },
+        lang_override: true,
+        doc: "Target wrap width used by M-q (edit.fill-paragraph) and ruler toggle default.",
+    })
+    out.push(SettingDescriptor {
+        id: .AutoPairs, key: "auto_pairs", cmd_name: "set.auto-pairs",
+        title: "Auto-pairs", category: "Editing", default_display: "on", lang_override: true,
+        doc: "Smart auto-closing brackets and quotes with skip-over and paired backspace.",
+    })
+    out.push(SettingDescriptor {
+        id: .AutoIndent, key: "auto_indent", cmd_name: "set.auto-indent",
+        title: "Auto-indent on newline", status_label: "Auto-indent",
+        category: "Editing", default_display: "on", lang_override: true,
+        doc: "Carry over leading indentation and add an indent level after {, (, [, or : on Enter.",
+    })
+    out.push(SettingDescriptor {
+        id: .ClipboardSync, key: "clipboard_sync", cmd_name: "set.clipboard-sync",
+        title: "System clipboard sync", category: "Editing", default_display: "on",
+        doc: "Mirror kill-ring copy/kill text to the OS clipboard via OSC 52.",
+    })
+    out.push(SettingDescriptor {
+        id: .TrimTrailingWhitespaceOnSave, key: "trim_trailing_whitespace_on_save",
+        cmd_name: "set.trim-trailing-whitespace",
+        title: "Trim trailing whitespace on save", category: "Editing", default_display: "off", lang_override: true,
+        doc: "Strip trailing spaces and tabs from every line automatically before saving.",
+    })
+    out.push(SettingDescriptor {
+        id: .InsertFinalNewline, key: "insert_final_newline", cmd_name: "set.insert-final-newline",
+        title: "Insert final newline on save", category: "Editing", default_display: "off", lang_override: true,
+        doc: "Ensure non-empty buffers end with a trailing newline automatically when saved.",
+    })
+    out.push(SettingDescriptor {
+        id: .DefaultLineEnding, key: "default_line_ending", cmd_name: "set.default-line-ending",
+        title: "Default line ending", category: "Editing", default_display: "lf",
+        kind: .Cycle { options: "lf|crlf", action: "Press Ret to toggle" }, lang_override: true,
+        doc: "Line ending inserted in new buffers (existing buffers preserve their current EOL).",
+    })
+    out.push(SettingDescriptor {
+        id: .EditorConfig, key: "editorconfig", cmd_name: "set.editorconfig",
+        title: "EditorConfig support", status_label: "EditorConfig",
+        category: "Editing", default_display: "on", effect: .EditorConfigRefresh,
+        doc: "Inherit indent_style, indent_size, tab_width, end_of_line, trim, final_newline, and max_line_length from .editorconfig files.",
+    })
+    out.push(SettingDescriptor {
+        id: .FormatOnSave, key: "format_on_save", cmd_name: "set.format-on-save",
+        title: "Format on save (LSP)", status_label: "Format on save",
+        category: "LSP", default_display: "off", lang_override: true,
+        doc: "Automatically request LSP document formatting before writing the buffer to disk.",
+    })
+
+    // LSP Completion
+    out.push(SettingDescriptor {
+        id: .LspEnabled, key: "lsp_enabled", cmd_name: "set.lsp-enabled",
+        title: "Enable LSP globally", status_label: "LSP",
+        category: "LSP", default_display: "on", effect: .LspEnabledToggle,
+        doc: "Master toggle for all language server features (diagnostics, completion, hover, goto-definition, format).",
+    })
+    out.push(SettingDescriptor {
+        id: .LspDebounceMs, key: "lsp_debounce_ms", cmd_name: "set.lsp-debounce-ms",
+        title: "LSP debounce delay (ms)", status_label: "LSP debounce delay", category: "LSP", default_display: "150ms",
+        kind: .Int {
+            min: 20, max: 2000, unit: "ms",
+            prompt: "LSP debounce delay ms (20-2000): ", action: "Press Ret to enter milliseconds", msg_unit: " ms",
+        },
+        doc: "Idle typing delay before flushing LSP didChange, Git gutter diff, and crash-recovery snapshots.",
+    })
+    out.push(SettingDescriptor {
+        id: .AutoComplete, key: "auto_complete", cmd_name: "set.auto-complete",
+        title: "LSP auto-complete", category: "LSP", default_display: "on", effect: .AutoCompleteToggle,
+        doc: "Automatically trigger floating LSP completion popup while typing.",
+    })
+    out.push(SettingDescriptor {
+        id: .AutoCompleteMinChars, key: "auto_complete_min_chars", cmd_name: "set.auto-complete-min-chars",
+        title: "Auto-complete min chars", category: "LSP", default_display: "2",
+        kind: .Int {
+            min: 0, max: 16, prompt: "Auto-complete min chars (0-16): ",
+            action: "Press Ret to enter min chars", values_hint: "0..16 (0 = trigger chars only)",
+        },
+        doc: "Minimum identifier characters before auto-triggering LSP completions.",
+    })
+
+    // Scrolling & Navigation
+    out.push(SettingDescriptor {
+        id: .Scrolloff, key: "scrolloff", cmd_name: "set.scrolloff",
+        title: "Scrolloff margin", status_label: "Scrolloff", category: "Navigation", default_display: "3",
+        kind: .Int { min: 0, max: 20, prompt: "Scrolloff margin (0-20): ", action: "Press Ret to enter scrolloff" },
+        effect: .EnsureCursorVisible,
+        doc: "Minimum context lines kept visible above and below the cursor when scrolling.",
+    })
+    out.push(SettingDescriptor {
+        id: .ScrollLines, key: "scroll_lines", cmd_name: "set.scroll-lines",
+        title: "Mouse scroll lines", category: "Navigation", default_display: "3",
+        kind: .Int { min: 1, max: 20, prompt: "Mouse scroll lines (1-20): ", action: "Press Ret to enter scroll lines" },
+        doc: "Number of lines scrolled per mouse wheel tick in editor and terminal panes.",
+    })
+    out.push(SettingDescriptor {
+        id: .Mouse, key: "mouse", cmd_name: "set.mouse",
+        title: "Mouse support", category: "Navigation", default_display: "on",
+        doc: "Enable terminal mouse clicks, drags, split resizing, and wheel scrolling (disable in config.toml for native terminal selection).",
+    })
+    out.push(SettingDescriptor {
+        id: .JumpLabelAlphabet, key: "jump_label_alphabet",
+        title: "Jump label alphabet", category: "Navigation",
+        default_display: typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone(),
+        kind: .Str {
+            rule: .TrimmedNonEmptyOrDefault, default_str: typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone(),
+            prompt: "Jump label alphabet (empty = default): ",
+            action: "Press Ret to edit alphabet", values_hint: "non-empty ASCII/UTF-8 character list",
+        },
+        doc: "Label characters used by M-j (goto.word) and M-s j (cursor.jump-add), ordered closest-first.",
+    })
+    out.push(SettingDescriptor {
+        id: .SearchCase, key: "search_case", cmd_name: "set.search-case",
+        title: "Search case sensitivity", status_label: "Search case", category: "Navigation", default_display: "smart",
+        kind: .Cycle { options: "smart|sensitive|insensitive" },
+        doc: "Case matching policy for incremental search (C-s / C-r).",
+    })
+    out.push(SettingDescriptor {
+        id: .SearchWrapAround, key: "search_wrap_around", cmd_name: "set.search-wrap-around",
+        title: "Search wrap-around", category: "Navigation", default_display: "on",
+        doc: "Wrap around buffer start/end when no further match is found during C-s / C-r.",
+    })
+    out.push(SettingDescriptor {
+        id: .PickerHidden, key: "picker_hidden", cmd_name: "set.picker-hidden",
+        title: "Picker: include hidden files", status_label: "Picker hidden files",
+        category: "Navigation", default_display: "on", effect: .InvalidateWorkspaceFiles,
+        doc: "Include dotfiles and dot-directories in file pickers (C-x p f) and project grep (M-s g).",
+    })
+    out.push(SettingDescriptor {
+        id: .PickerRespectGitignore, key: "picker_respect_gitignore", cmd_name: "set.picker-gitignore",
+        title: "Picker: respect .gitignore", status_label: "Picker .gitignore filtering",
+        category: "Navigation", default_display: "on", effect: .InvalidateWorkspaceFiles,
+        doc: "Filter files using workspace .gitignore rules in file pickers and project grep.",
+    })
+
+    // Tools & Persistence
+    out.push(SettingDescriptor {
+        id: .CompileCommand, key: "compile_command",
+        title: "Default compile command", status_label: "Compile command", category: "Tools", default_display: "auto-detect",
+        kind: .Str {
+            rule: .TrimmedAllowEmpty, empty_picker_label: "auto-detect", reset_label: "auto-detect",
+            prompt: "Default compile command (empty = auto): ",
+            action: "Press Ret to edit compile command", values_hint: "command string (empty = auto-detect)",
+        },
+        doc: "Default command pre-filled by compile.run (C-x p c).",
+    })
+    out.push(SettingDescriptor {
+        id: .Shell, key: "shell",
+        title: "Terminal shell", category: "Tools", default_display: "auto ($$SHELL or /bin/sh)",
+        kind: .Str {
+            rule: .TrimmedAllowEmpty, empty_picker_label: "auto ($$SHELL)", reset_label: "$$SHELL",
+            prompt: "Terminal shell (empty = $$SHELL): ",
+            action: "Press Ret to edit shell path", values_hint: "path to shell (empty = default)",
+        },
+        doc: "Shell executable launched by new integrated PTY terminals (C-x p t).",
+    })
+    out.push(SettingDescriptor {
+        id: .TerminalScrollback, key: "terminal_scrollback", cmd_name: "set.terminal-scrollback",
+        title: "Terminal scrollback lines", status_label: "Terminal scrollback", category: "Tools", default_display: "4000",
+        kind: .Int {
+            min: 0, max: 100000, zero_picker_label: "disabled",
+            prompt: "Terminal scrollback lines (0-100000): ",
+            action: "Press Ret to enter scrollback lines",
+            values_hint: "0 (disabled) or 1..100000", msg_unit: " lines",
+        },
+        doc: "Maximum scrollback lines retained by new integrated PTY terminals and line-mode copy snapshots.",
+    })
+    out.push(SettingDescriptor {
+        id: .AutoReload, key: "auto_reload", cmd_name: "set.auto-reload",
+        title: "Auto-reload on disk change", status_label: "Auto-reload", category: "Persistence", default_display: "on",
+        doc: "Automatically reload clean buffers when modified externally on disk (otherwise warns).",
+    })
+    out.push(SettingDescriptor {
+        id: .PersistentUndo, key: "persistent_undo",
+        title: "Persistent undo", category: "Persistence", default_display: "on",
+        doc: "Persist Zstd-compressed undo trees under XDG state directory on file save.",
+    })
+    out.push(SettingDescriptor {
+        id: .CrashRecovery, key: "crash_recovery",
+        title: "Crash recovery snapshots", status_label: "Crash recovery", category: "Persistence", default_display: "on",
+        doc: "Automatically write dirty-buffer recovery snapshots on idle debounce flush.",
+    })
+    out.push(SettingDescriptor {
+        id: .RememberCursor, key: "remember_cursor", cmd_name: "set.remember-cursor",
+        title: "Remember cursor positions", status_label: "Cursor position memory", category: "Persistence", default_display: "on",
+        doc: "Restore and persist per-file cursor offset and scroll position in workspace memory.",
+    })
+    out.push(SettingDescriptor {
+        id: .FrecencyRanking, key: "frecency_ranking", cmd_name: "set.frecency-ranking",
+        title: "Picker frecency ranking", category: "Persistence", default_display: "on",
+        doc: "Boost frequently and recently used files and M-x commands in floating pickers.",
+    })
+    out.push(SettingDescriptor {
+        id: .ConfirmExit, key: "confirm_exit", cmd_name: "set.confirm-exit",
+        title: "Confirm exit with dirty buffers", status_label: "Confirm exit", category: "Persistence", default_display: "on",
+        doc: "Require pressing C-x C-c twice when exiting standalone mode with unsaved changes.",
+    })
+    out.push(SettingDescriptor {
+        id: .ConfirmKillDirty, key: "confirm_kill_dirty", cmd_name: "set.confirm-kill-dirty",
+        title: "Confirm killing dirty buffer", status_label: "Confirm kill dirty buffer", category: "Persistence", default_display: "on",
+        doc: "Require pressing C-x k twice when closing a buffer with unsaved changes.",
+    })
+
+    out
+}
+
+pub fn find_setting_descriptor(key: str) -> Option<SettingDescriptor> {
+    for desc in move all_setting_descriptors() {
+        if desc.key == key {
+            return .Some(move desc)
+        }
+    }
+    .None
+}
+
+pub fn find_setting_by_command(cmd_name: str) -> Option<SettingDescriptor> {
+    if cmd_name.is_empty() {
+        return .None
+    }
+    for desc in move all_setting_descriptors() {
+        if desc.cmd_name == cmd_name || desc.toggle_cmd == cmd_name {
+            return .Some(move desc)
+        }
+    }
+    .None
+}
+
+pub fn read_setting_value(config: EditorConfig, id: SettingId) -> SettingValue {
+    match id {
+        .Theme => .Str(config.theme.clone())
+        .LineNumbers => .Str(format_line_numbers_mode(config.line_numbers))
+        .MinGutterWidth => .Int(config.min_gutter_width)
+        .TabBar => .Str(format_tab_bar_mode(config.tab_bar))
+        .PaneHeaders => .Str(format_pane_headers_mode(config.pane_headers))
+        .CursorShape => .Str(format_cursor_shape_mode(config.cursor_shape))
+        .TransparentBg => .Bool(config.transparent_bg)
+        .WindowTitle => .Bool(config.window_title)
+        .ShowPrefixHints => .Bool(config.show_prefix_hints)
+        .StatusGitBranch => .Bool(config.status_git_branch)
+        .StatusLsp => .Bool(config.status_lsp)
+        .StatusEol => .Bool(config.status_eol)
+        .StatusFileStats => .Bool(config.status_file_stats)
+        .SoftWrap => .Bool(config.soft_wrap)
+        .SoftWrapAtFillColumn => .Bool(config.soft_wrap_at_fill_column)
+        .SoftWrapIndicator => .Str(config.soft_wrap_indicator.clone())
+        .Whitespace => .Str(format_whitespace_mode(config.whitespace))
+        .WhitespaceSpace => .Str(config.whitespace_space.clone())
+        .WhitespaceTab => .Str(config.whitespace_tab.clone())
+        .Cursorline => .Bool(config.cursorline)
+        .MatchBrackets => .Bool(config.match_brackets)
+        .IndentGuides => .Bool(config.indent_guides)
+        .RulerColumn => .Int(config.ruler_column)
+        .GitGutter => .Bool(config.git_gutter)
+        .DiagnosticsGutter => .Bool(config.diagnostics_gutter)
+        .InlineDiagnostics => .Str(format_inline_diagnostics_mode(config.inline_diagnostics))
+        .TabWidth => .Int(config.tab_width)
+        .UseTabs => .Bool(config.use_tabs)
+        .FillColumn => .Int(config.fill_column)
+        .AutoPairs => .Bool(config.auto_pairs)
+        .AutoIndent => .Bool(config.auto_indent)
+        .ClipboardSync => .Bool(config.clipboard_sync)
+        .TrimTrailingWhitespaceOnSave => .Bool(config.trim_trailing_whitespace_on_save)
+        .InsertFinalNewline => .Bool(config.insert_final_newline)
+        .DefaultLineEnding => .Str(format_line_ending_mode(config.default_line_ending))
+        .EditorConfig => .Bool(config.editorconfig)
+        .FormatOnSave => .Bool(config.format_on_save)
+        .LspEnabled => .Bool(config.lsp_enabled)
+        .LspDebounceMs => .Int(config.lsp_debounce_ms)
+        .AutoComplete => .Bool(config.auto_complete)
+        .AutoCompleteMinChars => .Int(config.auto_complete_min_chars)
+        .Scrolloff => .Int(config.scrolloff)
+        .ScrollLines => .Int(config.scroll_lines)
+        .Mouse => .Bool(config.mouse)
+        .JumpLabelAlphabet => .Str(config.jump_label_alphabet.clone())
+        .SearchCase => .Str(format_search_case_mode(config.search_case))
+        .SearchWrapAround => .Bool(config.search_wrap_around)
+        .PickerHidden => .Bool(config.picker_hidden)
+        .PickerRespectGitignore => .Bool(config.picker_respect_gitignore)
+        .CompileCommand => .Str(config.compile_command.clone())
+        .Shell => .Str(config.shell.clone())
+        .TerminalScrollback => .Int(config.terminal_scrollback)
+        .AutoReload => .Bool(config.auto_reload)
+        .PersistentUndo => .Bool(config.persistent_undo)
+        .CrashRecovery => .Bool(config.crash_recovery)
+        .RememberCursor => .Bool(config.remember_cursor)
+        .FrecencyRanking => .Bool(config.frecency_ranking)
+        .ConfirmExit => .Bool(config.confirm_exit)
+        .ConfirmKillDirty => .Bool(config.confirm_kill_dirty)
+    }
+}
+
+pub fn write_setting_bool(mut config: EditorConfig, id: SettingId, value: bool) -> bool {
+    match id {
+        .TransparentBg => { config.transparent_bg = value; true }
+        .WindowTitle => { config.window_title = value; true }
+        .ShowPrefixHints => { config.show_prefix_hints = value; true }
+        .StatusGitBranch => { config.status_git_branch = value; true }
+        .StatusLsp => { config.status_lsp = value; true }
+        .StatusEol => { config.status_eol = value; true }
+        .StatusFileStats => { config.status_file_stats = value; true }
+        .SoftWrap => { config.soft_wrap = value; true }
+        .SoftWrapAtFillColumn => { config.soft_wrap_at_fill_column = value; true }
+        .Cursorline => { config.cursorline = value; true }
+        .MatchBrackets => { config.match_brackets = value; true }
+        .IndentGuides => { config.indent_guides = value; true }
+        .GitGutter => { config.git_gutter = value; true }
+        .DiagnosticsGutter => { config.diagnostics_gutter = value; true }
+        .UseTabs => { config.use_tabs = value; true }
+        .AutoPairs => { config.auto_pairs = value; true }
+        .AutoIndent => { config.auto_indent = value; true }
+        .ClipboardSync => { config.clipboard_sync = value; true }
+        .TrimTrailingWhitespaceOnSave => { config.trim_trailing_whitespace_on_save = value; true }
+        .InsertFinalNewline => { config.insert_final_newline = value; true }
+        .EditorConfig => { config.editorconfig = value; true }
+        .FormatOnSave => { config.format_on_save = value; true }
+        .LspEnabled => { config.lsp_enabled = value; true }
+        .AutoComplete => { config.auto_complete = value; true }
+        .Mouse => { config.mouse = value; true }
+        .SearchWrapAround => { config.search_wrap_around = value; true }
+        .PickerHidden => { config.picker_hidden = value; true }
+        .PickerRespectGitignore => { config.picker_respect_gitignore = value; true }
+        .AutoReload => { config.auto_reload = value; true }
+        .PersistentUndo => { config.persistent_undo = value; true }
+        .CrashRecovery => { config.crash_recovery = value; true }
+        .RememberCursor => { config.remember_cursor = value; true }
+        .FrecencyRanking => { config.frecency_ranking = value; true }
+        .ConfirmExit => { config.confirm_exit = value; true }
+        .ConfirmKillDirty => { config.confirm_kill_dirty = value; true }
+        _ => false
+    }
+}
+
+pub fn write_setting_u64(mut config: EditorConfig, id: SettingId, value: u64) -> bool {
+    match id {
+        .MinGutterWidth => { config.min_gutter_width = value; true }
+        .RulerColumn => { config.ruler_column = value; true }
+        .TabWidth => { config.tab_width = value; true }
+        .FillColumn => { config.fill_column = value; true }
+        .LspDebounceMs => { config.lsp_debounce_ms = value; true }
+        .AutoCompleteMinChars => { config.auto_complete_min_chars = value; true }
+        .Scrolloff => { config.scrolloff = value; true }
+        .ScrollLines => { config.scroll_lines = value; true }
+        .TerminalScrollback => { config.terminal_scrollback = value; true }
+        _ => false
+    }
+}
+
+pub fn write_setting_str(mut config: EditorConfig, id: SettingId, move value: str) -> bool {
+    match id {
+        .Theme => { config.theme = move value; true }
+        .SoftWrapIndicator => { config.soft_wrap_indicator = move value; true }
+        .WhitespaceSpace => { config.whitespace_space = move value; true }
+        .WhitespaceTab => { config.whitespace_tab = move value; true }
+        .JumpLabelAlphabet => { config.jump_label_alphabet = move value; true }
+        .CompileCommand => { config.compile_command = move value; true }
+        .Shell => { config.shell = move value; true }
+        _ => false
+    }
+}
+
+pub fn validate_str_setting(rule: StrValidation, raw: str) -> Option<str> {
+    match rule {
+        .TrimmedAllowEmpty => .Some(raw.trim())
+        .TrimmedNonEmptyOrDefault => {
+            let trimmed = raw.trim()
+            if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+        }
+        .MaxCols4 => {
+            if !raw.is_empty() && ui.tokens.str_width_with(raw, .Unicode) <= 4 {
+                .Some(raw.clone())
+            } else {
+                .None
+            }
+        }
+        .ExactCols1 => {
+            if !raw.is_empty() && ui.tokens.str_width_with(raw, .Unicode) == 1 {
+                .Some(raw.clone())
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+pub fn parse_and_set_enum_setting(mut config: EditorConfig, id: SettingId, raw: str) -> bool {
+    match id {
+        .LineNumbers => if parse_line_numbers(raw) is .Some(m) { config.line_numbers = m; true } else { false }
+        .TabBar => if parse_tab_bar_mode(raw) is .Some(m) { config.tab_bar = m; true } else { false }
+        .PaneHeaders => if parse_pane_headers_mode(raw) is .Some(m) { config.pane_headers = m; true } else { false }
+        .CursorShape => if parse_cursor_shape_mode(raw) is .Some(m) { config.cursor_shape = m; true } else { false }
+        .Whitespace => if parse_whitespace_mode(raw) is .Some(m) { config.whitespace = m; true } else { false }
+        .InlineDiagnostics => if parse_inline_diagnostics(raw) is .Some(m) { config.inline_diagnostics = m; true } else { false }
+        .DefaultLineEnding => if parse_line_ending(raw) is .Some(m) { config.default_line_ending = m; true } else { false }
+        .SearchCase => if parse_search_case_mode(raw) is .Some(m) { config.search_case = m; true } else { false }
+        _ => false
+    }
+}
+
+pub fn cycle_enum_setting(mut config: EditorConfig, id: SettingId) -> Option<str> {
+    match id {
+        .LineNumbers => {
+            config.line_numbers = match config.line_numbers { .Absolute => .Relative, .Relative => .None, .None => .Absolute }
+            .Some(format_line_numbers_mode(config.line_numbers))
+        }
+        .TabBar => {
+            config.tab_bar = match config.tab_bar { .Multiple => .Always, .Always => .Never, .Never => .Multiple }
+            .Some(format_tab_bar_mode(config.tab_bar))
+        }
+        .PaneHeaders => {
+            config.pane_headers = match config.pane_headers { .Split => .Always, .Always => .Never, .Never => .Split }
+            .Some(format_pane_headers_mode(config.pane_headers))
+        }
+        .CursorShape => {
+            config.cursor_shape = match config.cursor_shape { .Block => .Bar, .Bar => .Underline, .Underline => .Block }
+            .Some(format_cursor_shape_mode(config.cursor_shape))
+        }
+        .Whitespace => {
+            config.whitespace = match config.whitespace { .None => .Trailing, .Trailing => .All, .All => .None }
+            .Some(format_whitespace_mode(config.whitespace))
+        }
+        .InlineDiagnostics => {
+            config.inline_diagnostics = match config.inline_diagnostics { .CursorLine => .All, .All => .None, .None => .CursorLine }
+            .Some(format_inline_diagnostics_mode(config.inline_diagnostics))
+        }
+        .DefaultLineEnding => {
+            config.default_line_ending = match config.default_line_ending { .Lf => .Crlf, .Crlf => .Lf }
+            .Some(format_line_ending_mode(config.default_line_ending))
+        }
+        .SearchCase => {
+            config.search_case = match config.search_case { .Smart => .Sensitive, .Sensitive => .Insensitive, .Insensitive => .Smart }
+            .Some(format_search_case_mode(config.search_case))
+        }
+        _ => .None
+    }
+}
+
+pub fn read_effective_bool(eff: EffectiveBufferConfig, id: SettingId) -> Option<bool> {
+    match id {
+        .SoftWrap => .Some(eff.soft_wrap)
+        .SoftWrapAtFillColumn => .Some(eff.soft_wrap_at_fill_column)
+        .IndentGuides => .Some(eff.indent_guides)
+        .AutoPairs => .Some(eff.auto_pairs)
+        .UseTabs => .Some(eff.use_tabs)
+        .AutoIndent => .Some(eff.auto_indent)
+        .TrimTrailingWhitespaceOnSave => .Some(eff.trim_trailing_whitespace_on_save)
+        .InsertFinalNewline => .Some(eff.insert_final_newline)
+        .FormatOnSave => .Some(eff.format_on_save)
+        _ => .None
+    }
+}
+
+pub fn write_lang_override_bool(
+    mut ov: LanguageOverrideConfig,
+    id: SettingId,
+    value: bool,
+    mode: OverrideWriteMode,
+) -> bool {
+    let apply = mode == .Set
+    match id {
+        .UseTabs => if apply || ov.use_tabs.is_some() { ov.use_tabs = .Some(value); true } else { false }
+        .SoftWrap => if apply || ov.soft_wrap.is_some() { ov.soft_wrap = .Some(value); true } else { false }
+        .SoftWrapAtFillColumn => if apply || ov.soft_wrap_at_fill_column.is_some() { ov.soft_wrap_at_fill_column = .Some(value); true } else { false }
+        .AutoPairs => if apply || ov.auto_pairs.is_some() { ov.auto_pairs = .Some(value); true } else { false }
+        .IndentGuides => if apply || ov.indent_guides.is_some() { ov.indent_guides = .Some(value); true } else { false }
+        .AutoIndent => if apply || ov.auto_indent.is_some() { ov.auto_indent = .Some(value); true } else { false }
+        .TrimTrailingWhitespaceOnSave => if apply || ov.trim_trailing_whitespace_on_save.is_some() { ov.trim_trailing_whitespace_on_save = .Some(value); true } else { false }
+        .InsertFinalNewline => if apply || ov.insert_final_newline.is_some() { ov.insert_final_newline = .Some(value); true } else { false }
+        .FormatOnSave => if apply || ov.format_on_save.is_some() { ov.format_on_save = .Some(value); true } else { false }
+        _ => false
+    }
+}
+
+pub fn write_lang_override_u64(
+    mut ov: LanguageOverrideConfig,
+    id: SettingId,
+    value: u64,
+    mode: OverrideWriteMode,
+) -> bool {
+    let apply = mode == .Set
+    match id {
+        .TabWidth => if apply || ov.tab_width.is_some() { ov.tab_width = .Some(value); true } else { false }
+        .FillColumn => if apply || ov.fill_column.is_some() { ov.fill_column = .Some(value); true } else { false }
+        .RulerColumn => if apply || ov.ruler_column.is_some() { ov.ruler_column = .Some(value); true } else { false }
+        _ => false
+    }
+}
+
+/// Format the current `[editor]` value of `key` as a valid TOML value literal for persistence.
+pub fn toml_value_for_editor_setting(config: EditorConfig, key: str) -> Option<str> {
+    let .Some(desc) = find_setting_descriptor(key) else { return .None }
+    match read_setting_value(config, desc.id) {
+        .Bool(v) => .Some(if v { "true" } else { "false" })
+        .Int(v) => .Some("${v}")
+        .Str(s) => .Some(toml_quote_str(s))
+    }
+}
+
+@derive(Copy, Eq)
+priv enum SettingDisplayContext {
+    Picker
+    Command
 }
 
 priv fn format_on_off(enabled: bool) -> str {
     if enabled { "on" } else { "off" }
 }
 
-/// Return the live session value for any `set.*` command (shown in `M-x` preview).
-priv fn setting_value_for_command(cfg: EditorConfig, cmd_name: str) -> Option<str> {
-    if cmd_name == "set.theme" {
-        .Some(cfg.theme.clone())
-    } else if cmd_name == "set.soft-wrap" {
-        .Some(format_on_off(cfg.soft_wrap))
-    } else if cmd_name == "set.soft-wrap-at-fill-column" {
-        .Some(format_on_off(cfg.soft_wrap_at_fill_column))
-    } else if cmd_name == "set.line-numbers" {
-        .Some(format_line_numbers_mode(cfg.line_numbers))
-    } else if cmd_name == "set.min-gutter-width" {
-        .Some("${cfg.min_gutter_width}")
-    } else if cmd_name == "set.cursorline" {
-        .Some(format_on_off(cfg.cursorline))
-    } else if cmd_name == "set.match-brackets" {
-        .Some(format_on_off(cfg.match_brackets))
-    } else if cmd_name == "set.indent-guides" {
-        .Some(format_on_off(cfg.indent_guides))
-    } else if cmd_name == "set.ruler" || cmd_name == "set.ruler-column" {
-        if cfg.ruler_column == 0 {
-            .Some("off")
-        } else {
-            .Some("col ${cfg.ruler_column}")
+/// Format a setting's live value for either the `C-x .` Settings picker or `M-x` `set.*` previews.
+priv fn format_setting_display(config: EditorConfig, desc: SettingDescriptor, ctx: SettingDisplayContext) -> str {
+    let val = read_setting_value(config, desc.id)
+    match desc.kind {
+        SettingKind.Bool { style } => match val {
+            SettingValue.Bool(v) => match style {
+                BoolStyle.TabsSpaces => if v { "tabs" } else { "spaces" }
+                _ => format_on_off(v)
+            }
+            _ => ""
         }
-    } else if cmd_name == "set.inline-diagnostics" {
-        .Some(format_inline_diagnostics_mode(cfg.inline_diagnostics))
-    } else if cmd_name == "set.git-gutter" {
-        .Some(format_on_off(cfg.git_gutter))
-    } else if cmd_name == "set.diagnostics-gutter" {
-        .Some(format_on_off(cfg.diagnostics_gutter))
-    } else if cmd_name == "set.tab-bar" {
-        .Some(format_tab_bar_mode(cfg.tab_bar))
-    } else if cmd_name == "set.pane-headers" {
-        .Some(format_pane_headers_mode(cfg.pane_headers))
-    } else if cmd_name == "set.cursor-shape" {
-        .Some(format_cursor_shape_mode(cfg.cursor_shape))
-    } else if cmd_name == "set.mouse" {
-        .Some(format_on_off(cfg.mouse))
-    } else if cmd_name == "set.window-title" {
-        .Some(format_on_off(cfg.window_title))
-    } else if cmd_name == "set.whitespace" {
-        .Some(format_whitespace_mode(cfg.whitespace))
-    } else if cmd_name == "set.transparent-bg" {
-        .Some(format_on_off(cfg.transparent_bg))
-    } else if cmd_name == "set.prefix-hints" {
-        .Some(format_on_off(cfg.show_prefix_hints))
-    } else if cmd_name == "set.status-git-branch" {
-        .Some(format_on_off(cfg.status_git_branch))
-    } else if cmd_name == "set.status-lsp" {
-        .Some(format_on_off(cfg.status_lsp))
-    } else if cmd_name == "set.status-eol" {
-        .Some(format_on_off(cfg.status_eol))
-    } else if cmd_name == "set.status-file-stats" {
-        .Some(format_on_off(cfg.status_file_stats))
-    } else if cmd_name == "set.auto-pairs" {
-        .Some(format_on_off(cfg.auto_pairs))
-    } else if cmd_name == "set.auto-indent" {
-        .Some(format_on_off(cfg.auto_indent))
-    } else if cmd_name == "set.clipboard-sync" {
-        .Some(format_on_off(cfg.clipboard_sync))
-    } else if cmd_name == "set.auto-reload" {
-        .Some(format_on_off(cfg.auto_reload))
-    } else if cmd_name == "set.confirm-exit" {
-        .Some(format_on_off(cfg.confirm_exit))
-    } else if cmd_name == "set.confirm-kill-dirty" {
-        .Some(format_on_off(cfg.confirm_kill_dirty))
-    } else if cmd_name == "set.remember-cursor" {
-        .Some(format_on_off(cfg.remember_cursor))
-    } else if cmd_name == "set.frecency-ranking" {
-        .Some(format_on_off(cfg.frecency_ranking))
-    } else if cmd_name == "set.trim-trailing-whitespace" {
-        .Some(format_on_off(cfg.trim_trailing_whitespace_on_save))
-    } else if cmd_name == "set.insert-final-newline" {
-        .Some(format_on_off(cfg.insert_final_newline))
-    } else if cmd_name == "set.default-line-ending" {
-        .Some(format_line_ending_mode(cfg.default_line_ending))
-    } else if cmd_name == "set.editorconfig" {
-        .Some(format_on_off(cfg.editorconfig))
-    } else if cmd_name == "set.format-on-save" {
-        .Some(format_on_off(cfg.format_on_save))
-    } else if cmd_name == "set.lsp-enabled" {
-        .Some(format_on_off(cfg.lsp_enabled))
-    } else if cmd_name == "set.lsp-debounce-ms" {
-        .Some("${cfg.lsp_debounce_ms}ms")
-    } else if cmd_name == "set.auto-complete" {
-        .Some(format_on_off(cfg.auto_complete))
-    } else if cmd_name == "set.auto-complete-min-chars" {
-        .Some("${cfg.auto_complete_min_chars}")
-    } else if cmd_name == "set.use-tabs" {
-        .Some(if cfg.use_tabs { "tabs" } else { "spaces" })
-    } else if cmd_name == "set.tab-width" {
-        .Some("${cfg.tab_width}")
-    } else if cmd_name == "set.fill-column" {
-        .Some("${cfg.fill_column}")
-    } else if cmd_name == "set.scrolloff" {
-        .Some("${cfg.scrolloff}")
-    } else if cmd_name == "set.scroll-lines" {
-        .Some("${cfg.scroll_lines}")
-    } else if cmd_name == "set.search-case" {
-        .Some(format_search_case_mode(cfg.search_case))
-    } else if cmd_name == "set.search-wrap-around" {
-        .Some(format_on_off(cfg.search_wrap_around))
-    } else if cmd_name == "set.picker-hidden" {
-        .Some(format_on_off(cfg.picker_hidden))
-    } else if cmd_name == "set.picker-gitignore" {
-        .Some(format_on_off(cfg.picker_respect_gitignore))
-    } else if cmd_name == "set.terminal-scrollback" {
-        .Some("${cfg.terminal_scrollback}")
-    } else {
-        .None
+        SettingKind.Int { unit, zero_picker_label, cmd_prefix, .. } => match val {
+            SettingValue.Int(v) => match ctx {
+                SettingDisplayContext.Picker => {
+                    if v == 0 && !zero_picker_label.is_empty() {
+                        zero_picker_label.clone()
+                    } else {
+                        "${v}${unit}"
+                    }
+                }
+                SettingDisplayContext.Command => {
+                    if v == 0 && !cmd_prefix.is_empty() {
+                        zero_picker_label.clone()
+                    } else if !cmd_prefix.is_empty() {
+                        "${cmd_prefix}${v}${unit}"
+                    } else {
+                        "${v}${unit}"
+                    }
+                }
+            }
+            _ => ""
+        }
+        SettingKind.Str { empty_picker_label, .. } => match val {
+            SettingValue.Str(s) => {
+                if s.is_empty() && !empty_picker_label.is_empty() {
+                    empty_picker_label.clone()
+                } else {
+                    move s
+                }
+            }
+            _ => ""
+        }
+        SettingKind.Theme | SettingKind.Cycle { .. } => match val {
+            SettingValue.Str(s) => move s
+            _ => ""
+        }
     }
 }
 
-priv struct SettingEntrySpec {
-    title: str
-    toml_key: str
-    category: str
-    current: str
-    default_val: str
-    values: str
-    action: str
-    doc: str
+priv fn setting_values_summary(kind: SettingKind) -> str {
+    match kind {
+        SettingKind.Theme => "223 built-in themes"
+        SettingKind.Bool { style } => match style {
+            BoolStyle.TabsSpaces => "tabs (true) | spaces (false)"
+            _ => "on | off"
+        }
+        SettingKind.Cycle { options, .. } => {
+            let parts = [part.clone() for part in options.split("|")]
+            std.text.join(parts, " | ")
+        }
+        SettingKind.Int { min, max, values_hint, .. } => {
+            if !values_hint.is_empty() { values_hint.clone() } else { "${min}..${max}" }
+        }
+        SettingKind.Str { values_hint, .. } => values_hint.clone()
+    }
 }
 
-priv fn push_setting_candidate(mut out: Vec<PickerCandidate>, spec: SettingEntrySpec) {
-    let preview = "${spec.title} ([editor].${spec.toml_key})\nCategory: ${spec.category}\nCurrent: ${spec.current}\nDefault: ${spec.default_val}\nValues: ${spec.values}\nAction: ${spec.action}\nPersist: Press C-s to save this setting to config.toml\n\n${spec.doc}"
-    out.push(PickerCandidate {
-        label: spec.title.clone()
-        detail: spec.toml_key.clone()
-        badge: "[${spec.current}]"
-        search_text: "${spec.title} ${spec.toml_key} ${spec.category} ${spec.doc}"
-        target: PickerTarget.Setting(spec.toml_key.clone())
-        preview_text: .Some(move preview)
-    })
+priv fn setting_action_hint(kind: SettingKind) -> str {
+    match kind {
+        SettingKind.Theme => "Press Ret to open live Theme Picker"
+        SettingKind.Bool { .. } => "Press Ret to toggle"
+        SettingKind.Cycle { action, .. } => action.clone()
+        SettingKind.Int { action, .. } => action.clone()
+        SettingKind.Str { action, .. } => action.clone()
+    }
 }
 
-priv fn build_settings_candidates(cfg: EditorConfig) -> Vec<PickerCandidate> {
+/// Return the live session value for any `set.*` command (shown in `M-x` preview).
+priv fn setting_value_for_command(config: EditorConfig, cmd_name: str) -> Option<str> {
+    let .Some(desc) = find_setting_by_command(cmd_name) else { return .None }
+    .Some(format_setting_display(config, desc, .Command))
+}
+
+priv fn build_settings_candidates(config: EditorConfig) -> Vec<PickerCandidate> {
     let out: Vec<PickerCandidate> = []
-
-    // Appearance & View
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Color theme"
-        toml_key: "theme"
-        category: "Appearance"
-        current: cfg.theme.clone()
-        default_val: "tokyo-night"
-        values: "223 built-in themes"
-        action: "Press Ret to open live Theme Picker"
-        doc: "Editor color palette with Oklab surface tinting and WCAG AA contrast derivation."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Line numbers"
-        toml_key: "line_numbers"
-        category: "Appearance"
-        current: format_line_numbers_mode(cfg.line_numbers)
-        default_val: "absolute"
-        values: "absolute | relative | none"
-        action: "Press Ret to cycle"
-        doc: "Controls gutter line numbers: absolute, hybrid relative, or hidden."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Minimum gutter width"
-        toml_key: "min_gutter_width"
-        category: "Appearance"
-        current: "${cfg.min_gutter_width}"
-        default_val: "4"
-        values: "1..10"
-        action: "Press Ret to enter width"
-        doc: "Minimum digit columns reserved for line numbers in the gutter."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Tab bar visibility"
-        toml_key: "tab_bar"
-        category: "Appearance"
-        current: format_tab_bar_mode(cfg.tab_bar)
-        default_val: "multiple"
-        values: "multiple | always | never"
-        action: "Press Ret to cycle"
-        doc: "Controls when the top buffer tab bar is displayed (multiple buffers, always, or never)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Pane headers"
-        toml_key: "pane_headers"
-        category: "Appearance"
-        current: format_pane_headers_mode(cfg.pane_headers)
-        default_val: "split"
-        values: "split | always | never"
-        action: "Press Ret to cycle"
-        doc: "Controls when per-pane title header bars are displayed (only in splits, always, or never)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Cursor shape"
-        toml_key: "cursor_shape"
-        category: "Appearance"
-        current: format_cursor_shape_mode(cfg.cursor_shape)
-        default_val: "block"
-        values: "block | bar | underline"
-        action: "Press Ret to cycle"
-        doc: "Terminal cursor shape used in editor panes (prompts/pickers still use bar)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Transparent background"
-        toml_key: "transparent_bg"
-        category: "Appearance"
-        current: format_on_off(cfg.transparent_bg)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Use the terminal's default/transparent background color instead of the theme's background."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Terminal window title"
-        toml_key: "window_title"
-        category: "Appearance"
-        current: format_on_off(cfg.window_title)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Dynamically update the terminal emulator's window title with the active buffer name."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Prefix key hints"
-        toml_key: "show_prefix_hints"
-        category: "Appearance"
-        current: format_on_off(cfg.show_prefix_hints)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Show the bottom-right floating key-hint popup when pressing prefix chords (C-x, M-s, M-g, C-c)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Statusline: Git branch"
-        toml_key: "status_git_branch"
-        category: "Statusline"
-        current: format_on_off(cfg.status_git_branch)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Display the [git:<branch>] badge in the bottom statusline."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Statusline: LSP status"
-        toml_key: "status_lsp"
-        category: "Statusline"
-        current: format_on_off(cfg.status_lsp)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Display the [lsp:...] language server & diagnostic count badge in the statusline."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Statusline: EOL indicator"
-        toml_key: "status_eol"
-        category: "Statusline"
-        current: format_on_off(cfg.status_eol)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Display the active buffer's [LF] or [CRLF] line-ending style in the statusline."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Statusline: file stats"
-        toml_key: "status_file_stats"
-        category: "Statusline"
-        current: format_on_off(cfg.status_file_stats)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Display active buffer line count and byte/KB size in the statusline."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Soft line wrap"
-        toml_key: "soft_wrap"
-        category: "Appearance"
-        current: format_on_off(cfg.soft_wrap)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Wrap long lines visually at the pane width instead of scrolling horizontally."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Soft wrap at fill column"
-        toml_key: "soft_wrap_at_fill_column"
-        category: "Appearance"
-        current: format_on_off(cfg.soft_wrap_at_fill_column)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "When soft_wrap is enabled, cap wrap width to fill_column instead of the full pane width."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Soft wrap indicator"
-        toml_key: "soft_wrap_indicator"
-        category: "Appearance"
-        current: cfg.soft_wrap_indicator.clone()
-        default_val: "↪ "
-        values: "1-4 column string (empty = default)"
-        action: "Press Ret to edit indicator"
-        doc: "Gutter glyph shown on soft-wrapped continuation rows."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Visible whitespace"
-        toml_key: "whitespace"
-        category: "Appearance"
-        current: format_whitespace_mode(cfg.whitespace)
-        default_val: "none"
-        values: "none | trailing | all"
-        action: "Press Ret to cycle"
-        doc: "Render subtle markers (· for spaces, → for tabs) on trailing whitespace or all whitespace."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Whitespace space glyph"
-        toml_key: "whitespace_space"
-        category: "Appearance"
-        current: cfg.whitespace_space.clone()
-        default_val: "·"
-        values: "1-column character (empty = default)"
-        action: "Press Ret to edit space glyph"
-        doc: "Glyph used to render visible spaces when whitespace is trailing or all."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Whitespace tab glyph"
-        toml_key: "whitespace_tab"
-        category: "Appearance"
-        current: cfg.whitespace_tab.clone()
-        default_val: "→"
-        values: "1-column character (empty = default)"
-        action: "Press Ret to edit tab glyph"
-        doc: "Glyph used to render visible tab stops when whitespace is trailing or all."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Cursorline highlight"
-        toml_key: "cursorline"
-        category: "Appearance"
-        current: format_on_off(cfg.cursorline)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Subtle background highlight on the active cursor line."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Matching bracket highlight"
-        toml_key: "match_brackets"
-        category: "Appearance"
-        current: format_on_off(cfg.match_brackets)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Highlight the matching (), [], or {} delimiter at or before the cursor."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Indent guides"
-        toml_key: "indent_guides"
-        category: "Appearance"
-        current: format_on_off(cfg.indent_guides)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Render subtle vertical indentation guide bars every tab_width columns."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Column ruler"
-        toml_key: "ruler_column"
-        category: "Appearance"
-        current: if cfg.ruler_column == 0 { "off" } else { "${cfg.ruler_column}" }
-        default_val: "0 (off)"
-        values: "0 (off) or 1..300"
-        action: "Press Ret to enter column number"
-        doc: "Optional vertical column guide bar (set to 0 to disable)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Git gutter"
-        toml_key: "git_gutter"
-        category: "Appearance"
-        current: format_on_off(cfg.git_gutter)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Show live Git added/modified/deleted indicators beside line numbers."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Diagnostics gutter"
-        toml_key: "diagnostics_gutter"
-        category: "Diagnostics"
-        current: format_on_off(cfg.diagnostics_gutter)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Show LSP error/warning/info icons in the gutter independently of git_gutter."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Inline LSP diagnostics"
-        toml_key: "inline_diagnostics"
-        category: "Diagnostics"
-        current: format_inline_diagnostics_mode(cfg.inline_diagnostics)
-        default_val: "cursor-line"
-        values: "cursor-line | all | none"
-        action: "Press Ret to cycle"
-        doc: "Display single-line LSP error/warning annotations at the end of lines."
-    })
-
-    // Editing & Indentation
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Tab width"
-        toml_key: "tab_width"
-        category: "Editing"
-        current: "${cfg.tab_width}"
-        default_val: "4"
-        values: "1..16"
-        action: "Press Ret to enter tab width"
-        doc: "Number of columns per tab stop and indentation level."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Use tabs (vs spaces)"
-        toml_key: "use_tabs"
-        category: "Editing"
-        current: if cfg.use_tabs { "tabs" } else { "spaces" }
-        default_val: "spaces (false)"
-        values: "tabs (true) | spaces (false)"
-        action: "Press Ret to toggle"
-        doc: "Insert literal tab characters instead of spaces when pressing Tab or indenting."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Fill column"
-        toml_key: "fill_column"
-        category: "Editing"
-        current: "${cfg.fill_column}"
-        default_val: "80"
-        values: "20..240"
-        action: "Press Ret to enter fill column"
-        doc: "Target wrap width used by M-q (edit.fill-paragraph) and ruler toggle default."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Auto-pairs"
-        toml_key: "auto_pairs"
-        category: "Editing"
-        current: format_on_off(cfg.auto_pairs)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Smart auto-closing brackets and quotes with skip-over and paired backspace."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Auto-indent on newline"
-        toml_key: "auto_indent"
-        category: "Editing"
-        current: format_on_off(cfg.auto_indent)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Carry over leading indentation and add an indent level after {, (, [, or : on Enter."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "System clipboard sync"
-        toml_key: "clipboard_sync"
-        category: "Editing"
-        current: format_on_off(cfg.clipboard_sync)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Mirror kill-ring copy/kill text to the OS clipboard via OSC 52."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Trim trailing whitespace on save"
-        toml_key: "trim_trailing_whitespace_on_save"
-        category: "Editing"
-        current: format_on_off(cfg.trim_trailing_whitespace_on_save)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Strip trailing spaces and tabs from every line automatically before saving."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Insert final newline on save"
-        toml_key: "insert_final_newline"
-        category: "Editing"
-        current: format_on_off(cfg.insert_final_newline)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Ensure non-empty buffers end with a trailing newline automatically when saved."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Default line ending"
-        toml_key: "default_line_ending"
-        category: "Editing"
-        current: format_line_ending_mode(cfg.default_line_ending)
-        default_val: "lf"
-        values: "lf | crlf"
-        action: "Press Ret to toggle"
-        doc: "Line ending inserted in new buffers (existing buffers preserve their current EOL)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "EditorConfig support"
-        toml_key: "editorconfig"
-        category: "Editing"
-        current: format_on_off(cfg.editorconfig)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Inherit indent_style, indent_size, tab_width, end_of_line, trim, final_newline, and max_line_length from .editorconfig files."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Format on save (LSP)"
-        toml_key: "format_on_save"
-        category: "LSP"
-        current: format_on_off(cfg.format_on_save)
-        default_val: "off"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Automatically request LSP document formatting before writing the buffer to disk."
-    })
-
-    // LSP Completion
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Enable LSP globally"
-        toml_key: "lsp_enabled"
-        category: "LSP"
-        current: format_on_off(cfg.lsp_enabled)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Master toggle for all language server features (diagnostics, completion, hover, goto-definition, format)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "LSP debounce delay (ms)"
-        toml_key: "lsp_debounce_ms"
-        category: "LSP"
-        current: "${cfg.lsp_debounce_ms}ms"
-        default_val: "150ms"
-        values: "20..2000"
-        action: "Press Ret to enter milliseconds"
-        doc: "Idle typing delay before flushing LSP didChange, Git gutter diff, and crash-recovery snapshots."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "LSP auto-complete"
-        toml_key: "auto_complete"
-        category: "LSP"
-        current: format_on_off(cfg.auto_complete)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Automatically trigger floating LSP completion popup while typing."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Auto-complete min chars"
-        toml_key: "auto_complete_min_chars"
-        category: "LSP"
-        current: "${cfg.auto_complete_min_chars}"
-        default_val: "2"
-        values: "0..16 (0 = trigger chars only)"
-        action: "Press Ret to enter min chars"
-        doc: "Minimum identifier characters before auto-triggering LSP completions."
-    })
-
-    // Scrolling & Navigation
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Scrolloff margin"
-        toml_key: "scrolloff"
-        category: "Navigation"
-        current: "${cfg.scrolloff}"
-        default_val: "3"
-        values: "0..20"
-        action: "Press Ret to enter scrolloff"
-        doc: "Minimum context lines kept visible above and below the cursor when scrolling."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Mouse scroll lines"
-        toml_key: "scroll_lines"
-        category: "Navigation"
-        current: "${cfg.scroll_lines}"
-        default_val: "3"
-        values: "1..20"
-        action: "Press Ret to enter scroll lines"
-        doc: "Number of lines scrolled per mouse wheel tick in editor and terminal panes."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Mouse support"
-        toml_key: "mouse"
-        category: "Navigation"
-        current: format_on_off(cfg.mouse)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Enable terminal mouse clicks, drags, split resizing, and wheel scrolling (disable in config.toml for native terminal selection)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Jump label alphabet"
-        toml_key: "jump_label_alphabet"
-        category: "Navigation"
-        current: cfg.jump_label_alphabet.clone()
-        default_val: typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone()
-        values: "non-empty ASCII/UTF-8 character list"
-        action: "Press Ret to edit alphabet"
-        doc: "Label characters used by M-j (goto.word) and M-s j (cursor.jump-add), ordered closest-first."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Search case sensitivity"
-        toml_key: "search_case"
-        category: "Navigation"
-        current: format_search_case_mode(cfg.search_case)
-        default_val: "smart"
-        values: "smart | sensitive | insensitive"
-        action: "Press Ret to cycle"
-        doc: "Case matching policy for incremental search (C-s / C-r)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Search wrap-around"
-        toml_key: "search_wrap_around"
-        category: "Navigation"
-        current: format_on_off(cfg.search_wrap_around)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Wrap around buffer start/end when no further match is found during C-s / C-r."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Picker: include hidden files"
-        toml_key: "picker_hidden"
-        category: "Navigation"
-        current: format_on_off(cfg.picker_hidden)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Include dotfiles and dot-directories in file pickers (C-x p f) and project grep (M-s g)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Picker: respect .gitignore"
-        toml_key: "picker_respect_gitignore"
-        category: "Navigation"
-        current: format_on_off(cfg.picker_respect_gitignore)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Filter files using workspace .gitignore rules in file pickers and project grep."
-    })
-
-    // Tools & Persistence
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Default compile command"
-        toml_key: "compile_command"
-        category: "Tools"
-        current: if cfg.compile_command.is_empty() { "auto-detect" } else { cfg.compile_command.clone() }
-        default_val: "auto-detect"
-        values: "command string (empty = auto-detect)"
-        action: "Press Ret to edit compile command"
-        doc: "Default command pre-filled by compile.run (C-x p c)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Terminal shell"
-        toml_key: "shell"
-        category: "Tools"
-        current: if cfg.shell.is_empty() { "auto ($$SHELL)" } else { cfg.shell.clone() }
-        default_val: "auto ($$SHELL or /bin/sh)"
-        values: "path to shell (empty = default)"
-        action: "Press Ret to edit shell path"
-        doc: "Shell executable launched by new integrated PTY terminals (C-x p t)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Terminal scrollback lines"
-        toml_key: "terminal_scrollback"
-        category: "Tools"
-        current: if cfg.terminal_scrollback == 0 { "disabled" } else { "${cfg.terminal_scrollback}" }
-        default_val: "4000"
-        values: "0 (disabled) or 1..100000"
-        action: "Press Ret to enter scrollback lines"
-        doc: "Maximum scrollback lines retained by new integrated PTY terminals and line-mode copy snapshots."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Auto-reload on disk change"
-        toml_key: "auto_reload"
-        category: "Persistence"
-        current: format_on_off(cfg.auto_reload)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Automatically reload clean buffers when modified externally on disk (otherwise warns)."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Persistent undo"
-        toml_key: "persistent_undo"
-        category: "Persistence"
-        current: format_on_off(cfg.persistent_undo)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Persist Zstd-compressed undo trees under XDG state directory on file save."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Crash recovery snapshots"
-        toml_key: "crash_recovery"
-        category: "Persistence"
-        current: format_on_off(cfg.crash_recovery)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Automatically write dirty-buffer recovery snapshots on idle debounce flush."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Remember cursor positions"
-        toml_key: "remember_cursor"
-        category: "Persistence"
-        current: format_on_off(cfg.remember_cursor)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Restore and persist per-file cursor offset and scroll position in workspace memory."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Picker frecency ranking"
-        toml_key: "frecency_ranking"
-        category: "Persistence"
-        current: format_on_off(cfg.frecency_ranking)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Boost frequently and recently used files and M-x commands in floating pickers."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Confirm exit with dirty buffers"
-        toml_key: "confirm_exit"
-        category: "Persistence"
-        current: format_on_off(cfg.confirm_exit)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Require pressing C-x C-c twice when exiting standalone mode with unsaved changes."
-    })
-    push_setting_candidate(mut out, SettingEntrySpec {
-        title: "Confirm killing dirty buffer"
-        toml_key: "confirm_kill_dirty"
-        category: "Persistence"
-        current: format_on_off(cfg.confirm_kill_dirty)
-        default_val: "on"
-        values: "on | off"
-        action: "Press Ret to toggle"
-        doc: "Require pressing C-x k twice when closing a buffer with unsaved changes."
-    })
-
+    for desc in all_setting_descriptors() {
+        let current = format_setting_display(config, desc, .Picker)
+        let values = setting_values_summary(desc.kind)
+        let action = setting_action_hint(desc.kind)
+        let preview = "${desc.title} ([editor].${desc.key})\nCategory: ${desc.category}\nCurrent: ${current}\nDefault: ${desc.default_display}\nValues: ${values}\nAction: ${action}\nPersist: Press C-s to save this setting to config.toml\n\n${desc.doc}"
+        out.push(PickerCandidate {
+            label: desc.title.clone()
+            detail: desc.key.clone()
+            badge: "[${current}]"
+            search_text: "${desc.title} ${desc.key} ${desc.category} ${desc.doc}"
+            target: PickerTarget.Setting(desc.key.clone())
+            preview_text: .Some(move preview)
+        })
+    }
     out
 }
 
@@ -823,74 +1032,6 @@ priv fn open_settings_picker(mut s: Session) {
     }
     p.refilter()
     s.ui.picker = .Some(move p)
-}
-
-priv fn format_toml_bool(v: bool) -> str {
-    if v { "true" } else { "false" }
-}
-
-/// Format the current `[editor]` value of `key` as a valid TOML value literal for persistence.
-pub fn toml_value_for_editor_setting(config: EditorConfig, key: str) -> Option<str> {
-    if key == "theme" { .Some(toml_quote_str(config.theme)) }
-    else if key == "line_numbers" { .Some(toml_quote_str(format_line_numbers_mode(config.line_numbers))) }
-    else if key == "min_gutter_width" { .Some("${config.min_gutter_width}") }
-    else if key == "tab_bar" { .Some(toml_quote_str(format_tab_bar_mode(config.tab_bar))) }
-    else if key == "pane_headers" { .Some(toml_quote_str(format_pane_headers_mode(config.pane_headers))) }
-    else if key == "cursor_shape" { .Some(toml_quote_str(format_cursor_shape_mode(config.cursor_shape))) }
-    else if key == "transparent_bg" { .Some(format_toml_bool(config.transparent_bg)) }
-    else if key == "window_title" { .Some(format_toml_bool(config.window_title)) }
-    else if key == "show_prefix_hints" { .Some(format_toml_bool(config.show_prefix_hints)) }
-    else if key == "status_git_branch" { .Some(format_toml_bool(config.status_git_branch)) }
-    else if key == "status_lsp" { .Some(format_toml_bool(config.status_lsp)) }
-    else if key == "status_eol" { .Some(format_toml_bool(config.status_eol)) }
-    else if key == "status_file_stats" { .Some(format_toml_bool(config.status_file_stats)) }
-    else if key == "soft_wrap" { .Some(format_toml_bool(config.soft_wrap)) }
-    else if key == "soft_wrap_at_fill_column" { .Some(format_toml_bool(config.soft_wrap_at_fill_column)) }
-    else if key == "soft_wrap_indicator" { .Some(toml_quote_str(config.soft_wrap_indicator)) }
-    else if key == "whitespace" { .Some(toml_quote_str(format_whitespace_mode(config.whitespace))) }
-    else if key == "whitespace_space" { .Some(toml_quote_str(config.whitespace_space)) }
-    else if key == "whitespace_tab" { .Some(toml_quote_str(config.whitespace_tab)) }
-    else if key == "cursorline" { .Some(format_toml_bool(config.cursorline)) }
-    else if key == "match_brackets" { .Some(format_toml_bool(config.match_brackets)) }
-    else if key == "indent_guides" { .Some(format_toml_bool(config.indent_guides)) }
-    else if key == "ruler_column" { .Some("${config.ruler_column}") }
-    else if key == "git_gutter" { .Some(format_toml_bool(config.git_gutter)) }
-    else if key == "diagnostics_gutter" { .Some(format_toml_bool(config.diagnostics_gutter)) }
-    else if key == "inline_diagnostics" { .Some(toml_quote_str(format_inline_diagnostics_mode(config.inline_diagnostics))) }
-    else if key == "tab_width" { .Some("${config.tab_width}") }
-    else if key == "use_tabs" { .Some(format_toml_bool(config.use_tabs)) }
-    else if key == "fill_column" { .Some("${config.fill_column}") }
-    else if key == "auto_pairs" { .Some(format_toml_bool(config.auto_pairs)) }
-    else if key == "auto_indent" { .Some(format_toml_bool(config.auto_indent)) }
-    else if key == "clipboard_sync" { .Some(format_toml_bool(config.clipboard_sync)) }
-    else if key == "trim_trailing_whitespace_on_save" { .Some(format_toml_bool(config.trim_trailing_whitespace_on_save)) }
-    else if key == "insert_final_newline" { .Some(format_toml_bool(config.insert_final_newline)) }
-    else if key == "default_line_ending" { .Some(toml_quote_str(format_line_ending_mode(config.default_line_ending))) }
-    else if key == "editorconfig" { .Some(format_toml_bool(config.editorconfig)) }
-    else if key == "format_on_save" { .Some(format_toml_bool(config.format_on_save)) }
-    else if key == "lsp_enabled" { .Some(format_toml_bool(config.lsp_enabled)) }
-    else if key == "lsp_debounce_ms" { .Some("${config.lsp_debounce_ms}") }
-    else if key == "auto_complete" { .Some(format_toml_bool(config.auto_complete)) }
-    else if key == "auto_complete_min_chars" { .Some("${config.auto_complete_min_chars}") }
-    else if key == "scrolloff" { .Some("${config.scrolloff}") }
-    else if key == "scroll_lines" { .Some("${config.scroll_lines}") }
-    else if key == "mouse" { .Some(format_toml_bool(config.mouse)) }
-    else if key == "jump_label_alphabet" { .Some(toml_quote_str(config.jump_label_alphabet)) }
-    else if key == "search_case" { .Some(toml_quote_str(format_search_case_mode(config.search_case))) }
-    else if key == "search_wrap_around" { .Some(format_toml_bool(config.search_wrap_around)) }
-    else if key == "picker_hidden" { .Some(format_toml_bool(config.picker_hidden)) }
-    else if key == "picker_respect_gitignore" { .Some(format_toml_bool(config.picker_respect_gitignore)) }
-    else if key == "compile_command" { .Some(toml_quote_str(config.compile_command)) }
-    else if key == "shell" { .Some(toml_quote_str(config.shell)) }
-    else if key == "terminal_scrollback" { .Some("${config.terminal_scrollback}") }
-    else if key == "auto_reload" { .Some(format_toml_bool(config.auto_reload)) }
-    else if key == "persistent_undo" { .Some(format_toml_bool(config.persistent_undo)) }
-    else if key == "crash_recovery" { .Some(format_toml_bool(config.crash_recovery)) }
-    else if key == "remember_cursor" { .Some(format_toml_bool(config.remember_cursor)) }
-    else if key == "frecency_ranking" { .Some(format_toml_bool(config.frecency_ranking)) }
-    else if key == "confirm_exit" { .Some(format_toml_bool(config.confirm_exit)) }
-    else if key == "confirm_kill_dirty" { .Some(format_toml_bool(config.confirm_kill_dirty)) }
-    else { .None }
 }
 
 priv fn persist_editor_setting_to_config(mut s: Session, key: str) needs { std.sys.Fs } {
@@ -942,451 +1083,185 @@ priv fn persist_editor_setting_to_config(mut s: Session, key: str) needs { std.s
     }
 }
 
-priv fn sync_active_lang_override_bool(mut s: Session, key: str, value: bool) {
+priv fn sync_active_lang_override_bool(mut s: Session, id: SettingId, value: bool) {
     let bidx = s.active_buffer_index()
     if bidx >= s.buffers.len() {
         return
     }
     let active_lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
-    let i: u64 = 0
-    while i < s.config.language_overrides.len() {
-        if s.config.language_overrides[i].lang == active_lang {
-            if key == "soft_wrap" && s.config.language_overrides[i].soft_wrap.is_some() {
-                s.config.language_overrides[i].soft_wrap = .Some(value)
-            } else if key == "soft_wrap_at_fill_column" && s.config.language_overrides[i].soft_wrap_at_fill_column.is_some() {
-                s.config.language_overrides[i].soft_wrap_at_fill_column = .Some(value)
-            } else if key == "indent_guides" && s.config.language_overrides[i].indent_guides.is_some() {
-                s.config.language_overrides[i].indent_guides = .Some(value)
-            } else if key == "auto_pairs" && s.config.language_overrides[i].auto_pairs.is_some() {
-                s.config.language_overrides[i].auto_pairs = .Some(value)
-            } else if key == "use_tabs" && s.config.language_overrides[i].use_tabs.is_some() {
-                s.config.language_overrides[i].use_tabs = .Some(value)
-            } else if key == "auto_indent" && s.config.language_overrides[i].auto_indent.is_some() {
-                s.config.language_overrides[i].auto_indent = .Some(value)
-            } else if key == "trim_trailing_whitespace_on_save" && s.config.language_overrides[i].trim_trailing_whitespace_on_save.is_some() {
-                s.config.language_overrides[i].trim_trailing_whitespace_on_save = .Some(value)
-            } else if key == "insert_final_newline" && s.config.language_overrides[i].insert_final_newline.is_some() {
-                s.config.language_overrides[i].insert_final_newline = .Some(value)
-            } else if key == "format_on_save" && s.config.language_overrides[i].format_on_save.is_some() {
-                s.config.language_overrides[i].format_on_save = .Some(value)
-            }
+    for ov in mut s.config.language_overrides {
+        if ov.lang == active_lang {
+            let _ = write_lang_override_bool(mut ov, id, value, .UpdateExisting)
         }
-        i = i + 1
     }
 }
 
-priv fn sync_active_lang_override_u64(mut s: Session, key: str, value: u64) {
+priv fn sync_active_lang_override_u64(mut s: Session, id: SettingId, value: u64) {
     let bidx = s.active_buffer_index()
     if bidx >= s.buffers.len() {
         return
     }
     let active_lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
-    let i: u64 = 0
-    while i < s.config.language_overrides.len() {
-        if s.config.language_overrides[i].lang == active_lang {
-            if key == "tab_width" && s.config.language_overrides[i].tab_width.is_some() {
-                s.config.language_overrides[i].tab_width = .Some(value)
-            } else if key == "fill_column" && s.config.language_overrides[i].fill_column.is_some() {
-                s.config.language_overrides[i].fill_column = .Some(value)
-            } else if key == "ruler_column" && s.config.language_overrides[i].ruler_column.is_some() {
-                s.config.language_overrides[i].ruler_column = .Some(value)
+    for ov in mut s.config.language_overrides {
+        if ov.lang == active_lang {
+            let _ = write_lang_override_u64(mut ov, id, value, .UpdateExisting)
+        }
+    }
+}
+
+priv fn sync_active_lang_override_eol(mut s: Session, value: LineEnding) {
+    let bidx = s.active_buffer_index()
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let active_lang = buffer_lang_override_key_with_config(s.buffers[bidx], s.config)
+    for ov in mut s.config.language_overrides {
+        if ov.lang == active_lang && ov.default_line_ending.is_some() {
+            ov.default_line_ending = .Some(value)
+        }
+    }
+}
+
+priv fn apply_setting_side_effect(mut s: Session, effect: SettingEffect, enabled: bool) needs { std.sys.Fs } {
+    match effect {
+        .None => {}
+        .EnsureCursorVisible => ensure_cursor_visible(mut s)
+        .SyncPanesAndCursor => {
+            sync_pane_dimensions(mut s)
+            ensure_cursor_visible(mut s)
+        }
+        .SoftWrapToggle => {
+            if enabled {
+                for pane in mut s.layout.panes {
+                    pane.scroll_col = 0
+                }
+            }
+            ensure_cursor_visible(mut s)
+        }
+        .GitGutterToggle => {
+            if enabled {
+                refresh_visible_git_diffs(mut s)
+            }
+            sync_pane_dimensions(mut s)
+            ensure_cursor_visible(mut s)
+        }
+        .EditorConfigRefresh => {
+            refresh_all_editorconfigs(mut s)
+            ensure_cursor_visible(mut s)
+        }
+        .LspEnabledToggle => {
+            if !enabled {
+                s.ui.completion = .None
+                s.ui.hover = .None
+                s.diagnostics.clear()
+                s.lsp_active_lang = ""
+                s.lsp_ready_langs.clear()
+                s.lsp_resolve_langs.clear()
+            } else {
+                let i: u64 = 0
+                while i < s.buffers.len() {
+                    if s.buffers[i].path.is_some() {
+                        queue_lsp_sync_for_buffer(mut s, i, true)
+                    }
+                    i = i + 1
+                }
             }
         }
-        i = i + 1
+        .AutoCompleteToggle => {
+            if !enabled {
+                s.ui.completion = .None
+            }
+        }
+        .InvalidateWorkspaceFiles => {
+            s.cached_workspace_files = .None
+        }
+    }
+}
+
+priv fn toggle_ruler_setting(mut s: Session) {
+    let eff = s.buffer_config(s.active_buffer_index())
+    let next: u64 = if eff.ruler_column > 0 {
+        0
+    } else {
+        if eff.fill_column > 0 { eff.fill_column } else { 80 }
+    }
+    s.config.ruler_column = next
+    sync_active_lang_override_u64(mut s, .RulerColumn, next)
+    s.message = if next == 0 {
+        "Column ruler disabled"
+    } else {
+        "Column ruler enabled at column ${next}"
+    }
+}
+
+priv fn toggle_or_cycle_setting_desc(mut s: Session, desc: SettingDescriptor) -> bool needs { std.sys.Fs } {
+    let label = desc.effective_status_label()
+    match desc.kind {
+        SettingKind.Bool { style } => {
+            let cur = if desc.lang_override {
+                let eff = s.buffer_config(s.active_buffer_index())
+                read_effective_bool(eff, desc.id) ?? false
+            } else {
+                match read_setting_value(s.config, desc.id) {
+                    SettingValue.Bool(v) => v
+                    _ => false
+                }
+            }
+            let next = !cur
+            let _ = write_setting_bool(mut s.config, desc.id, next)
+            if desc.lang_override {
+                sync_active_lang_override_bool(mut s, desc.id, next)
+            }
+            apply_setting_side_effect(mut s, desc.effect, next)
+            s.message = match style {
+                BoolStyle.OnOff => if next { "${label} enabled" } else { "${label} disabled" }
+                BoolStyle.ShownHidden => if next { "${label} shown" } else { "${label} hidden" }
+                BoolStyle.TabsSpaces => {
+                    let tw = s.buffer_config(s.active_buffer_index()).tab_width
+                    if next { "Indentation: tabs" } else { "Indentation: spaces (${tw})" }
+                }
+            }
+            true
+        }
+        SettingKind.Cycle { .. } => {
+            if desc.id == .DefaultLineEnding {
+                let eff_eol = s.buffer_config(s.active_buffer_index()).default_line_ending
+                s.config.default_line_ending = eff_eol
+            }
+            if cycle_enum_setting(mut s.config, desc.id) is .Some(val_str) {
+                if desc.id == .DefaultLineEnding {
+                    sync_active_lang_override_eol(mut s, s.config.default_line_ending)
+                }
+                apply_setting_side_effect(mut s, desc.effect, true)
+                s.message = "${label}: ${val_str}"
+                true
+            } else {
+                false
+            }
+        }
+        _ => false
     }
 }
 
 priv fn toggle_or_cycle_setting(mut s: Session, key: str) -> bool needs { std.sys.Fs } {
-    if key == "soft_wrap" {
-        let next = !s.buffer_config(s.active_buffer_index()).soft_wrap
-        s.config.soft_wrap = next
-        sync_active_lang_override_bool(mut s, "soft_wrap", next)
-        if next {
-            let pi: u64 = 0
-            while pi < s.layout.panes.len() {
-                s.layout.panes[pi].scroll_col = 0
-                pi = pi + 1
-            }
-            s.message = "Soft wrap enabled"
-        } else {
-            s.message = "Soft wrap disabled"
-        }
-        ensure_cursor_visible(mut s)
-        return true
-    } else if key == "soft_wrap_at_fill_column" {
-        let next = !s.buffer_config(s.active_buffer_index()).soft_wrap_at_fill_column
-        s.config.soft_wrap_at_fill_column = next
-        sync_active_lang_override_bool(mut s, "soft_wrap_at_fill_column", next)
-        ensure_cursor_visible(mut s)
-        s.message = if next { "Soft wrap at fill column enabled" } else { "Soft wrap at fill column disabled" }
-        return true
-    } else if key == "line_numbers" {
-        match s.config.line_numbers {
-            typo.proto.LineNumbers.Absolute => {
-                s.config.line_numbers = .Relative
-                s.message = "Line numbers: relative"
-            }
-            typo.proto.LineNumbers.Relative => {
-                s.config.line_numbers = .None
-                s.message = "Line numbers: none"
-            }
-            typo.proto.LineNumbers.None => {
-                s.config.line_numbers = .Absolute
-                s.message = "Line numbers: absolute"
-            }
-        }
-        ensure_cursor_visible(mut s)
-        return true
-    } else if key == "tab_bar" {
-        match s.config.tab_bar {
-            typo.proto.TabBarMode.Multiple => {
-                s.config.tab_bar = .Always
-                s.message = "Tab bar: always"
-            }
-            typo.proto.TabBarMode.Always => {
-                s.config.tab_bar = .Never
-                s.message = "Tab bar: never"
-            }
-            typo.proto.TabBarMode.Never => {
-                s.config.tab_bar = .Multiple
-                s.message = "Tab bar: multiple"
-            }
-        }
-        sync_pane_dimensions(mut s)
-        ensure_cursor_visible(mut s)
-        return true
-    } else if key == "pane_headers" {
-        match s.config.pane_headers {
-            typo.proto.PaneHeadersMode.Split => {
-                s.config.pane_headers = .Always
-                s.message = "Pane headers: always"
-            }
-            typo.proto.PaneHeadersMode.Always => {
-                s.config.pane_headers = .Never
-                s.message = "Pane headers: never"
-            }
-            typo.proto.PaneHeadersMode.Never => {
-                s.config.pane_headers = .Split
-                s.message = "Pane headers: split"
-            }
-        }
-        sync_pane_dimensions(mut s)
-        ensure_cursor_visible(mut s)
-        return true
-    } else if key == "cursor_shape" {
-        match s.config.cursor_shape {
-            typo.proto.CursorShapeMode.Block => {
-                s.config.cursor_shape = .Bar
-                s.message = "Cursor shape: bar"
-            }
-            typo.proto.CursorShapeMode.Bar => {
-                s.config.cursor_shape = .Underline
-                s.message = "Cursor shape: underline"
-            }
-            typo.proto.CursorShapeMode.Underline => {
-                s.config.cursor_shape = .Block
-                s.message = "Cursor shape: block"
-            }
-        }
-        return true
-    } else if key == "whitespace" {
-        match s.config.whitespace {
-            typo.proto.WhitespaceMode.None => {
-                s.config.whitespace = .Trailing
-                s.message = "Whitespace: trailing"
-            }
-            typo.proto.WhitespaceMode.Trailing => {
-                s.config.whitespace = .All
-                s.message = "Whitespace: all"
-            }
-            typo.proto.WhitespaceMode.All => {
-                s.config.whitespace = .None
-                s.message = "Whitespace: none"
-            }
-        }
-        return true
-    } else if key == "transparent_bg" {
-        s.config.transparent_bg = !s.config.transparent_bg
-        s.message = if s.config.transparent_bg { "Transparent background enabled" } else { "Transparent background disabled" }
-        return true
-    } else if key == "show_prefix_hints" {
-        s.config.show_prefix_hints = !s.config.show_prefix_hints
-        s.message = if s.config.show_prefix_hints { "Prefix key hints enabled" } else { "Prefix key hints disabled" }
-        return true
-    } else if key == "status_git_branch" {
-        s.config.status_git_branch = !s.config.status_git_branch
-        s.message = if s.config.status_git_branch { "Statusline Git branch shown" } else { "Statusline Git branch hidden" }
-        return true
-    } else if key == "status_lsp" {
-        s.config.status_lsp = !s.config.status_lsp
-        s.message = if s.config.status_lsp { "Statusline LSP badge shown" } else { "Statusline LSP badge hidden" }
-        return true
-    } else if key == "status_eol" {
-        s.config.status_eol = !s.config.status_eol
-        s.message = if s.config.status_eol { "Statusline EOL indicator shown" } else { "Statusline EOL indicator hidden" }
-        return true
-    } else if key == "status_file_stats" {
-        s.config.status_file_stats = !s.config.status_file_stats
-        s.message = if s.config.status_file_stats { "Statusline file stats shown" } else { "Statusline file stats hidden" }
-        return true
-    } else if key == "mouse" {
-        s.config.mouse = !s.config.mouse
-        s.message = if s.config.mouse { "Mouse support enabled" } else { "Mouse support disabled" }
-        return true
-    } else if key == "window_title" {
-        s.config.window_title = !s.config.window_title
-        s.message = if s.config.window_title { "Terminal window title enabled" } else { "Terminal window title disabled" }
-        return true
-    } else if key == "cursorline" {
-        s.config.cursorline = !s.config.cursorline
-        s.message = if s.config.cursorline { "Cursorline enabled" } else { "Cursorline disabled" }
-        return true
-    } else if key == "match_brackets" {
-        s.config.match_brackets = !s.config.match_brackets
-        s.message = if s.config.match_brackets { "Matching bracket highlight enabled" } else { "Matching bracket highlight disabled" }
-        return true
-    } else if key == "indent_guides" {
-        let next = !s.buffer_config(s.active_buffer_index()).indent_guides
-        s.config.indent_guides = next
-        sync_active_lang_override_bool(mut s, "indent_guides", next)
-        s.message = if next { "Indent guides enabled" } else { "Indent guides disabled" }
-        return true
-    } else if key == "ruler" {
-        let eff = s.buffer_config(s.active_buffer_index())
-        let next: u64 = if eff.ruler_column > 0 {
-            0
-        } else {
-            if eff.fill_column > 0 { eff.fill_column } else { 80 }
-        }
-        s.config.ruler_column = next
-        sync_active_lang_override_u64(mut s, "ruler_column", next)
-        s.message = if next == 0 {
-            "Column ruler disabled"
-        } else {
-            "Column ruler enabled at column ${next}"
-        }
-        return true
-    } else if key == "inline_diagnostics" {
-        match s.config.inline_diagnostics {
-            typo.proto.InlineDiagnosticsMode.CursorLine => {
-                s.config.inline_diagnostics = .All
-                s.message = "Inline diagnostics: all"
-            }
-            typo.proto.InlineDiagnosticsMode.All => {
-                s.config.inline_diagnostics = .None
-                s.message = "Inline diagnostics: none"
-            }
-            typo.proto.InlineDiagnosticsMode.None => {
-                s.config.inline_diagnostics = .CursorLine
-                s.message = "Inline diagnostics: cursor-line"
-            }
-        }
-        return true
-    } else if key == "git_gutter" {
-        s.config.git_gutter = !s.config.git_gutter
-        if s.config.git_gutter {
-            refresh_visible_git_diffs(mut s)
-            s.message = "Git gutter enabled"
-        } else {
-            s.message = "Git gutter disabled"
-        }
-        sync_pane_dimensions(mut s)
-        ensure_cursor_visible(mut s)
-        return true
-    } else if key == "diagnostics_gutter" {
-        s.config.diagnostics_gutter = !s.config.diagnostics_gutter
-        sync_pane_dimensions(mut s)
-        ensure_cursor_visible(mut s)
-        s.message = if s.config.diagnostics_gutter { "Diagnostics gutter enabled" } else { "Diagnostics gutter disabled" }
-        return true
-    } else if key == "auto_pairs" {
-        let next = !s.buffer_config(s.active_buffer_index()).auto_pairs
-        s.config.auto_pairs = next
-        sync_active_lang_override_bool(mut s, "auto_pairs", next)
-        s.message = if next { "Auto-pairs enabled" } else { "Auto-pairs disabled" }
-        return true
-    } else if key == "auto_indent" {
-        let next = !s.buffer_config(s.active_buffer_index()).auto_indent
-        s.config.auto_indent = next
-        sync_active_lang_override_bool(mut s, "auto_indent", next)
-        s.message = if next { "Auto-indent enabled" } else { "Auto-indent disabled" }
-        return true
-    } else if key == "clipboard_sync" {
-        s.config.clipboard_sync = !s.config.clipboard_sync
-        s.message = if s.config.clipboard_sync { "System clipboard sync enabled" } else { "System clipboard sync disabled" }
-        return true
-    } else if key == "auto_reload" {
-        s.config.auto_reload = !s.config.auto_reload
-        s.message = if s.config.auto_reload { "Auto-reload enabled" } else { "Auto-reload disabled" }
-        return true
-    } else if key == "trim_trailing_whitespace_on_save" {
-        let next = !s.buffer_config(s.active_buffer_index()).trim_trailing_whitespace_on_save
-        s.config.trim_trailing_whitespace_on_save = next
-        sync_active_lang_override_bool(mut s, "trim_trailing_whitespace_on_save", next)
-        s.message = if next { "Trim trailing whitespace on save enabled" } else { "Trim trailing whitespace on save disabled" }
-        return true
-    } else if key == "insert_final_newline" {
-        let next = !s.buffer_config(s.active_buffer_index()).insert_final_newline
-        s.config.insert_final_newline = next
-        sync_active_lang_override_bool(mut s, "insert_final_newline", next)
-        s.message = if next { "Insert final newline on save enabled" } else { "Insert final newline on save disabled" }
-        return true
-    } else if key == "default_line_ending" {
-        let next: LineEnding = match s.buffer_config(s.active_buffer_index()).default_line_ending {
-            LineEnding.Lf => .Crlf
-            LineEnding.Crlf => .Lf
-        }
-        s.config.default_line_ending = next
-        let active_lang = buffer_lang_override_key_with_config(s.buffers[s.active_buffer_index()], s.config)
-        let oi: u64 = 0
-        while oi < s.config.language_overrides.len() {
-            if s.config.language_overrides[oi].lang == active_lang && s.config.language_overrides[oi].default_line_ending.is_some() {
-                s.config.language_overrides[oi].default_line_ending = .Some(next)
-            }
-            oi = oi + 1
-        }
-        s.message = "Default line ending: ${format_line_ending_mode(next)}"
-        return true
-    } else if key == "editorconfig" {
-        s.config.editorconfig = !s.config.editorconfig
-        refresh_all_editorconfigs(mut s)
-        ensure_cursor_visible(mut s)
-        s.message = if s.config.editorconfig { "EditorConfig enabled" } else { "EditorConfig disabled" }
-        return true
-    } else if key == "format_on_save" {
-        let next = !s.buffer_config(s.active_buffer_index()).format_on_save
-        s.config.format_on_save = next
-        sync_active_lang_override_bool(mut s, "format_on_save", next)
-        s.message = if next { "Format on save enabled" } else { "Format on save disabled" }
-        return true
-    } else if key == "lsp_enabled" {
-        s.config.lsp_enabled = !s.config.lsp_enabled
-        if !s.config.lsp_enabled {
-            s.ui.completion = .None
-            s.ui.hover = .None
-            s.diagnostics.clear()
-            s.lsp_active_lang = ""
-            s.lsp_ready_langs.clear()
-            s.lsp_resolve_langs.clear()
-            s.message = "LSP disabled"
-        } else {
-            let i: u64 = 0
-            while i < s.buffers.len() {
-                if s.buffers[i].path.is_some() {
-                    queue_lsp_sync_for_buffer(mut s, i, true)
-                }
-                i = i + 1
-            }
-            s.message = "LSP enabled"
-        }
-        return true
-    } else if key == "auto_complete" {
-        s.config.auto_complete = !s.config.auto_complete
-        if !s.config.auto_complete {
-            s.ui.completion = .None
-            s.message = "LSP auto-complete disabled"
-        } else {
-            s.message = "LSP auto-complete enabled"
-        }
-        return true
-    } else if key == "use_tabs" {
-        let next = !s.buffer_config(s.active_buffer_index()).use_tabs
-        s.config.use_tabs = next
-        sync_active_lang_override_bool(mut s, "use_tabs", next)
-        let tw = s.buffer_config(s.active_buffer_index()).tab_width
-        s.message = if next { "Indentation: tabs" } else { "Indentation: spaces (${tw})" }
-        return true
-    } else if key == "persistent_undo" {
-        s.config.persistent_undo = !s.config.persistent_undo
-        s.message = if s.config.persistent_undo { "Persistent undo enabled" } else { "Persistent undo disabled" }
-        return true
-    } else if key == "crash_recovery" {
-        s.config.crash_recovery = !s.config.crash_recovery
-        s.message = if s.config.crash_recovery { "Crash recovery enabled" } else { "Crash recovery disabled" }
-        return true
-    } else if key == "remember_cursor" {
-        s.config.remember_cursor = !s.config.remember_cursor
-        s.message = if s.config.remember_cursor { "Cursor position memory enabled" } else { "Cursor position memory disabled" }
-        return true
-    } else if key == "frecency_ranking" {
-        s.config.frecency_ranking = !s.config.frecency_ranking
-        s.message = if s.config.frecency_ranking { "Picker frecency ranking enabled" } else { "Picker frecency ranking disabled" }
-        return true
-    } else if key == "confirm_exit" {
-        s.config.confirm_exit = !s.config.confirm_exit
-        s.message = if s.config.confirm_exit { "Confirm exit enabled" } else { "Confirm exit disabled" }
-        return true
-    } else if key == "confirm_kill_dirty" {
-        s.config.confirm_kill_dirty = !s.config.confirm_kill_dirty
-        s.message = if s.config.confirm_kill_dirty { "Confirm kill dirty buffer enabled" } else { "Confirm kill dirty buffer disabled" }
-        return true
-    } else if key == "search_case" {
-        match s.config.search_case {
-            typo.core.SearchCaseMode.Smart => {
-                s.config.search_case = .Sensitive
-                s.message = "Search case: sensitive"
-            }
-            typo.core.SearchCaseMode.Sensitive => {
-                s.config.search_case = .Insensitive
-                s.message = "Search case: insensitive"
-            }
-            typo.core.SearchCaseMode.Insensitive => {
-                s.config.search_case = .Smart
-                s.message = "Search case: smart"
-            }
-        }
-        return true
-    } else if key == "search_wrap_around" {
-        s.config.search_wrap_around = !s.config.search_wrap_around
-        s.message = if s.config.search_wrap_around { "Search wrap-around enabled" } else { "Search wrap-around disabled" }
-        return true
-    } else if key == "picker_hidden" {
-        s.config.picker_hidden = !s.config.picker_hidden
-        s.cached_workspace_files = .None
-        s.message = if s.config.picker_hidden { "Picker hidden files enabled" } else { "Picker hidden files disabled" }
-        return true
-    } else if key == "picker_respect_gitignore" {
-        s.config.picker_respect_gitignore = !s.config.picker_respect_gitignore
-        s.cached_workspace_files = .None
-        s.message = if s.config.picker_respect_gitignore { "Picker .gitignore filtering enabled" } else { "Picker .gitignore filtering disabled" }
+    if key == "ruler" {
+        toggle_ruler_setting(mut s)
         return true
     }
-    false
+    let .Some(desc) = find_setting_descriptor(key) else { return false }
+    toggle_or_cycle_setting_desc(mut s, desc)
 }
 
-priv fn open_setting_prompt(mut s: Session, key: str) {
-    let (label, init): (str, str) = if key == "tab_width" {
-        ("Tab width (1-16): ", "${s.config.tab_width}")
-    } else if key == "fill_column" {
-        ("Fill column (20-240): ", "${s.config.fill_column}")
-    } else if key == "ruler_column" {
-        ("Column ruler (0 disables, 1-300): ", "${s.config.ruler_column}")
-    } else if key == "scrolloff" {
-        ("Scrolloff margin (0-20): ", "${s.config.scrolloff}")
-    } else if key == "scroll_lines" {
-        ("Mouse scroll lines (1-20): ", "${s.config.scroll_lines}")
-    } else if key == "min_gutter_width" {
-        ("Minimum gutter width (1-10): ", "${s.config.min_gutter_width}")
-    } else if key == "auto_complete_min_chars" {
-        ("Auto-complete min chars (0-16): ", "${s.config.auto_complete_min_chars}")
-    } else if key == "lsp_debounce_ms" {
-        ("LSP debounce delay ms (20-2000): ", "${s.config.lsp_debounce_ms}")
-    } else if key == "compile_command" {
-        ("Default compile command (empty = auto): ", s.config.compile_command.clone())
-    } else if key == "shell" {
-        ("Terminal shell (empty = $$SHELL): ", s.config.shell.clone())
-    } else if key == "terminal_scrollback" {
-        ("Terminal scrollback lines (0-100000): ", "${s.config.terminal_scrollback}")
-    } else if key == "jump_label_alphabet" {
-        ("Jump label alphabet (empty = default): ", s.config.jump_label_alphabet.clone())
-    } else if key == "soft_wrap_indicator" {
-        ("Soft wrap indicator (1-4 cols, empty = default): ", s.config.soft_wrap_indicator.clone())
-    } else if key == "whitespace_space" {
-        ("Whitespace space glyph (1 col, empty = default): ", s.config.whitespace_space.clone())
-    } else if key == "whitespace_tab" {
-        ("Whitespace tab glyph (1 col, empty = default): ", s.config.whitespace_tab.clone())
-    } else {
-        return
+priv fn open_setting_prompt_desc(mut s: Session, desc: SettingDescriptor) {
+    let label = match desc.kind {
+        SettingKind.Int { prompt, .. } => prompt.clone()
+        SettingKind.Str { prompt, .. } => prompt.clone()
+        _ => return
+    }
+    let init = match read_setting_value(s.config, desc.id) {
+        SettingValue.Int(v) => "${v}"
+        SettingValue.Str(v) => move v
+        SettingValue.Bool(_) => return
     }
     let cur = init.len()
     s.ui.prompt = .Some(PromptState {
@@ -1394,8 +1269,14 @@ priv fn open_setting_prompt(mut s: Session, key: str) {
         label: move label
         input: move init
         cursor: cur
-        setting_key: key.clone()
+        setting_key: desc.key.clone()
     })
+}
+
+priv fn open_setting_prompt(mut s: Session, key: str) {
+    if find_setting_descriptor(key) is .Some(desc) {
+        open_setting_prompt_desc(mut s, desc)
+    }
 }
 
 priv fn parse_setting_u64(raw: str) -> Option<u64> {
@@ -1411,183 +1292,81 @@ priv fn parse_setting_u64(raw: str) -> Option<u64> {
 }
 
 priv fn apply_setting_prompt_value(mut s: Session, key: str, raw: str) {
-    if key == "tab_width" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v >= 1 && v <= 16 {
-                    s.config.tab_width = v
-                    sync_active_lang_override_u64(mut s, "tab_width", v)
-                    ensure_cursor_visible(mut s)
-                    s.message = "Tab width: ${v} (session only)"
-                } else {
-                    s.message = "Tab width must be between 1 and 16"
-                }
-            }
-            .None => s.message = "Invalid tab width: ${raw}"
-        }
-    } else if key == "fill_column" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v >= 20 && v <= 240 {
-                    s.config.fill_column = v
-                    sync_active_lang_override_u64(mut s, "fill_column", v)
-                    s.message = "Fill column: ${v} (session only)"
-                } else {
-                    s.message = "Fill column must be between 20 and 240"
-                }
-            }
-            .None => s.message = "Invalid fill column: ${raw}"
-        }
-    } else if key == "ruler_column" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v <= 300 {
-                    s.config.ruler_column = v
-                    sync_active_lang_override_u64(mut s, "ruler_column", v)
-                    s.message = if v == 0 {
-                        "Column ruler disabled (session only)"
+    let .Some(desc) = find_setting_descriptor(key) else { return }
+    let label = desc.effective_status_label()
+    match desc.kind {
+        SettingKind.Int { min, max, unit, zero_picker_label, msg_unit, .. } => {
+            match parse_setting_u64(raw) {
+                .Some(v) => {
+                    if v >= min && v <= max {
+                        let _ = write_setting_u64(mut s.config, desc.id, v)
+                        if desc.lang_override {
+                            sync_active_lang_override_u64(mut s, desc.id, v)
+                        }
+                        if desc.effect == .EnsureCursorVisible {
+                            ensure_cursor_visible(mut s)
+                        }
+                        if v == 0 && !zero_picker_label.is_empty() {
+                            s.message = "${label} disabled (session only)"
+                        } else if !unit.is_empty() {
+                            s.message = "${label}: ${v}${unit} (session only)"
+                        } else {
+                            s.message = "${label}: ${v}${msg_unit} (session only)"
+                        }
                     } else {
-                        "Column ruler: ${v} (session only)"
+                        let range_unit = if !unit.is_empty() { msg_unit.clone() } else { "" }
+                        s.message = "${label} must be between ${min} and ${max}${range_unit}"
                     }
-                } else {
-                    s.message = "Column ruler must be between 0 and 300"
                 }
+                .None => s.message = "Invalid ${label}: ${raw}"
             }
-            .None => s.message = "Invalid column ruler: ${raw}"
         }
-    } else if key == "scrolloff" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v <= 20 {
-                    s.config.scrolloff = v
-                    ensure_cursor_visible(mut s)
-                    s.message = "Scrolloff: ${v} (session only)"
-                } else {
-                    s.message = "Scrolloff must be between 0 and 20"
-                }
-            }
-            .None => s.message = "Invalid scrolloff: ${raw}"
-        }
-    } else if key == "scroll_lines" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v >= 1 && v <= 20 {
-                    s.config.scroll_lines = v
-                    s.message = "Mouse scroll lines: ${v} (session only)"
-                } else {
-                    s.message = "Scroll lines must be between 1 and 20"
-                }
-            }
-            .None => s.message = "Invalid scroll lines: ${raw}"
-        }
-    } else if key == "min_gutter_width" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v >= 1 && v <= 10 {
-                    s.config.min_gutter_width = v
-                    ensure_cursor_visible(mut s)
-                    s.message = "Minimum gutter width: ${v} (session only)"
-                } else {
-                    s.message = "Minimum gutter width must be between 1 and 10"
-                }
-            }
-            .None => s.message = "Invalid gutter width: ${raw}"
-        }
-    } else if key == "auto_complete_min_chars" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v <= 16 {
-                    s.config.auto_complete_min_chars = v
-                    s.message = "Auto-complete min chars: ${v} (session only)"
-                } else {
-                    s.message = "Auto-complete min chars must be between 0 and 16"
-                }
-            }
-            .None => s.message = "Invalid auto-complete min chars: ${raw}"
-        }
-    } else if key == "lsp_debounce_ms" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v >= 20 && v <= 2000 {
-                    s.config.lsp_debounce_ms = v
-                    s.message = "LSP debounce delay: ${v}ms (session only)"
-                } else {
-                    s.message = "LSP debounce delay must be between 20 and 2000 ms"
-                }
-            }
-            .None => s.message = "Invalid LSP debounce delay: ${raw}"
-        }
-    } else if key == "compile_command" {
-        let trimmed = raw.trim()
-        s.config.compile_command = trimmed.clone()
-        s.message = if trimmed.is_empty() {
-            "Compile command reset to auto-detect (session only)"
-        } else {
-            "Compile command: ${trimmed} (session only)"
-        }
-    } else if key == "shell" {
-        let trimmed = raw.trim()
-        s.config.shell = trimmed.clone()
-        s.message = if trimmed.is_empty() {
-            "Terminal shell reset to $$SHELL (session only)"
-        } else {
-            "Terminal shell: ${trimmed} (session only)"
-        }
-    } else if key == "terminal_scrollback" {
-        match parse_setting_u64(raw) {
-            .Some(v) => {
-                if v <= 100000 {
-                    s.config.terminal_scrollback = v
-                    s.message = if v == 0 {
-                        "Terminal scrollback disabled (session only)"
+        SettingKind.Str { rule, default_str, reset_label, .. } => {
+            match rule {
+                .TrimmedAllowEmpty => {
+                    let trimmed = raw.trim()
+                    let _ = write_setting_str(mut s.config, desc.id, trimmed.clone())
+                    s.message = if trimmed.is_empty() {
+                        "${label} reset to ${reset_label} (session only)"
                     } else {
-                        "Terminal scrollback: ${v} lines (session only)"
+                        "${label}: ${trimmed} (session only)"
                     }
-                } else {
-                    s.message = "Terminal scrollback must be between 0 and 100000"
+                }
+                .TrimmedNonEmptyOrDefault => {
+                    let trimmed = raw.trim()
+                    if trimmed.is_empty() {
+                        let _ = write_setting_str(mut s.config, desc.id, default_str.clone())
+                        s.message = "${label} reset to default (session only)"
+                    } else {
+                        let _ = write_setting_str(mut s.config, desc.id, move trimmed)
+                        s.message = "${label} updated (session only)"
+                    }
+                }
+                .MaxCols4 => {
+                    if raw.is_empty() {
+                        let _ = write_setting_str(mut s.config, desc.id, default_str.clone())
+                        s.message = "${label} reset to default (session only)"
+                    } else if validate_str_setting(.MaxCols4, raw) is .Some(v) {
+                        let _ = write_setting_str(mut s.config, desc.id, move v)
+                        s.message = "${label} updated (session only)"
+                    } else {
+                        s.message = "${label} must be at most 4 display columns"
+                    }
+                }
+                .ExactCols1 => {
+                    if raw.is_empty() {
+                        let _ = write_setting_str(mut s.config, desc.id, default_str.clone())
+                        s.message = "${label} reset to default (session only)"
+                    } else if validate_str_setting(.ExactCols1, raw) is .Some(v) {
+                        let _ = write_setting_str(mut s.config, desc.id, move v)
+                        s.message = "${label} updated (session only)"
+                    } else {
+                        s.message = "${label} must be a single-column character"
+                    }
                 }
             }
-            .None => s.message = "Invalid terminal scrollback: ${raw}"
         }
-    } else if key == "jump_label_alphabet" {
-        let trimmed = raw.trim()
-        if trimmed.is_empty() {
-            s.config.jump_label_alphabet = typo.core.DEFAULT_JUMP_LABEL_ALPHABET.clone()
-            s.message = "Jump label alphabet reset to default (session only)"
-        } else {
-            s.config.jump_label_alphabet = trimmed.clone()
-            s.message = "Jump label alphabet updated (session only)"
-        }
-    } else if key == "soft_wrap_indicator" {
-        if raw.is_empty() {
-            s.config.soft_wrap_indicator = "↪ "
-            s.message = "Soft wrap indicator reset to default (session only)"
-        } else if ui.tokens.str_width_with(raw, .Unicode) <= 4 {
-            s.config.soft_wrap_indicator = raw.clone()
-            s.message = "Soft wrap indicator updated (session only)"
-        } else {
-            s.message = "Soft wrap indicator must be at most 4 display columns"
-        }
-    } else if key == "whitespace_space" {
-        if raw.is_empty() {
-            s.config.whitespace_space = "·"
-            s.message = "Whitespace space glyph reset to default (session only)"
-        } else if ui.tokens.str_width_with(raw, .Unicode) == 1 {
-            s.config.whitespace_space = raw.clone()
-            s.message = "Whitespace space glyph updated (session only)"
-        } else {
-            s.message = "Whitespace space glyph must be a single-column character"
-        }
-    } else if key == "whitespace_tab" {
-        if raw.is_empty() {
-            s.config.whitespace_tab = "→"
-            s.message = "Whitespace tab glyph reset to default (session only)"
-        } else if ui.tokens.str_width_with(raw, .Unicode) == 1 {
-            s.config.whitespace_tab = raw.clone()
-            s.message = "Whitespace tab glyph updated (session only)"
-        } else {
-            s.message = "Whitespace tab glyph must be a single-column character"
-        }
+        _ => {}
     }
 }
 
@@ -1640,162 +1419,22 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
     if name == "config.settings" {
         open_settings_picker(mut s)
         return .Done
-    } else if name == "set.theme" {
-        open_theme_picker(mut s)
-        return .Done
-    } else if name == "set.soft-wrap" {
-        let _ = toggle_or_cycle_setting(mut s, "soft_wrap")
-        return .Done
-    } else if name == "set.soft-wrap-at-fill-column" {
-        let _ = toggle_or_cycle_setting(mut s, "soft_wrap_at_fill_column")
-        return .Done
-    } else if name == "set.line-numbers" {
-        let _ = toggle_or_cycle_setting(mut s, "line_numbers")
-        return .Done
-    } else if name == "set.min-gutter-width" {
-        open_setting_prompt(mut s, "min_gutter_width")
-        return .Done
-    } else if name == "set.cursorline" {
-        let _ = toggle_or_cycle_setting(mut s, "cursorline")
-        return .Done
-    } else if name == "set.match-brackets" {
-        let _ = toggle_or_cycle_setting(mut s, "match_brackets")
-        return .Done
-    } else if name == "set.indent-guides" {
-        let _ = toggle_or_cycle_setting(mut s, "indent_guides")
-        return .Done
-    } else if name == "set.ruler" {
-        let _ = toggle_or_cycle_setting(mut s, "ruler")
-        return .Done
-    } else if name == "set.ruler-column" {
-        open_setting_prompt(mut s, "ruler_column")
-        return .Done
-    } else if name == "set.inline-diagnostics" {
-        let _ = toggle_or_cycle_setting(mut s, "inline_diagnostics")
-        return .Done
-    } else if name == "set.git-gutter" {
-        let _ = toggle_or_cycle_setting(mut s, "git_gutter")
-        return .Done
-    } else if name == "set.diagnostics-gutter" {
-        let _ = toggle_or_cycle_setting(mut s, "diagnostics_gutter")
-        return .Done
-    } else if name == "set.tab-bar" {
-        let _ = toggle_or_cycle_setting(mut s, "tab_bar")
-        return .Done
-    } else if name == "set.pane-headers" {
-        let _ = toggle_or_cycle_setting(mut s, "pane_headers")
-        return .Done
-    } else if name == "set.cursor-shape" {
-        let _ = toggle_or_cycle_setting(mut s, "cursor_shape")
-        return .Done
-    } else if name == "set.mouse" {
-        let _ = toggle_or_cycle_setting(mut s, "mouse")
-        return .Done
-    } else if name == "set.window-title" {
-        let _ = toggle_or_cycle_setting(mut s, "window_title")
-        return .Done
-    } else if name == "set.whitespace" {
-        let _ = toggle_or_cycle_setting(mut s, "whitespace")
-        return .Done
-    } else if name == "set.transparent-bg" {
-        let _ = toggle_or_cycle_setting(mut s, "transparent_bg")
-        return .Done
-    } else if name == "set.prefix-hints" {
-        let _ = toggle_or_cycle_setting(mut s, "show_prefix_hints")
-        return .Done
-    } else if name == "set.status-git-branch" {
-        let _ = toggle_or_cycle_setting(mut s, "status_git_branch")
-        return .Done
-    } else if name == "set.status-lsp" {
-        let _ = toggle_or_cycle_setting(mut s, "status_lsp")
-        return .Done
-    } else if name == "set.status-eol" {
-        let _ = toggle_or_cycle_setting(mut s, "status_eol")
-        return .Done
-    } else if name == "set.status-file-stats" {
-        let _ = toggle_or_cycle_setting(mut s, "status_file_stats")
-        return .Done
-    } else if name == "set.auto-pairs" {
-        let _ = toggle_or_cycle_setting(mut s, "auto_pairs")
-        return .Done
-    } else if name == "set.auto-indent" {
-        let _ = toggle_or_cycle_setting(mut s, "auto_indent")
-        return .Done
-    } else if name == "set.clipboard-sync" {
-        let _ = toggle_or_cycle_setting(mut s, "clipboard_sync")
-        return .Done
-    } else if name == "set.auto-reload" {
-        let _ = toggle_or_cycle_setting(mut s, "auto_reload")
-        return .Done
-    } else if name == "set.confirm-exit" {
-        let _ = toggle_or_cycle_setting(mut s, "confirm_exit")
-        return .Done
-    } else if name == "set.confirm-kill-dirty" {
-        let _ = toggle_or_cycle_setting(mut s, "confirm_kill_dirty")
-        return .Done
-    } else if name == "set.remember-cursor" {
-        let _ = toggle_or_cycle_setting(mut s, "remember_cursor")
-        return .Done
-    } else if name == "set.frecency-ranking" {
-        let _ = toggle_or_cycle_setting(mut s, "frecency_ranking")
-        return .Done
-    } else if name == "set.trim-trailing-whitespace" {
-        let _ = toggle_or_cycle_setting(mut s, "trim_trailing_whitespace_on_save")
-        return .Done
-    } else if name == "set.insert-final-newline" {
-        let _ = toggle_or_cycle_setting(mut s, "insert_final_newline")
-        return .Done
-    } else if name == "set.default-line-ending" {
-        let _ = toggle_or_cycle_setting(mut s, "default_line_ending")
-        return .Done
-    } else if name == "set.editorconfig" {
-        let _ = toggle_or_cycle_setting(mut s, "editorconfig")
-        return .Done
-    } else if name == "set.format-on-save" {
-        let _ = toggle_or_cycle_setting(mut s, "format_on_save")
-        return .Done
-    } else if name == "set.lsp-enabled" {
-        let _ = toggle_or_cycle_setting(mut s, "lsp_enabled")
-        return .Done
-    } else if name == "set.lsp-debounce-ms" {
-        open_setting_prompt(mut s, "lsp_debounce_ms")
-        return .Done
-    } else if name == "set.auto-complete" {
-        let _ = toggle_or_cycle_setting(mut s, "auto_complete")
-        return .Done
-    } else if name == "set.auto-complete-min-chars" {
-        open_setting_prompt(mut s, "auto_complete_min_chars")
-        return .Done
-    } else if name == "set.use-tabs" {
-        let _ = toggle_or_cycle_setting(mut s, "use_tabs")
-        return .Done
-    } else if name == "set.tab-width" {
-        open_setting_prompt(mut s, "tab_width")
-        return .Done
-    } else if name == "set.fill-column" {
-        open_setting_prompt(mut s, "fill_column")
-        return .Done
-    } else if name == "set.scrolloff" {
-        open_setting_prompt(mut s, "scrolloff")
-        return .Done
-    } else if name == "set.scroll-lines" {
-        open_setting_prompt(mut s, "scroll_lines")
-        return .Done
-    } else if name == "set.search-case" {
-        let _ = toggle_or_cycle_setting(mut s, "search_case")
-        return .Done
-    } else if name == "set.search-wrap-around" {
-        let _ = toggle_or_cycle_setting(mut s, "search_wrap_around")
-        return .Done
-    } else if name == "set.picker-hidden" {
-        let _ = toggle_or_cycle_setting(mut s, "picker_hidden")
-        return .Done
-    } else if name == "set.picker-gitignore" {
-        let _ = toggle_or_cycle_setting(mut s, "picker_respect_gitignore")
-        return .Done
-    } else if name == "set.terminal-scrollback" {
-        open_setting_prompt(mut s, "terminal_scrollback")
-        return .Done
     }
-    .NotHandled
+    let .Some(desc) = find_setting_by_command(name) else { return .NotHandled }
+    if !desc.toggle_cmd.is_empty() && desc.toggle_cmd == name {
+        if desc.id == .RulerColumn {
+            toggle_ruler_setting(mut s)
+            return .Done
+        }
+    }
+    match desc.kind {
+        SettingKind.Theme => open_theme_picker(mut s)
+        SettingKind.Bool { .. } | SettingKind.Cycle { .. } => {
+            let _ = toggle_or_cycle_setting_desc(mut s, desc)
+        }
+        SettingKind.Int { .. } | SettingKind.Str { .. } => {
+            open_setting_prompt_desc(mut s, desc)
+        }
+    }
+    .Done
 }
