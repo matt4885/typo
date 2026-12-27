@@ -1495,6 +1495,7 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
     }
 
     if key == typo.core.KeyEvent.plain(.Enter) {
+        s.ui.prefix_arg = .None
         dired_open_entry_at_cursor(mut s, bidx, .None)
         return true
     }
@@ -1502,6 +1503,25 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
     let c = match key.code {
         typo.core.KeyCode.Char(ch) => ch
         _ => return false
+    }
+
+    if c == 110u32 {
+        // 'n' -> next line (respects prefix_arg via run_command)
+        run_command(mut s, "cursor.line-down")
+        return true
+    } else if c == 112u32 {
+        // 'p' -> previous line (respects prefix_arg via run_command)
+        run_command(mut s, "cursor.line-up")
+        return true
+    }
+
+    // Consume any armed prefix_arg so it never leaks out of Dired into normal editing!
+    let dired_repeat: u64 = match std.mem.take(mut s.ui.prefix_arg) {
+        .Some(pa) => {
+            let sc = effective_prefix_count(pa)
+            if sc > 1 { sc.to_u64() } else { 1u64 }
+        }
+        .None => 1u64
     }
 
     if c == 102u32 {
@@ -1522,14 +1542,6 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
                 s.message = "Already at root directory"
             }
         }
-        return true
-    } else if c == 110u32 {
-        // 'n' -> next line
-        run_command(mut s, "cursor.line-down")
-        return true
-    } else if c == 112u32 {
-        // 'p' -> previous line
-        run_command(mut s, "cursor.line-up")
         return true
     } else if c == 103u32 {
         // 'g' -> refresh
@@ -1566,12 +1578,20 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
         s.ui.prompt = .Some(PromptState { kind: .DiredNewFile, label: "Create new file: ", input: "", cursor: 0 })
         return true
     } else if c == 109u32 {
-        // 'm' -> mark
-        dired_set_mark_at_cursor(mut s, bidx, .Marked, true)
+        // 'm' -> mark (repeats N times with C-u N)
+        let ri: u64 = 0
+        while ri < dired_repeat {
+            dired_set_mark_at_cursor(mut s, bidx, .Marked, true)
+            ri = ri + 1
+        }
         return true
     } else if c == 117u32 {
-        // 'u' -> unmark
-        dired_set_mark_at_cursor(mut s, bidx, .None, true)
+        // 'u' -> unmark (repeats N times with C-u N)
+        let ri: u64 = 0
+        while ri < dired_repeat {
+            dired_set_mark_at_cursor(mut s, bidx, .None, true)
+            ri = ri + 1
+        }
         return true
     } else if c == 85u32 {
         // 'U' -> unmark all
@@ -1586,8 +1606,12 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
         s.ui.prompt = .Some(PromptState { kind: .DiredMarkRegex, label: "Mark files matching regex: ", input: "", cursor: 0 })
         return true
     } else if c == 100u32 {
-        // 'd' -> flag for deletion
-        dired_set_mark_at_cursor(mut s, bidx, .FlagDelete, true)
+        // 'd' -> flag for deletion (repeats N times with C-u N)
+        let ri: u64 = 0
+        while ri < dired_repeat {
+            dired_set_mark_at_cursor(mut s, bidx, .FlagDelete, true)
+            ri = ri + 1
+        }
         return true
     } else if c == 120u32 {
         // 'x' -> execute flagged deletions

@@ -39,6 +39,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         }
         typo.proto.ClientEvent.Paste(text) => {
             s.pending_keys.clear()
+            s.ui.prefix_arg = .None
+            s.ui.describe_key_mode = false
             s.ui.completion = .None
             s.ui.jump = .None
             s.ui.confirm_exit_pending = false
@@ -86,6 +88,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             if s.find_buffer_index(buffer_id).is_some() {
                 switch_active_pane_to_buffer(mut s, buffer_id)
                 s.pending_keys.clear()
+                s.ui.prefix_arg = .None
+                s.ui.describe_key_mode = false
                 close_picker_and_cancel(mut s)
                 s.ui.completion = .None
                 s.ui.prompt = .None
@@ -105,6 +109,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             if s.layout.find_pane_index(pane_id).is_some() {
                 s.layout.active = pane_id
                 s.pending_keys.clear()
+                s.ui.prefix_arg = .None
+                s.ui.describe_key_mode = false
                 s.ui.search = .None
                 s.ui.jump = .None
                 s.ui.pending_op = .None
@@ -126,6 +132,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.MovePane { source, target, zone } => {
             if s.layout.move_pane(source, target, zone) {
                 s.pending_keys.clear()
+                s.ui.prefix_arg = .None
+                s.ui.describe_key_mode = false
                 s.ui.search = .None
                 s.ui.jump = .None
                 s.ui.pending_op = .None
@@ -142,6 +150,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.ui.completion = .None
             s.ui.jump = .None
             s.ui.pending_op = .None
+            s.ui.prefix_arg = .None
+            s.ui.describe_key_mode = false
             if s.ui.picker.is_none() && s.ui.prompt.is_none() {
                 s.ui.search = .None
                 s.ui.confirm_exit_pending = false

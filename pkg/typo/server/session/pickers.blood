@@ -146,6 +146,13 @@ priv fn reopen_last_picker(mut s: Session) needs { std.sys.Fs } {
         }
     }
     cancel_active_picker_search(mut s, false)
+    if saved.kind == .ProjectGrep && !saved.query.is_empty() && saved.candidates.is_empty() {
+        if s.async_picker_enabled {
+            queue_async_project_grep(mut s, mut saved)
+        } else {
+            saved.refresh_project_grep_with_options(s.workspace_root, s.config.picker_walk_options())
+        }
+    }
     s.ui.picker = .Some(move saved)
     refresh_picker_disk_preview(mut s)
 }
@@ -1376,6 +1383,10 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                 }
             }
             PickerTarget.Buffer { id: bid, line } => {
+                if s.find_buffer_index(bid).is_none() {
+                    s.message = "Buffer no longer exists"
+                    return
+                }
                 if eff_split is .Some(axis) {
                     let _ = s.layout.split_active(axis)
                     sync_pane_dimensions(mut s)

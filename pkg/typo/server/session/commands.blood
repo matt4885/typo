@@ -1448,7 +1448,7 @@ priv fn handle_prefix_arg_key(mut s: Session, key: typo.core.KeyEvent) -> bool {
 }
 
 priv fn is_repeatable_command(name: str) -> bool {
-    name.starts_with("cursor.")
+    (name.starts_with("cursor.") && name != "cursor.jump-add")
         || name.starts_with("selection.extend-")
         || name == "edit.newline"
         || name == "edit.tab"
@@ -1763,12 +1763,6 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     if handle_terminal_key(mut s, key) {
         return
     }
-    if handle_dired_key(mut s, key) {
-        return
-    }
-    if handle_man_buffer_key(mut s, key) {
-        return
-    }
     if handle_prefix_arg_key(mut s, key) {
         return
     }
@@ -1777,9 +1771,16 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
         s.message = "Quit"
         return
     }
+    if handle_dired_key(mut s, key) {
+        return
+    }
+    if handle_man_buffer_key(mut s, key) {
+        return
+    }
 
     if !s.pending_keys.is_empty() && (key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape)) {
         s.pending_keys.clear()
+        s.ui.prefix_arg = .None
         s.ui.confirm_exit_pending = false
         s.ui.confirm_kill_pending = false
         s.message = "Quit"
@@ -1806,6 +1807,11 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                 if key.code is typo.core.KeyCode.Char(c) {
                     let pidx = s.layout.active_index()
                     let bidx = s.active_buffer_index()
+                    if s.buffers[bidx].read_only {
+                        s.ui.prefix_arg = .None
+                        s.message = "Buffer ${s.buffers[bidx].name} is read-only"
+                        return
+                    }
                     let pa_opt = std.mem.take(mut s.ui.prefix_arg)
                     if pa_opt is .Some(pa) {
                         let signed_count = effective_prefix_count(pa)

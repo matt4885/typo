@@ -722,6 +722,10 @@ priv fn pop_pane_ast_stack(mut s: Session, pane_id: typo.core.PaneId) -> Option<
 }
 
 priv fn switch_active_pane_to_buffer(mut s: Session, target_id: typo.core.BufferId) {
+    if s.find_buffer_index(target_id).is_none() {
+        s.message = "Buffer no longer exists"
+        return
+    }
     let pidx = s.layout.active_index()
     if s.layout.panes[pidx].buffer_id == target_id {
         return

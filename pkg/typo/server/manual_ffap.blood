@@ -621,6 +621,7 @@ pub fn handle_man_buffer_key(mut s: Session, key: typo.core.KeyEvent) -> bool ne
         return false
     }
     if key == typo.core.KeyEvent.plain(.Enter) {
+        s.ui.prefix_arg = .None
         let pidx = s.layout.active_index()
         let head = s.layout.panes[pidx].selections.primary_sel().head
         if extract_man_xref_at_cursor(s.buffers[bidx].rope, head) is .Some(xref) {
@@ -637,6 +638,7 @@ pub fn handle_man_buffer_key(mut s: Session, key: typo.core.KeyEvent) -> bool ne
     if key.code is typo.core.KeyCode.Char(c) {
         if c == 113u32 {
             // 'q' -> quit manual buffer
+            s.ui.prefix_arg = .None
             dismiss_readonly_special_buffer(mut s, bidx)
             return true
         } else if c == 32u32 {
