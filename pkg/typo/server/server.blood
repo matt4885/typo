@@ -94,6 +94,7 @@ priv struct ClientUiState {
     search: Option<SearchState>
     last_search_query: str
     picker: Option<PickerState>
+    last_picker: Option<PickerState>
     active_ext_picker_id: Option<u64>
     completion: Option<CompletionState>
     pending_comp_req: Option<PendingCompReq>
@@ -135,6 +136,7 @@ priv fn ClientUiState.new() -> ClientUiState {
         search: .None
         last_search_query: ""
         picker: .None
+        last_picker: .None
         active_ext_picker_id: .None
         completion: .None
         pending_comp_req: .None

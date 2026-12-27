@@ -49,9 +49,109 @@ priv fn cancel_active_picker_search(mut s: Session, force_cancel: bool) {
     s.picker_loading = false
 }
 
+priv fn is_repeatable_picker_kind(kind: PickerKind) -> bool {
+    kind == .ProjectGrep
+        || kind == .ProjectFiles
+        || kind == .FindFile
+        || kind == .BufferOccur
+        || kind == .Diagnostics
+        || kind == .Locations
+        || kind == .Symbols
+        || kind == .GitStatus
+        || kind == .GitLog
+        || kind == .Buffers
+        || kind == .Projects
+        || kind == .Registers
+        || kind == .Keybindings
+        || kind == .HelpCommands
+}
+
+priv fn clone_picker_target(t: PickerTarget) -> PickerTarget {
+    match t {
+        PickerTarget.File { path, line, col_u16 } => PickerTarget.File { path: path.clone(), line: line, col_u16: col_u16 }
+        PickerTarget.Dir(d) => PickerTarget.Dir(d.clone())
+        PickerTarget.Buffer { id, line } => PickerTarget.Buffer { id: id, line: line }
+        PickerTarget.Command(c) => PickerTarget.Command(c.clone())
+        PickerTarget.DescribeCommand(c) => PickerTarget.DescribeCommand(c.clone())
+        PickerTarget.Theme(th) => PickerTarget.Theme(th.clone())
+        PickerTarget.Language { name, buffer_id, line } => PickerTarget.Language { name: name.clone(), buffer_id: buffer_id, line: line }
+        PickerTarget.KillRing(i) => PickerTarget.KillRing(i)
+        PickerTarget.CodeAction(i) => PickerTarget.CodeAction(i)
+        PickerTarget.RegisterText(r) => PickerTarget.RegisterText(r)
+        PickerTarget.Bookmark(r) => PickerTarget.Bookmark(r)
+        PickerTarget.Setting(sk) => PickerTarget.Setting(sk.clone())
+        PickerTarget.UndoNode { buffer_id, node_id } => PickerTarget.UndoNode { buffer_id: buffer_id, node_id: node_id }
+        PickerTarget.GitCommit { oid, summary } => PickerTarget.GitCommit { oid: oid.clone(), summary: summary.clone() }
+        PickerTarget.ProjectDir(d) => PickerTarget.ProjectDir(d.clone())
+        PickerTarget.WorkspaceReplaceAll => PickerTarget.WorkspaceReplaceAll
+        PickerTarget.WorkspaceReplaceFile(i) => PickerTarget.WorkspaceReplaceFile(i)
+        PickerTarget.Extension(id) => PickerTarget.Extension(id.clone())
+        PickerTarget.ReadOnlyPreview => PickerTarget.ReadOnlyPreview
+    }
+}
+
+priv fn clone_picker_state_for_repeat(p: PickerState) -> PickerState {
+    let cands: Vec<PickerCandidate> = []
+    for c in p.candidates {
+        let pt: Option<str> = match c.preview_text {
+            .Some(txt) => .Some(txt.clone())
+            .None => .None
+        }
+        cands.push(PickerCandidate {
+            label: c.label.clone()
+            detail: c.detail.clone()
+            badge: c.badge.clone()
+            search_text: c.search_text.clone()
+            target: clone_picker_target(c.target)
+            preview_text: move pt
+            frecency_bonus: c.frecency_bonus
+        })
+    }
+    let filt: Vec<RankedCandidate> = []
+    for rc in p.filtered {
+        filt.push(rc)
+    }
+    PickerState {
+        kind: p.kind
+        title: p.title.clone()
+        query: p.query.clone()
+        query_cursor: p.query_cursor
+        candidates: move cands
+        filtered: move filt
+        selected: p.selected
+        scroll_offset: p.scroll_offset
+        open_in_split: .None
+        browse_dir: p.browse_dir.clone()
+    }
+}
+
+priv fn remember_last_picker(mut s: Session, p: PickerState) {
+    if !is_repeatable_picker_kind(p.kind) {
+        return
+    }
+    if p.candidates.is_empty() && p.query.is_empty() {
+        return
+    }
+    s.ui.last_picker = .Some(clone_picker_state_for_repeat(p))
+}
+
+priv fn reopen_last_picker(mut s: Session) needs { std.sys.Fs } {
+    let saved = match s.ui.last_picker {
+        .Some(lp) => clone_picker_state_for_repeat(lp)
+        .None => {
+            s.message = "No previous picker to repeat"
+            return
+        }
+    }
+    cancel_active_picker_search(mut s, false)
+    s.ui.picker = .Some(move saved)
+    refresh_picker_disk_preview(mut s)
+}
+
 priv fn close_picker_and_cancel(mut s: Session) {
     let was_async = match std.mem.take(mut s.ui.picker) {
         .Some(p) => {
+            remember_last_picker(mut s, p)
             if p.prev_theme is .Some(prev_theme) {
                 s.config.theme = move prev_theme
             }
@@ -1121,6 +1221,7 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
         .Some(v) => v
         .None => return
     }
+    remember_last_picker(mut s, p)
     let eff_split: Option<typo.core.SplitAxis> = match split_override {
         .Some(ax) => .Some(ax)
         .None => p.open_in_split

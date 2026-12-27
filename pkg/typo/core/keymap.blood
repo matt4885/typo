@@ -625,6 +625,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cx.insert(KeyEvent.ch("w"), KeyBinding.Command { name: "set.soft-wrap", title: "Toggle soft wrap", hidden: true })
     cx.insert(KeyEvent.ch(","), KeyBinding.Command { name: "config.open", title: "Open config" })
     cx.insert(KeyEvent.ch("."), KeyBinding.Command { name: "config.settings", title: "Settings picker" })
+    cx.insert(KeyEvent.ch("'"), KeyBinding.Command { name: "picker.repeat", title: "Repeat last picker" })
     cx.insert(KeyEvent.ctrl_ch("x"), KeyBinding.Command { name: "selection.swap-point-mark", title: "Swap point & mark" })
     cx.insert(KeyEvent.ch("u"), KeyBinding.Command { name: "edit.undo", title: "Undo", hidden: true })
     cx.insert(KeyEvent.ch("U"), KeyBinding.Command { name: "edit.undo-tree", title: "Undo tree" })

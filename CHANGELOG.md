@@ -5,6 +5,9 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Repeat Last Picker (`C-x '` / `picker.repeat`) & `M-x grep` Alias** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`):
+  - Added `picker.repeat` (`C-x '`) to reopen the most recent search or navigation picker (`M-s g` grep, Occur, diagnostics, references, symbols, project files, Find File, Git status/log, buffers, registers) with its exact query, candidates, and cursor selection preserved (client-isolated in daemon mode).
+  - Aliased `M-x grep` / `M-x rgrep` to `project.grep` (`M-s g`) so Emacs muscle memory lands directly on the parallel fuzzy grep picker.
 - **Dired Directory Editor & Writable Dired (`wdired`) (`C-x d`, `C-x C-j`, `C-x C-q`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/dired.blood`, `pkg/typo/server/git_vc.blood`, `pkg/typo/server/highlight.blood`, `pkg/typo/server/watcher.blood`, `pkg/typo/server/session/`):
   - **Interactive Directory Buffers (`dired.open` on `C-x d`, `dired.jump` on `C-x C-j`)**: browse directories in read-only `*dired: ...*` buffers with directories-first sorting, Git status badges (`M`/`?`/`A`/`D`), syntax highlighting (`HighlightLang.Dired`), automatic live refresh on external filesystem watcher events, and a `?` key-hint overlay.
   - **Full File Operations in Dired**: open (`Ret`/`f`), open in vertical split (`o`), parent directory (`^`), refresh (`g`), toggle dotfiles (`.`) and compact view (`(`), create directory (`+`), create & open new file (`c`), mark/unmark/unmark-all/toggle (`m`/`u`/`U`/`t`) and regex-mark (`%`), rename/move single or marked files (`R`) with automatic open-buffer & LSP path sync, copy files/directories (`C`), flag-delete + batch execute (`d`/`x`) and immediate delete (`D`) with confirmation, and `q` quick-dismiss.

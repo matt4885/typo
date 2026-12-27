@@ -506,6 +506,9 @@ priv fn dispatch_workspace_ui_command(
     } else if name == "search.occur" {
         open_occur_picker(mut s)
         return .Done
+    } else if name == "picker.repeat" {
+        reopen_last_picker(mut s)
+        return .Done
     } else if name == "search.query-replace" {
         open_query_replace_prompt(mut s, false)
         return .Done

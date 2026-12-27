@@ -42,6 +42,8 @@ pub fn resolve_command_alias(name: str) -> str {
         "dired.jump"
     } else if name == "ffap" || name == "find-file-at-point" {
         "file.find-at-point"
+    } else if name == "grep" || name == "rgrep" {
+        "project.grep"
     } else {
         name.clone()
     }
@@ -125,6 +127,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "search.query-replace", title: "Query replace", doc: "Interactively search and replace literal text in region or from point", category: "Search" })
     out.push(CommandInfo { name: "search.query-replace-regex", title: "Query replace regexp", doc: "Interactively search and replace regex matches in region or from point", category: "Search" })
     out.push(CommandInfo { name: "search.occur", title: "Occur (buffer lines)", doc: "Fuzzy-filter lines in the current buffer with preview", category: "Search" })
+    out.push(CommandInfo { name: "picker.repeat", title: "Repeat last picker", doc: "Reopen the most recent search or navigation picker with its query and selection preserved", category: "Search" })
     out.push(CommandInfo { name: "cursor.add-next-match", title: "Add cursor at next match", doc: "Spawn a new cursor on the next occurrence of word/selection", category: "Cursor" })
     out.push(CommandInfo { name: "cursor.skip-next-match", title: "Skip match & advance cursor", doc: "Replace primary cursor with the next occurrence of the selected text", category: "Cursor" })
     out.push(CommandInfo { name: "cursor.add-above", title: "Add cursor on line above", doc: "Spawn an additional cursor on the line above the top-most cursor", category: "Cursor" })
