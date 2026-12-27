@@ -1428,14 +1428,27 @@ priv fn draw_signature_help(
     if fc < 16u16 || fr < 5u16 {
         return
     }
-    let clean_sig = safe_span_text(sh.signature)
+    let raw_sig = sh.signature
+    let raw_len = raw_sig.len()
+    let hs = if sh.active_param_start <= raw_len { raw_sig.floor_char_boundary(sh.active_param_start) } else { raw_len }
+    let he = if sh.active_param_end <= raw_len && sh.active_param_end >= hs {
+        raw_sig.floor_char_boundary(sh.active_param_end)
+    } else {
+        hs
+    }
+    let pre = safe_span_text(typo.core.slice_str(raw_sig, 0, hs))
+    let active = safe_span_text(typo.core.slice_str(raw_sig, hs, he))
+    let post = safe_span_text(typo.core.slice_str(raw_sig, he, raw_len))
     let clean_doc = safe_span_text(sh.doc)
     let badge = if sh.total_sigs > 1 {
         " (${sh.active_sig_index + 1}/${sh.total_sigs})"
     } else {
         ""
     }
-    let sig_w = ui.tokens.str_width_with(clean_sig, .Unicode) + ui.tokens.str_width_with(badge, .Unicode)
+    let sig_w = ui.tokens.str_width_with(pre, .Unicode)
+        + ui.tokens.str_width_with(active, .Unicode)
+        + ui.tokens.str_width_with(post, .Unicode)
+        + ui.tokens.str_width_with(badge, .Unicode)
     let doc_w = if clean_doc.is_empty() { 0u64 } else { ui.tokens.str_width_with(clean_doc, .Unicode) }
     let content_w = if sig_w >= doc_w { sig_w } else { doc_w }
     let max_w: u16 = if fc > 4u16 { fc - 4u16 } else { fc }
@@ -1443,35 +1456,28 @@ priv fn draw_signature_help(
     let modal_w: u16 = if want_w_u64 > max_w.to_u64() { max_w } else if want_w_u64 < 18 { 18u16 } else { want_w_u64.to_u16() }
     let modal_h: u16 = if clean_doc.is_empty() { 3u16 } else { 4u16 }
 
-    let (cur_row, cur_col) = match anchor_override {
-        .Some((r, c)) => (r.to_u16(), c.to_u16())
-        .None => (2u16, 4u16)
+    // `anchor_override` is `(anchor_x, anchor_y)` where `anchor_y` is the row directly below the cursor.
+    let (cur_col, below_row) = match anchor_override {
+        .Some((ax, ay)) => (ax.to_u16(), ay.to_u16())
+        .None => (4u16, 2u16)
     }
-    let oy: u16 = if cur_row > modal_h + 1u16 {
-        cur_row - modal_h - 1u16
-    } else if cur_row + modal_h < fr {
-        cur_row
-    } else {
-        1u16
-    }
-    let ox: u16 = if cur_col + modal_w < fc {
-        cur_col
-    } else if fc > modal_w + 1u16 {
-        fc - modal_w - 1u16
+    let cursor_row: u16 = if below_row > 0u16 { below_row - 1u16 } else { 0u16 }
+    let oy: u16 = if cursor_row >= modal_h {
+        cursor_row - modal_h
+    } else if below_row + modal_h <= fr {
+        below_row
+    } else if fr > modal_h {
+        fr - modal_h
     } else {
         0u16
     }
-
-    let sig_len = clean_sig.len()
-    let hs = if sh.active_param_start <= sig_len { clean_sig.floor_char_boundary(sh.active_param_start) } else { sig_len }
-    let he = if sh.active_param_end <= sig_len && sh.active_param_end >= hs {
-        clean_sig.floor_char_boundary(sh.active_param_end)
+    let ox: u16 = if cur_col + modal_w <= fc {
+        cur_col
+    } else if fc > modal_w {
+        fc - modal_w
     } else {
-        hs
+        0u16
     }
-    let pre = typo.core.slice_str(clean_sig, 0, hs)
-    let active = typo.core.slice_str(clean_sig, hs, he)
-    let post = typo.core.slice_str(clean_sig, he, sig_len)
 
     v.overlay(
         "signature-help",

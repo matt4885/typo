@@ -1656,3 +1656,70 @@ test "status_line_text renders optional EOL and file_stats segments when populat
     assert txt.contains("[CRLF]")
     assert txt.contains("12L 420B")
 }
+
+test "TestApp renders signature help popup on-screen when cursor column exceeds terminal height" {
+    let spans: Vec<typo.proto.StyledSpan> = []
+    spans.push(span("                                              foo(a, b)", .Normal))
+    let lines: Vec<typo.proto.VisibleLine> = []
+    lines.push(typo.proto.VisibleLine {
+        line_number: 1
+        is_cursor_line: true
+        gutter: .None
+        diag: .None
+        spans: move spans
+    })
+    let pane = typo.proto.PaneView {
+        id: typo.core.PaneId { raw: 1 }
+        active: true
+        buffer_name: "demo.blood"
+        dirty: false
+        cursor: typo.core.TextPos { line: 1, col: 51 }
+        selection_count: 1
+        gutter_width: 4
+        scroll_col: 0
+        lines: move lines
+    }
+    let frame = typo.proto.ViewFrame {
+        rev: typo.core.Revision { value: 1 }
+        cols: 80
+        rows: 12
+        line_numbers: .Absolute
+        show_git_gutter: true
+        theme_name: "tokyo-night"
+        tabs: []
+        layout: typo.proto.LayoutView.Leaf(move pane)
+        status: typo.proto.StatusModel {
+            buffer_name: "demo.blood"
+            dirty: false
+            mode_name: "blood"
+            git_branch: ""
+            lsp_status: ""
+            cursor: typo.core.TextPos { line: 1, col: 51 }
+            selection_count: 1
+            message: ""
+        }
+        prefix_hint: .None
+        picker: .None
+        completion: .None
+        hover: .None
+        signature_help: .Some(typo.proto.SignatureHelpOverlay {
+            signature: "fn foo(\ta: u64, b: str)"
+            active_param_start: 8
+            active_param_end: 14
+            doc: "First parameter"
+            active_sig_index: 0
+            total_sigs: 1
+        })
+        prompt: .None
+        search_prompt: .None
+        clipboard_copy: .None
+    }
+    let app = tui.TestApp.new_mono<UiMsg>(80, 12)
+    let _ = app.draw { mut v =>
+        draw_frame(frame, mut v)
+    }
+    // Previously transposed (col=58, row=1) -> oy=54 pushed popup off-screen!
+    assert app.contains("fn foo(")
+    assert app.contains("a: u64")
+    assert app.contains("First parameter")
+}

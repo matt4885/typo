@@ -27,6 +27,9 @@ All notable changes to Typo are documented in this file.
 - **Native `M-x manual` (`help.manual` / `C-h m`)** (`pkg/typo/server/manual_ffap.blood`, `pkg/typo/server/compile.blood`, `pkg/typo/server/highlight.blood`, `pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`):
   - Added non-blocking background `man` page viewer (with `man`/`manual` command aliases and word/xref-at-point prompt pre-fill), backspace overstrike & ANSI cleanup, `HighlightLang.Man` syntax highlighting for section headers/flags/cross-references, `Ret` cross-reference following on `name(section)` tokens, `Space`/`Backspace` paging, and `q` dismiss.
 
+### Fixed
+- **LSP Signature Help Popup Anchoring & Parameter Slicing (`pkg/typo/tui/tui.blood`)**: fixed transposed `(anchor_x, anchor_y)` coordinate unpacking in `draw_signature_help` (which pushed signature popups off-screen when cursor column exceeded viewport height) and sliced active parameter spans before `safe_span_text` sanitization so tabs/control characters cannot shift highlight offsets.
+
 ## [0.5.1] - 2026-12-27
 
 ### Changed
