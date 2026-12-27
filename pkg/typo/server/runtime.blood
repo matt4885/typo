@@ -9,6 +9,7 @@ pub enum ActorEvent {
     Compile(CompileEvent)
     Term(TermEvent)
     FlushDebounce
+    FlushPersistence
 }
 
 /// Outbound command sinks for all background server actors managed by `run_actor_supervisor`.
@@ -75,7 +76,11 @@ pub fn Session.apply_actor_event(mut s: Session, move ev: ActorEvent) -> bool ne
         ActorEvent.Watch(wev) => s.apply_watch_event(move wev)
         ActorEvent.Compile(cev) => s.apply_compile_event(move cev)
         ActorEvent.Term(tev) => s.apply_term_event(move tev)
-        ActorEvent.FlushDebounce => s.flush_debounced_sync()
+        ActorEvent.FlushDebounce => s.flush_live_sync()
+        ActorEvent.FlushPersistence => {
+            let _ = s.flush_persistence()
+            false
+        }
     }
 }
 
@@ -90,7 +95,11 @@ pub fn DaemonHub.apply_actor_event(
         ActorEvent.Watch(wev) => hub.apply_watch_event(move wev)
         ActorEvent.Compile(cev) => hub.apply_compile_event(move cev)
         ActorEvent.Term(tev) => hub.apply_term_event(move tev)
-        ActorEvent.FlushDebounce => hub.flush_debounced_sync()
+        ActorEvent.FlushDebounce => hub.flush_live_sync()
+        ActorEvent.FlushPersistence => {
+            hub.flush_persistence()
+            []
+        }
     }
 }
 
@@ -99,15 +108,67 @@ priv fn debounce_ticks_for_ms(ms: u64) -> u64 {
     (clamped + 14) / 15
 }
 
+priv const PERSIST_IDLE_NS: u64 = 5000000000u64
+priv const PERSIST_MAX_DEFER_NS: u64 = 15000000000u64
+
 priv fn run_debounce_actor(
     arm_ch: std.sync.Channel<u64>,
     ev_tx: std.sync.Sink<ActorEvent>,
 ) needs { std.sys.Clock } {
     let running = true
+    let pending_persist = false
+    let first_dirty_ns: u64 = 0u64
+    let last_debounce_ns: u64 = 0u64
+
     while running {
-        let sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u64 }
-        if sig == 0u64 {
-            break
+        let sig: u64 = 0u64
+        if !pending_persist {
+            // 0% CPU sleep when neither fast debounce nor coarse persistence is pending
+            sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u64 }
+            if sig == 0u64 {
+                break
+            }
+        } else {
+            // Wait up to PERSIST_IDLE_NS after the last fast debounce, waking promptly on new edits or shutdown
+            let got_new = false
+            loop {
+                match arm_ch.try_recv() {
+                    .Ok(0u64) => {
+                        running = false
+                        break
+                    }
+                    .Ok(next_ms) => {
+                        sig = next_ms
+                        got_new = true
+                        break
+                    }
+                    .Err(std.sync.TryRecvError.Empty) => {}
+                    .Err(std.sync.TryRecvError.Closed) => {
+                        running = false
+                        break
+                    }
+                }
+                let now = std.sys.Clock.now()
+                if now - last_debounce_ns >= PERSIST_IDLE_NS {
+                    let _ = ev_tx.try_send(ActorEvent.FlushPersistence)
+                    pending_persist = false
+                    first_dirty_ns = 0u64
+                    break
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: 50000000i64 })
+            }
+            if !running {
+                break
+            }
+            if !got_new {
+                continue
+            }
+        }
+
+        let now_arm = std.sys.Clock.now()
+        if !pending_persist {
+            pending_persist = true
+            first_dirty_ns = now_arm
         }
         let target_ticks = debounce_ticks_for_ms(sig)
         // Wait for configured quiet window in 15ms slices so shutdown exits promptly and new edits reset
@@ -143,6 +204,13 @@ priv fn run_debounce_actor(
         }
         if running {
             let _ = ev_tx.try_send(ActorEvent.FlushDebounce)
+            let now_done = std.sys.Clock.now()
+            last_debounce_ns = now_done
+            if pending_persist && now_done - first_dirty_ns >= PERSIST_MAX_DEFER_NS {
+                let _ = ev_tx.try_send(ActorEvent.FlushPersistence)
+                pending_persist = false
+                first_dirty_ns = 0u64
+            }
         }
     }
 }

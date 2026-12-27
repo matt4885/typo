@@ -141,3 +141,24 @@ test "Crash-recovery snapshot restores unsaved edits via M-x recover-buffer and 
         assert !cfg_off.crash_recovery
     }
 }
+
+test "Fast 150ms debounce skips recovery disk writes while coarse flush_persistence writes them" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("fast_deb.txt", "hello\n")?
+
+        let s = Session.new()
+        s.state_dir = ".typo-state-fast"
+        s.debounce_enabled = true
+        s.open_file("fast_deb.txt")?
+        let _ = s.step(typo.proto.ClientEvent.Paste("world "))
+
+        // Fast 150ms tick refreshes Git/LSP state WITHOUT touching disk recovery files
+        let _ = s.flush_live_sync()
+        let rec_path = recovery_artifact_path(".typo-state-fast", s.workspace_root, "fast_deb.txt")
+        assert !(std.sys.Fs.exists(rec_path) ?? false)
+
+        // Coarse persistence tick writes the Zstd recovery snapshot cleanly
+        assert s.flush_persistence()
+        assert std.sys.Fs.exists(rec_path) ?? false
+    }
+}

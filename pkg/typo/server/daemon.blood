@@ -632,6 +632,25 @@ pub fn DaemonHub.apply_lsp_event(
     hub.broadcast_to_authed(msg_opt)
 }
 
+/// Flush debounced LSP didChange/diagnostics and Git gutter diffs in daemon mode (150ms hot path),
+/// broadcasting fresh frames when visible state changed without opening `memory.kv` or writing Zstd snapshots.
+pub fn DaemonHub.flush_live_sync(mut hub: DaemonHub) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+    if hub.stopped {
+        return []
+    }
+    if !hub.session.flush_live_sync() {
+        return []
+    }
+    hub.broadcast_to_authed(.None)
+}
+
+/// Flush `memory.kv` workspace memory and Zstd crash-recovery snapshots in daemon mode (coarse 5s idle tick).
+pub fn DaemonHub.flush_persistence(mut hub: DaemonHub) needs { std.sys.Fs } {
+    if !hub.stopped {
+        let _ = hub.session.flush_persistence()
+    }
+}
+
 /// Flush debounced LSP didChange/diagnostics, Git gutter diffs, `kv` workspace memory, and
 /// crash-recovery snapshots in daemon mode, broadcasting fresh frames when visible state changed.
 pub fn DaemonHub.flush_debounced_sync(mut hub: DaemonHub) -> Vec<ClientDelivery> needs { std.sys.Fs } {

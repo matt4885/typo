@@ -83,9 +83,9 @@ pub fn Session.has_pending_debounce(s: Session) -> bool {
     s.git_diff_dirty || !s.lsp_dirty_buffers.is_empty() || !s.lsp_diag_dirty_buffers.is_empty()
 }
 
-/// Flush all deferred LSP `didChange`/diagnostic syncs and Git gutter diffs (called when the ~150ms
-/// idle debounce timer fires, or immediately before save / Git diff commands).
-pub fn Session.flush_debounced_sync(mut s: Session) -> bool needs { std.sys.Fs } {
+/// Flush deferred LSP `didChange`/diagnostic syncs and Git gutter diffs WITHOUT touching
+/// `memory.kv` or Zstd crash-recovery files (used on the 150ms typing debounce hot path).
+pub fn Session.flush_live_sync(mut s: Session) -> bool needs { std.sys.Fs } {
     let flushed = false
     let i: u64 = 0
     while i < s.buffers.len() {
@@ -103,11 +103,25 @@ pub fn Session.flush_debounced_sync(mut s: Session) -> bool needs { std.sys.Fs }
         refresh_visible_git_diffs(mut s)
         flushed = true
     }
-    let _ = s.flush_workspace_memory()
-    let _ = s.write_recovery_snapshots()
     if flushed {
         s.rev = typo.core.Revision.next(s.rev)
     }
+    flushed
+}
+
+/// Flush dirty `memory.kv` frecency/cursor entries and Zstd crash-recovery snapshots to disk
+/// (called on coarse 5s idle ticks, save, or shutdown — never on every 150ms typing pause).
+pub fn Session.flush_persistence(mut s: Session) -> bool needs { std.sys.Fs } {
+    let wrote_mem = s.flush_workspace_memory()
+    let wrote_rec = s.write_recovery_snapshots()
+    wrote_mem || wrote_rec > 0
+}
+
+/// Flush all deferred LSP `didChange`/diagnostic syncs, Git gutter diffs, and persistence state
+/// (used by explicit save / Git diff commands and tests).
+pub fn Session.flush_debounced_sync(mut s: Session) -> bool needs { std.sys.Fs } {
+    let flushed = s.flush_live_sync()
+    let _ = s.flush_persistence()
     flushed
 }
 
