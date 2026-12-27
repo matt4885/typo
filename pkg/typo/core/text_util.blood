@@ -39,3 +39,190 @@ pub fn is_ascii_alnum_byte(b: u8) -> bool {
         || (b >= 65u8 && b <= 90u8)
         || (b >= 97u8 && b <= 122u8)
 }
+
+/// Returns `true` for ASCII uppercase letters (`'A'..'Z'`).
+pub fn is_ascii_upper_byte(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+/// Returns `true` for ASCII lowercase letters (`'a'..'z'`).
+pub fn is_ascii_lower_byte(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+/// Lowercase a single ASCII byte (`'A'..'Z'` -> `'a'..'z'`).
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Lowercase all ASCII letters in `s`, preserving non-ASCII UTF-8 bytes unchanged.
+pub fn ascii_lower(s: str) -> str {
+    let n = s.len()
+    let buf = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        buf.push_byte(ascii_lower_byte(s.byte(i)))
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Uppercase all ASCII letters in `s`, preserving non-ASCII UTF-8 bytes unchanged.
+pub fn ascii_upper(s: str) -> str {
+    let n = s.len()
+    let buf = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if is_ascii_lower_byte(b) {
+            buf.push_byte(b - 32u8)
+        } else {
+            buf.push_byte(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn split_identifier_parts(ident: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let n = ident.len()
+    let i: u64 = 0
+    while i < n {
+        let b = ident.byte(i)
+        if b == 95u8 || b == 45u8 || b == 32u8 {
+            if !cur.is_empty() {
+                parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
+                cur.clear()
+            }
+            i = i + 1
+            continue
+        }
+        let prev_is_lower = i > 0 && is_ascii_lower_byte(ident.byte(i - 1))
+        let prev_is_digit = i > 0 && is_ascii_digit_byte(ident.byte(i - 1))
+        let next_is_lower = i + 1 < n && is_ascii_lower_byte(ident.byte(i + 1))
+        let prev_is_upper = i > 0 && is_ascii_upper_byte(ident.byte(i - 1))
+        if is_ascii_upper_byte(b) && !cur.is_empty() && (prev_is_lower || prev_is_digit || (prev_is_upper && next_is_lower)) {
+            parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
+            cur.clear()
+        }
+        cur.push_byte(b)
+        i = i + 1
+    }
+    if !cur.is_empty() {
+        parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
+    }
+    parts
+}
+
+priv fn capitalize_ascii_part(s: str) -> str {
+    if s.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b0 = s.byte(0)
+    if is_ascii_lower_byte(b0) {
+        out.push_byte(b0 - 32u8)
+    } else {
+        out.push_byte(b0)
+    }
+    let i: u64 = 1
+    while i < s.len() {
+        out.push_byte(s.byte(i))
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Cycle an identifier through `snake_case -> camelCase -> PascalCase -> kebab-case -> SCREAMING_SNAKE_CASE`.
+pub fn cycle_identifier_case(ident: str) -> str {
+    let parts = split_identifier_parts(ident)
+    if parts.is_empty() {
+        return ident.clone()
+    }
+    let snake = std.text.join(parts, "_")
+    let kebab = std.text.join(parts, "-")
+    let screaming = ascii_upper(snake)
+
+    let camel_b = std.bytes.Bytes.new()
+    let pascal_b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < parts.len() {
+        let cap = capitalize_ascii_part(parts[i])
+        if i == 0 {
+            camel_b.push_str(parts[i])
+        } else {
+            camel_b.push_str(cap)
+        }
+        pascal_b.push_str(cap)
+        i = i + 1
+    }
+    let camel = std.text.from_utf8_lossy(camel_b.view_of())
+    let pascal = std.text.from_utf8_lossy(pascal_b.view_of())
+
+    if parts.len() == 1 {
+        if ident == snake {
+            return pascal
+        } else if ident == pascal {
+            return screaming
+        } else {
+            return snake
+        }
+    }
+
+    if ident == snake {
+        camel
+    } else if ident == camel {
+        pascal
+    } else if ident == pascal {
+        kebab
+    } else if ident == kebab {
+        screaming
+    } else {
+        snake
+    }
+}
+
+/// Format a signed integer preserving optional zero-padding width (e.g. `format_signed_int_padded(9, 3) == "009"`).
+pub fn format_signed_int_padded(val: i64, pad_width: u64) -> str {
+    let neg = val < 0
+    let abs_u: u64 = if neg { (-val).to_u64() } else { val.to_u64() }
+    let digits = "${abs_u}"
+    let padded = if pad_width > digits.len() {
+        let zeros = std.text.repeat("0", pad_width - digits.len())
+        "${zeros}${digits}"
+    } else {
+        move digits
+    }
+    if neg { "-${padded}" } else { padded }
+}
+
+priv fn hex_digit_char(n: u32) -> str {
+    let d = n & 15u32
+    if d < 10u32 {
+        std.text.from_scalar(48u32 + d)
+    } else {
+        std.text.from_scalar(55u32 + d)
+    }
+}
+
+/// Format an unsigned 32-bit value as uppercase hexadecimal with at least `min_digits` digits.
+pub fn format_hex_u32(val: u32, min_digits: u64) -> str {
+    let digits: Vec<str> = []
+    let v = val
+    loop {
+        digits.push(hex_digit_char(v))
+        v = v / 16u32
+        if v == 0u32 && digits.len() >= min_digits {
+            break
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    let i = digits.len()
+    while i > 0 {
+        i = i - 1
+        out.push_str(digits[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

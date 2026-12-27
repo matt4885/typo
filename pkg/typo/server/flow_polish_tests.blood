@@ -218,11 +218,11 @@ test "Classic editing utilities: M-z zap-to-char, M-t transpose-words, C-x = ins
         assert s_uni.message.contains("2B [C3 A9]")
 
         // Identifier case cycling: snake_case -> camelCase -> PascalCase -> kebab-case -> SCREAMING_SNAKE -> snake_case
-        assert cycle_identifier_case_text("my_var_name") == "myVarName"
-        assert cycle_identifier_case_text("myVarName") == "MyVarName"
-        assert cycle_identifier_case_text("MyVarName") == "my-var-name"
-        assert cycle_identifier_case_text("my-var-name") == "MY_VAR_NAME"
-        assert cycle_identifier_case_text("MY_VAR_NAME") == "my_var_name"
+        assert typo.core.cycle_identifier_case("my_var_name") == "myVarName"
+        assert typo.core.cycle_identifier_case("myVarName") == "MyVarName"
+        assert typo.core.cycle_identifier_case("MyVarName") == "my-var-name"
+        assert typo.core.cycle_identifier_case("my-var-name") == "MY_VAR_NAME"
+        assert typo.core.cycle_identifier_case("MY_VAR_NAME") == "my_var_name"
 
         // Interactive C-c C cycles identifier in buffer
         let s_case = Session.new()

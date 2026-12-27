@@ -21,10 +21,6 @@ priv struct QueryReplaceState {
 
 // --- Shared helpers for line/region text transforms ---
 
-priv fn ec_ascii_lower_byte(b: u8) -> u8 {
-    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-}
-
 priv fn ec_ascii_upper_byte(b: u8) -> u8 {
     if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
 }
@@ -40,7 +36,7 @@ priv fn ec_transform_case_text(text: str, mode: CaseTransform) -> str {
             let is_alpha = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
             let is_alnum = is_alpha || (b >= 48u8 && b <= 57u8)
             match mode {
-                CaseTransform.Downcase => out.push_byte(ec_ascii_lower_byte(b))
+                CaseTransform.Downcase => out.push_byte(typo.core.ascii_lower_byte(b))
                 CaseTransform.Upcase => out.push_byte(ec_ascii_upper_byte(b))
                 CaseTransform.Capitalize => {
                     if is_alnum {
@@ -48,7 +44,7 @@ priv fn ec_transform_case_text(text: str, mode: CaseTransform) -> str {
                             out.push_byte(ec_ascii_upper_byte(b))
                             in_word = true
                         } else {
-                            out.push_byte(ec_ascii_lower_byte(b))
+                            out.push_byte(typo.core.ascii_lower_byte(b))
                         }
                     } else {
                         out.push_byte(b)

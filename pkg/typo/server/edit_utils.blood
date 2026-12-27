@@ -213,34 +213,6 @@ pub fn run_transpose_words(mut s: Session) needs { std.sys.Fs } {
 // What Cursor Position (C-x =)
 // ============================================================================
 
-priv fn hex_digit_char(n: u32) -> str {
-    let d = n & 15u32
-    if d < 10u32 {
-        std.text.from_scalar(48u32 + d)
-    } else {
-        std.text.from_scalar(55u32 + d)
-    }
-}
-
-priv fn format_hex_u32(val: u32, min_digits: u64) -> str {
-    let digits: Vec<str> = []
-    let v = val
-    loop {
-        digits.push(hex_digit_char(v))
-        v = v / 16u32
-        if v == 0u32 && digits.len() >= min_digits {
-            break
-        }
-    }
-    let out = std.bytes.Bytes.new()
-    let i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push_str(digits[i])
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
 priv fn tone_display_name(tone: typo.proto.SyntaxTone) -> str {
     match tone {
         typo.proto.SyntaxTone.Plain => "Plain"
@@ -295,7 +267,7 @@ pub fn run_what_cursor_position(mut s: Session) {
     let bi: u64 = 0
     while bi < grapheme.len() {
         if bi > 0 { hex_bytes.push_str(" ") }
-        hex_bytes.push_str(format_hex_u32(grapheme.byte(bi).to_u32(), 2))
+        hex_bytes.push_str(typo.core.format_hex_u32(grapheme.byte(bi).to_u32(), 2))
         bi = bi + 1
     }
     let hex_str = std.text.from_utf8_lossy(hex_bytes.view_of())
@@ -310,7 +282,7 @@ pub fn run_what_cursor_position(mut s: Session) {
     } else {
         "'${grapheme}'"
     }
-    let u_hex = format_hex_u32(first_sc, 4)
+    let u_hex = typo.core.format_hex_u32(first_sc, 4)
 
     // Detect syntax tone at cursor column on this line
     let line_str = s.buffers[bidx].rope.slice(ls, le) ?? ""
@@ -331,127 +303,8 @@ pub fn run_what_cursor_position(mut s: Session) {
 }
 
 // ============================================================================
-// Identifier Case Cycling (snake_case -> camelCase -> PascalCase -> kebab-case -> SCREAMING_SNAKE)
+// Identifier Case Cycling (delegates pure conversion to `typo.core.cycle_identifier_case`)
 // ============================================================================
-
-priv fn is_ascii_upper_b(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
-priv fn is_ascii_lower_b(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
-
-priv fn split_identifier_parts(ident: str) -> Vec<str> {
-    let parts: Vec<str> = []
-    let cur = std.bytes.Bytes.new()
-    let n = ident.len()
-    let i: u64 = 0
-    while i < n {
-        let b = ident.byte(i)
-        if b == 95u8 || b == 45u8 || b == 32u8 {
-            if !cur.is_empty() {
-                parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
-                cur.clear()
-            }
-            i = i + 1
-            continue
-        }
-        let prev_is_lower = i > 0 && is_ascii_lower_b(ident.byte(i - 1))
-        let prev_is_digit = i > 0 && typo.core.is_ascii_digit_byte(ident.byte(i - 1))
-        let next_is_lower = i + 1 < n && is_ascii_lower_b(ident.byte(i + 1))
-        let prev_is_upper = i > 0 && is_ascii_upper_b(ident.byte(i - 1))
-        if is_ascii_upper_b(b) && !cur.is_empty() && (prev_is_lower || prev_is_digit || (prev_is_upper && next_is_lower)) {
-            parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
-            cur.clear()
-        }
-        cur.push_byte(b)
-        i = i + 1
-    }
-    if !cur.is_empty() {
-        parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
-    }
-    parts
-}
-
-priv fn capitalize_ascii_part(s: str) -> str {
-    if s.is_empty() {
-        return ""
-    }
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let b0 = s.byte(0)
-    if is_ascii_lower_b(b0) {
-        out.push_byte(b0 - 32u8)
-    } else {
-        out.push_byte(b0)
-    }
-    let i: u64 = 1
-    while i < s.len() {
-        out.push_byte(s.byte(i))
-        i = i + 1
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-priv fn ascii_upper_str(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if is_ascii_lower_b(b) {
-            out.push_byte(b - 32u8)
-        } else {
-            out.push_byte(b)
-        }
-        i = i + 1
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-/// Cycle an identifier through `snake_case -> camelCase -> PascalCase -> kebab-case -> SCREAMING_SNAKE_CASE`.
-pub fn cycle_identifier_case_text(ident: str) -> str {
-    let parts = split_identifier_parts(ident)
-    if parts.is_empty() {
-        return ident.clone()
-    }
-    let snake = std.text.join(parts, "_")
-    let kebab = std.text.join(parts, "-")
-    let screaming = ascii_upper_str(snake)
-
-    let camel_b = std.bytes.Bytes.new()
-    let pascal_b = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < parts.len() {
-        let cap = capitalize_ascii_part(parts[i])
-        if i == 0 {
-            camel_b.push_str(parts[i])
-        } else {
-            camel_b.push_str(cap)
-        }
-        pascal_b.push_str(cap)
-        i = i + 1
-    }
-    let camel = std.text.from_utf8_lossy(camel_b.view_of())
-    let pascal = std.text.from_utf8_lossy(pascal_b.view_of())
-
-    if parts.len() == 1 {
-        // Single word cycles: lower -> Capitalized -> UPPER -> lower
-        if ident == snake {
-            return pascal
-        } else if ident == pascal {
-            return screaming
-        } else {
-            return snake
-        }
-    }
-
-    if ident == snake {
-        camel
-    } else if ident == camel {
-        pascal
-    } else if ident == pascal {
-        kebab
-    } else if ident == kebab {
-        screaming
-    } else {
-        snake
-    }
-}
 
 priv fn is_ident_case_byte(b: u8) -> bool {
     typo.core.is_ascii_alnum_byte(b) || b == 95u8 || b == 45u8
@@ -509,7 +362,7 @@ pub fn run_cycle_identifier_case(mut s: Session) needs { std.sys.Fs } {
         if range_opt is .Some((lo, hi)) {
             if lo >= prev_end && hi > lo {
                 let raw = s.buffers[bidx].rope.slice(lo, hi) ?? ""
-                let next = cycle_identifier_case_text(raw)
+                let next = typo.core.cycle_identifier_case(raw)
                 edits.push(typo.core.Edit { start: lo, end: hi, inserted: move next })
                 prev_end = hi
             }
@@ -598,19 +451,6 @@ priv fn find_signed_int_on_line(rope: typo.core.Rope, pos: u64) -> Option<(u64, 
     fallback
 }
 
-priv fn format_signed_int_padded(val: i64, pad_width: u64) -> str {
-    let neg = val < 0
-    let abs_u: u64 = if neg { (-val).to_u64() } else { val.to_u64() }
-    let digits = "${abs_u}"
-    let padded = if pad_width > digits.len() {
-        let zeros = std.text.repeat("0", pad_width - digits.len())
-        "${zeros}${digits}"
-    } else {
-        move digits
-    }
-    if neg { "-${padded}" } else { padded }
-}
-
 /// Increment or decrement the integer under/after each cursor by `delta`.
 pub fn run_adjust_numbers(mut s: Session, delta: i64) needs { std.sys.Fs } {
     let pidx = s.layout.active_index()
@@ -628,7 +468,7 @@ pub fn run_adjust_numbers(mut s: Session, delta: i64) needs { std.sys.Fs } {
     for sel in sels.items {
         if find_signed_int_on_line(s.buffers[bidx].rope, sel.head) is .Some((lo, hi, val, pad_w)) {
             if lo >= prev_end {
-                let rep = format_signed_int_padded(val + delta, pad_w)
+                let rep = typo.core.format_signed_int_padded(val + delta, pad_w)
                 edits.push(typo.core.Edit { start: lo, end: hi, inserted: move rep })
                 prev_end = hi
             }
@@ -696,7 +536,7 @@ pub fn run_sequence_numbers(mut s: Session) needs { std.sys.Fs } {
     let idx: u64 = 0
     for sel in sels.items {
         let cur_val = start_val + idx.to_i64()
-        let rep = format_signed_int_padded(cur_val, base_pad)
+        let rep = typo.core.format_signed_int_padded(cur_val, base_pad)
         if sel.active && sel.start() < sel.end() {
             if sel.start() >= prev_end {
                 edits.push(typo.core.Edit { start: sel.start(), end: sel.end(), inserted: move rep })
@@ -706,7 +546,7 @@ pub fn run_sequence_numbers(mut s: Session) needs { std.sys.Fs } {
             match find_signed_int_on_line(s.buffers[bidx].rope, sel.head) {
                 .Some((lo, hi, _, pad_w)) => {
                     if lo >= prev_end && sel.head >= lo && sel.head <= hi {
-                        let rep_p = format_signed_int_padded(cur_val, if pad_w > 0 { pad_w } else { base_pad })
+                        let rep_p = typo.core.format_signed_int_padded(cur_val, if pad_w > 0 { pad_w } else { base_pad })
                         edits.push(typo.core.Edit { start: lo, end: hi, inserted: move rep_p })
                         prev_end = hi
                     } else if sel.head >= prev_end {

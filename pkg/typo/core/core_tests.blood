@@ -177,3 +177,16 @@ test "jump alphabet sanitization, outward ordering, and 1-char vs fixed 2-char l
     assert labels_2[4].label == "fj"
     assert labels_2[5].label == "ff"
 }
+
+test "pure text_util helpers: ASCII case, identifier case cycling, padded ints, and hex formatting" {
+    assert ascii_lower("HeLLo_123") == "hello_123"
+    assert ascii_upper("HeLLo_123") == "HELLO_123"
+    assert cycle_identifier_case("http_server") == "httpServer"
+    assert cycle_identifier_case("httpServer") == "HttpServer"
+    assert cycle_identifier_case("HttpServer") == "http-server"
+    assert cycle_identifier_case("http-server") == "HTTP_SERVER"
+    assert cycle_identifier_case("HTTP_SERVER") == "http_server"
+    assert format_signed_int_padded(7, 3) == "007"
+    assert format_signed_int_padded(-4, 2) == "-04"
+    assert format_hex_u32(0x00E9u32, 4) == "00E9"
+}

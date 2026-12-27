@@ -32,19 +32,7 @@ pub struct LanguageOption {
 }
 
 priv fn ascii_lower(s: str) -> str {
-    let n = s.len()
-    let buf = std.bytes.Bytes.with_capacity(n)
-    let i: u64 = 0
-    while i < n {
-        let b = s.byte(i)
-        if b >= 65u8 && b <= 90u8 {
-            buf.push_byte(b + 32u8)
-        } else {
-            buf.push_byte(b)
-        }
-        i = i + 1
-    }
-    std.text.from_utf8_lossy(buf.view_of())
+    typo.core.ascii_lower(s)
 }
 
 priv fn file_extension(path: str) -> str {
