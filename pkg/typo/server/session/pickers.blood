@@ -286,7 +286,7 @@ priv fn open_command_palette(mut s: Session) {
     for c in cmds {
         let badge = s.keymap.binding_for_command(c.name) ?? ""
         let cur_line = match setting_value_for_command(s.config, c.name) {
-            .Some(v) => "\nCurrent: ${v} (session only — C-x , to persist)"
+            .Some(v) => "\nCurrent: ${v} (C-x . + C-s or C-x , to persist)"
             .None => ""
         }
         let preview = "${c.title} (${c.name})\nCategory: ${c.category}\nKeybinding: ${if badge.is_empty() { "(unbound)" } else { badge }}${cur_line}\n\n${c.doc}"

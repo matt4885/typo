@@ -1451,3 +1451,22 @@ test "Settings picker C-s persists every [editor] setting cleanly into config.to
         assert reloaded.tab_bar == .Always
     }
 }
+
+test "upsert_toml_editor_key updates nested [editor.statusline], [editor.whitespace_chars], and rulers without reload shadowing" {
+    let raw = "[editor]\nrulers = [80]\n\n[editor.statusline]\ngit_branch = true\neol = true\n\n[editor.whitespace_chars]\nspace = \"·\"\n"
+    let t1 = upsert_toml_editor_key(raw, "status_git_branch", "false")
+    let t2 = upsert_toml_editor_key(t1, "whitespace_space", "\"_\"")
+    let t3 = upsert_toml_editor_key(t2, "ruler_column", "100")
+
+    let cfg = EditorConfig.default_config()
+    merge_config_toml(mut cfg, t3)?
+    assert !cfg.status_git_branch
+    assert cfg.status_eol
+    assert cfg.whitespace_space == "_"
+    assert cfg.ruler_column == 100
+
+    let t4 = upsert_toml_editor_key(t3, "ruler_column", "0")
+    let cfg2 = EditorConfig.default_config()
+    merge_config_toml(mut cfg2, t4)?
+    assert cfg2.ruler_column == 0
+}

@@ -1437,19 +1437,54 @@ priv fn line_assigns_toml_key(trimmed: str, key: str) -> bool {
     rest.starts_with("=")
 }
 
-/// Update or insert `key = <toml_value>` inside the `[editor]` table of `text`,
-/// preserving existing comments, formatting, and all other TOML tables (`[keys]`, `[lsp.*]`, `[languages.*]`).
-pub fn upsert_toml_editor_key(text: str, key: str, toml_value: str) -> str {
-    let replacement = "${key} = ${toml_value}"
+priv fn header_matches_table(trimmed: str, table_header: str) -> bool {
+    trimmed == table_header
+        || trimmed.starts_with("${table_header} ")
+        || trimmed.starts_with("${table_header}#")
+}
+
+priv fn toml_has_table(text: str, table_header: str) -> bool {
+    for l in text.lines() {
+        let trimmed = l.trim()
+        if header_matches_table(trimmed, table_header) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn toml_table_has_active_key(text: str, table_header: str, key: str) -> bool {
+    let in_table = false
+    for l in text.lines() {
+        let trimmed = l.trim()
+        if trimmed.starts_with("[") && !trimmed.starts_with("[[") {
+            in_table = header_matches_table(trimmed, table_header)
+        } else if in_table && !trimmed.starts_with("#") && line_assigns_toml_key(trimmed, key) {
+            return true
+        }
+    }
+    false
+}
+
+priv struct TomlKeyUpdate {
+    table_header: str
+    key: str
+    value: str
+}
+
+priv fn upsert_toml_table_key(text: str, upd: TomlKeyUpdate) -> str {
+    let table_header = upd.table_header
+    let key = upd.key
+    let replacement = "${key} = ${upd.value}"
     let raw_lines = text.lines()
     let lines: Vec<str> = []
     for l in raw_lines {
         lines.push(l.clone())
     }
 
-    let in_editor = false
-    let editor_header_idx: Option<u64> = .None
-    let editor_end_idx: u64 = lines.len()
+    let in_table = false
+    let table_header_idx: Option<u64> = .None
+    let table_end_idx: u64 = lines.len()
     let active_match_idx: Option<u64> = .None
     let commented_match_idx: Option<u64> = .None
 
@@ -1457,16 +1492,15 @@ pub fn upsert_toml_editor_key(text: str, key: str, toml_value: str) -> str {
     while i < lines.len() {
         let trimmed = lines[i].trim()
         if trimmed.starts_with("[") && !trimmed.starts_with("[[") {
-            if in_editor {
-                editor_end_idx = i
-                in_editor = false
+            if in_table {
+                table_end_idx = i
+                in_table = false
             }
-            let header = trimmed
-            if header == "[editor]" || header.starts_with("[editor] ") || header.starts_with("[editor]#") {
-                in_editor = true
-                editor_header_idx = .Some(i)
+            if header_matches_table(trimmed, table_header) {
+                in_table = true
+                table_header_idx = .Some(i)
             }
-        } else if in_editor {
+        } else if in_table {
             if !trimmed.starts_with("#") && line_assigns_toml_key(trimmed, key) {
                 active_match_idx = .Some(i)
             } else if trimmed.starts_with("#") && commented_match_idx.is_none() {
@@ -1500,9 +1534,9 @@ pub fn upsert_toml_editor_key(text: str, key: str, toml_value: str) -> str {
             }
             k = k + 1
         }
-    } else if editor_header_idx.is_some() {
-        // Insert just before any trailing blank lines at the end of [editor]
-        let insert_at = editor_end_idx
+    } else if table_header_idx.is_some() {
+        // Insert just before any trailing blank lines at the end of the target table
+        let insert_at = table_end_idx
         while insert_at > 0 && lines[insert_at - 1].trim().is_empty() {
             insert_at = insert_at - 1
         }
@@ -1524,11 +1558,50 @@ pub fn upsert_toml_editor_key(text: str, key: str, toml_value: str) -> str {
         if !out.is_empty() && !out[out.len() - 1].trim().is_empty() {
             out.push("")
         }
-        out.push("[editor]")
+        out.push(table_header.clone())
         out.push(move replacement)
     }
 
     "${std.text.join(out, "\n")}\n"
+}
+
+/// Update or insert `key = <toml_value>` inside the `[editor]` table (or matching nested
+/// `[editor.statusline]` / `[editor.whitespace_chars]` / `rulers` entry when present so nested
+/// tables never shadow persisted flat keys on reload).
+pub fn upsert_toml_editor_key(text: str, key: str, toml_value: str) -> str {
+    if toml_has_table(text, "[editor.statusline]") {
+        let sub_key: Option<str> = if key == "status_git_branch" {
+            .Some("git_branch")
+        } else if key == "status_lsp" {
+            .Some("lsp")
+        } else if key == "status_eol" {
+            .Some("eol")
+        } else if key == "status_file_stats" {
+            .Some("file_stats")
+        } else {
+            .None
+        }
+        if sub_key is .Some(sk) {
+            return upsert_toml_table_key(text, TomlKeyUpdate { table_header: "[editor.statusline]", key: move sk, value: toml_value.clone() })
+        }
+    }
+    if toml_has_table(text, "[editor.whitespace_chars]") {
+        let ws_key: Option<str> = if key == "whitespace_space" {
+            .Some("space")
+        } else if key == "whitespace_tab" {
+            .Some("tab")
+        } else {
+            .None
+        }
+        if ws_key is .Some(wk) {
+            return upsert_toml_table_key(text, TomlKeyUpdate { table_header: "[editor.whitespace_chars]", key: move wk, value: toml_value.clone() })
+        }
+    }
+    if key == "ruler_column" && toml_table_has_active_key(text, "[editor]", "rulers") {
+        let rulers_val = if toml_value == "0" { "[]" } else { "[${toml_value}]" }
+        return upsert_toml_table_key(text, TomlKeyUpdate { table_header: "[editor]", key: "rulers", value: move rulers_val })
+    }
+    upsert_toml_table_key(text, TomlKeyUpdate { table_header: "[editor]", key: key.clone(), value: toml_value.clone() })
 }
 
 /// Find the closest match to `needle` within Damerau-Levenshtein edit distance `max_dist`.
