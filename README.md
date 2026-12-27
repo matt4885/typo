@@ -12,12 +12,12 @@
 
 ## Highlights
 
-- **Pure Emacs Ergonomics + First-Class Multi-Cursor**: Full Emacs motions (`C-f/b/n/p`, `M-f/b/a/e`, `M-{/}`, `M-m`, `M-r`, `M-]`), unified point+mark & multi-cursor editing (`M-s n/m/l`), kill ring with live preview (`M-y`), interactive literal/regex query-replace (`M-%` / `C-M-%`), language-aware `M-;` comment DWIM, `M-q` paragraph/comment reflow, keyboard macros (`C-x (` / `)` / `e`), smart auto-indent, and region indentation (`Tab`, `C-c >/<`).
-- **Helix Glass TUI**: Floating two-pane fuzzy pickers with live syntax-highlighted previews (`M-x`, `C-x p f`, `C-x C-f`, `C-x b`, `M-s g`, `M-s o`, `C-x t`), clickable 2-column prefix-hint popups (`C-x`, `C-x p`, `C-x v`, `C-c`, `M-s`, `M-g`), binary split panes (`C-x 2/3/0/1/o`), soft wrap (`C-x w`), relative line numbers, and **223 built-in themes** with Oklab surface tinting and WCAG 2.1 AA contrast derivation.
+- **Pure Emacs Ergonomics + First-Class Multi-Cursor**: Full Emacs motions (`C-f/b/n/p`, `M-f/b/a/e`, `M-{/}`, `M-m`, `M-r`, `M-]`), universal & numeric prefix arguments (`C-u`, `M-0..9`, `M--`), unified point+mark & multi-cursor editing (`M-s n/m/l`), kill ring with live preview (`M-y`), interactive literal/regex query-replace (`M-%` / `C-M-%`), `M-z` zap-to-char, `M-t` transpose-words, `C-c C` case cycling, `C-c +/-` number increment/decrement, language-aware `M-;` comment DWIM, `M-q` paragraph/comment reflow, keyboard macros (`C-x (` / `)` / `e`), smart auto-indent, and region indentation (`Tab`, `C-c >/<`).
+- **Helix Glass TUI & Directory / Docs Workflows**: Floating two-pane fuzzy pickers with live syntax-highlighted previews (`M-x`, `C-x p f`, `C-x p o` recent files, `C-x '` repeat last picker, ido-style directory-stepping `C-x C-f`, `C-x b`, `M-s g`, `M-s o`, `C-x t`), full interactive **Dired & Writable Dired (`wdired`)** (`C-x d` / `C-x C-j` / `C-x C-q`), go-to-path-at-point (`M-g F`), native `M-x manual` (`C-h m`) man-page viewer with xref following, clickable 2-column prefix-hint popups (`C-x`, `C-x p`, `C-x v`, `C-c`, `M-s`, `M-g`), binary split panes (`C-x 2/3/0/1/o`), soft wrap (`C-x w`), relative line numbers, and **223 built-in themes** with Oklab surface tinting and WCAG 2.1 AA contrast derivation.
 - **IDE Intelligence (LSP & AST)**: Lazy, multi-language async LSP supervisor (`blood lsp`, `tsc`, `rust-analyzer`, `pyright-langserver`, `clangd`, or custom `[lsp.<lang>]`) with wavy diagnostic undercurls, floating completion popup (`C-c c` / `M-/`), hover docs (`C-c h`), goto-definition & jump-back (`M-.` / `M-,`), symbols, references, code actions (`C-c a`), workspace rename (`C-c r`), formatting (`C-c f`), and `tree_sitter` AST structural motions (`C-c e/E`, `C-M-h/a/e/n/p`).
 - **Native Git, Live Watcher, Compile & Integrated Terminal**: Zero-shell-out Git status/diff/log/gutter (`C-x v`) + 3-way external-edit merge (`C-x v m`), live filesystem auto-reload watcher (`watch`), async `M-x compile` (`C-x p c/d/r`, `C-x \``), and full interactive PTY + VT terminal panes (`M-x term` / `C-x p t`) with Emacs copy/line mode (`C-x p m`).
 - **Daemon/Client & Data Safety**: Multi-client authenticated loopback TCP daemon (`typo --daemon` / `typo attach`) with full parity (shared buffers, live LSP, watcher, compile, PTY term, `kv` frecency/cursor memory), atomic saves, Zstd-compressed persistent undo trees, and crash-recovery snapshots (`M-x buffer.recover`).
-- **Large-File Performance**: O(log N) UTF-8 B-tree Rope, 64 KB streaming search, and local-window highlighting keep 100 MB minified/pretty JSON files responsive at sub-millisecond keystroke latency.
+- **Large-File & Keystroke Performance**: O(log N) UTF-8 B-tree Rope with zero-copy single-leaf views, dirty-line viewport rendering cache (~11–14 µs/keystroke), 64 KB streaming search, non-blocking background workspace search/replace, and local-window highlighting keep both everyday editing and 100 MB files responsive at sub-millisecond latency.
 
 ---
 
@@ -94,14 +94,17 @@ blood build typo.main --release -o ./typo
 |---|---|
 | `M-x` | Floating fuzzy command palette (with live keybinding badges & docs) |
 | `C-x` | Global prefix (2-column discoverable popup) |
-| `C-x C-f` / `C-x p f` / `C-x b` | Path file finder / `.gitignore`-aware project files / buffer switcher |
+| `C-x C-f` / `C-x p f` / `C-x p o` / `C-x b` | Ido-style file finder / `.gitignore`-aware project files / recent files / buffer switcher |
+| `C-x d` / `C-x C-j` / `C-x C-q` | Dired directory editor / jump to current dir / toggle read-only or writable `wdired` |
+| `C-x '` / `C-x =` / `C-h m` / `M-g F` | Repeat last picker / inspect char at point / `M-x manual` viewer / open path at point (`ffap`) |
+| `C-u` / `M-0..9` / `M--` | Universal & numeric prefix arguments (repeat motions, edits, macros, `M-z`, `C-c +/-`) |
 | `C-x C-s` / `C-x C-w` / `C-x s` | Save buffer / Save buffer as... / Save all buffers |
 | `M-s g` / `M-s o` | Async parallel project grep / buffer Occur line filter |
 | `C-s` / `C-r` / `M-%` (`M-s r`) / `C-M-%` (`M-s R`) | Smart-case I-search & interactive literal/regex query-replace |
 | `M-s n` / `M-s m` / `M-s l` / `M-s j` | Add cursor at next match / select regex matches / cursors per line / jump add cursor |
 | `C-/` / `M-_` (`C-M-/`) | Persistent Zstd undo / redo |
 | `M-;` / `M-q` / `M-^` / `M-]` | Comment DWIM / fill paragraph / join line / jump matching bracket |
-| `M-l` / `M-u` / `M-c` / `C-t` / `C-o` | Downcase / upcase / capitalize / transpose chars / open line |
+| `M-l` / `M-u` / `M-c` / `M-z` / `C-t` / `M-t` / `C-c C` | Downcase / upcase / capitalize / zap-to-char / transpose char & word / cycle case (`C-c +/-` numbers) |
 | `C-x (` / `C-x )` / `C-x e` | Record / stop / replay keyboard macro (press `e` to repeat) |
 | `C-x 2` / `3` / `0` / `1` / `o` | Horizontal split / vertical split / close / only / other pane |
 | `C-x p c` / `d` / `r` / `k` / `e` / `s` | Compile / compile in dir / recompile / kill / errors picker / show `*compilation*` |

@@ -4,6 +4,8 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
 ### Added
 - **Classic Editing & Current-File Disk Utilities (`M-z`, `M-t`, `C-x =`, `C-c C/+/-`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/edit_utils.blood`, `pkg/typo/server/power_ops.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`):
   - Added multi-cursor, single-undo **`edit.zap-to-char` (`M-z`)**, **`edit.transpose-words` (`M-t`)**, **`edit.cycle-case` (`C-c C`, cycling `snake_case` → `camelCase` → `PascalCase` → `kebab-case` → `SCREAMING_SNAKE`)**, **`edit.increment-number` / `edit.decrement-number` (`C-c +` / `C-c -`, preserving zero-padding and supporting `C-u N` steps)**, and **`edit.sequence-numbers`** across multi-cursors.
