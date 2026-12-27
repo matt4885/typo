@@ -129,6 +129,7 @@ pub struct PickerState {
     pub prev_language: Option<LanguageBeforePicker> = .None
     pub open_in_split: Option<typo.core.SplitAxis> = .None
     pub browse_dir: str = ""
+    pub home_dir: str = ""
     pub cached_preview_path: str = ""
     pub cached_preview_text: Option<str> = .None
 }
@@ -400,22 +401,30 @@ pub fn PickerState.refilter(mut p: PickerState) {
 
     // In FindFile (C-x C-f), always allow creating a new file when the typed path doesn't exist verbatim
     if p.kind == .FindFile && !p.query.is_empty() {
+        let trimmed_q = p.query.trim()
         let exact = for cand in p.candidates {
-            if cand.label == p.query {
+            if cand.label == trimmed_q || cand.label == "${trimmed_q}/" {
                 break true
             }
         } else {
             false
         }
-        if !exact {
+        if !exact && !trimmed_q.is_empty() {
+            let resolved_new = if trimmed_q.starts_with("~/") || trimmed_q == "~" || trimmed_q.starts_with("/") {
+                expand_compile_dir(trimmed_q, p.browse_dir, p.home_dir)
+            } else if !p.browse_dir.is_empty() {
+                dired_join_child(p.browse_dir, trimmed_q)
+            } else {
+                trimmed_q.clone()
+            }
             let new_idx = p.candidates.len()
             p.candidates.push(PickerCandidate {
-                label: p.query.clone()
+                label: trimmed_q.clone()
                 detail: "Create new file"
                 badge: "[new]"
-                search_text: p.query.clone()
-                target: PickerTarget.File { path: p.query.clone() }
-                preview_text: .Some("(Press Ret to create new file '${p.query}')")
+                search_text: trimmed_q.clone()
+                target: PickerTarget.File { path: resolved_new.clone() }
+                preview_text: .Some("(Press Ret or C-j to create '${resolved_new}')")
             })
             p.filtered.push(RankedCandidate { index: new_idx, score: -1000000 })
         }

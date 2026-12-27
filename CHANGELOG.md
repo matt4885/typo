@@ -28,6 +28,7 @@ All notable changes to Typo are documented in this file.
   - Added non-blocking background `man` page viewer (with `man`/`manual` command aliases and word/xref-at-point prompt pre-fill), backspace overstrike & ANSI cleanup, `HighlightLang.Man` syntax highlighting for section headers/flags/cross-references, `Ret` cross-reference following on `name(section)` tokens, `Space`/`Backspace` paging, and `q` dismiss.
 
 ### Fixed
+- **Ido `C-x C-f` New-File Path Resolution, Exact `/` Descent & Directory `C-j` Semantics (`pkg/typo/server/picker.blood`, `pkg/typo/server/session/input_modes.blood`, `pkg/typo/server/session/pickers.blood`)**: resolved synthetic `[new]` candidates against `browse_dir`/`~/` so pressing `Ret` in a subdirectory creates the file inside that subdirectory rather than CWD, restricted `/` auto-descent to exact subdirectories so typing `new_dir/file.blood` is never hijacked by fuzzy matches, and routed directory confirmation / `C-j` to Dired instead of mutating global `workspace_root`.
 - **LSP Signature Help Popup Anchoring & Parameter Slicing (`pkg/typo/tui/tui.blood`)**: fixed transposed `(anchor_x, anchor_y)` coordinate unpacking in `draw_signature_help` (which pushed signature popups off-screen when cursor column exceeded viewport height) and sliced active parameter spans before `safe_span_text` sanitization so tabs/control characters cannot shift highlight offsets.
 
 ## [0.5.1] - 2026-12-27

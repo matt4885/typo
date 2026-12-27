@@ -123,6 +123,7 @@ priv fn clone_picker_state_for_repeat(p: PickerState) -> PickerState {
         scroll_offset: p.scroll_offset
         open_in_split: .None
         browse_dir: p.browse_dir.clone()
+        home_dir: p.home_dir.clone()
     }
 }
 
@@ -503,6 +504,7 @@ priv fn open_ido_find_file_picker(mut s: Session, split: Option<typo.core.SplitA
         scroll_offset: 0
         open_in_split: split
         browse_dir: move start_dir
+        home_dir: s.home_dir.clone()
     }
     p.refilter()
     s.ui.picker = .Some(move p)
@@ -1404,7 +1406,7 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                     std.sys.IoError { .. } => false
                 }
                 if is_dir {
-                    let _ = s.open_directory(path, true)
+                    let _ = dired_open_dir(mut s, path, .None, eff_split)
                     return
                 }
                 if eff_split is .Some(axis) {
@@ -1416,17 +1418,20 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                     jump_to_lsp_location(mut s, path, line_0, col_u16)
                     return
                 }
-                let opened = try {
-                    s.open_file(path)?
+                let lit_exists = std.sys.Fs.exists(path) ?? false
+                let spec = if line > 0 {
+                    FileTargetSpec { path: path.clone(), line: .Some(line), col: .None }
+                } else {
+                    parse_file_target(path, lit_exists)
+                }
+                let _ = try {
+                    s.open_file_at(spec.path, spec.line, spec.col)?
                     true
                 } catch {
                     std.sys.IoError { .. } | std.Malformed { .. } => {
-                        log_message(mut s, "Could not open ${path}")
+                        log_message(mut s, "Could not open ${spec.path}")
                         false
                     }
-                }
-                if opened && line > 0 {
-                    let _ = jump_active_pane_to_line(mut s, line)
                 }
             }
             PickerTarget.GitCommit { oid, summary: _ } => {
@@ -1496,30 +1501,6 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                 }
             }
         }
-    } else if p.kind == .FindFile && !p.query.is_empty() {
-        let base_dir = if p.browse_dir.is_empty() { s.workspace_root.clone() } else { p.browse_dir.clone() }
-        let raw_q = p.query.trim()
-        let full_spec = if raw_q.starts_with("~/") || raw_q == "~" || raw_q.starts_with("/") {
-            expand_compile_dir(raw_q, base_dir, s.home_dir)
-        } else {
-            dired_join_child(base_dir, raw_q)
-        }
-        let is_existing_dir = try {
-            std.sys.Fs.stat(full_spec)?.kind == .Dir
-        } catch {
-            std.sys.IoError { .. } => false
-        }
-        if is_existing_dir && split_override.is_none() {
-            reload_ido_picker_dir(mut s, mut p, full_spec)
-            s.ui.picker = .Some(move p)
-            refresh_picker_disk_preview(mut s)
-            return
-        }
-        if eff_split is .Some(axis) {
-            let _ = s.layout.split_active(axis)
-            sync_pane_dimensions(mut s)
-        }
-        let _ = s.open_path_spec(full_spec, false)
     } else if p.kind == .Projects && !p.query.is_empty() {
         let target_dir = expand_compile_dir(p.query, s.workspace_root, s.home_dir)
         if !s.open_directory(target_dir, true) {

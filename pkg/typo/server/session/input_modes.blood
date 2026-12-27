@@ -305,11 +305,30 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 } else {
                     dired_join_child(base_dir, raw_q)
                 }
+                let is_existing_dir = try {
+                    std.sys.Fs.stat(full_spec)?.kind == .Dir
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+                if is_existing_dir {
+                    let _ = dired_open_dir(mut s, full_spec, .None, split_opt)
+                    return
+                }
                 if split_opt is .Some(axis) {
                     let _ = s.layout.split_active(axis)
                     sync_pane_dimensions(mut s)
                 }
-                let _ = s.open_path_spec(full_spec, false)
+                let lit_exists = std.sys.Fs.exists(full_spec) ?? false
+                let spec = parse_file_target(full_spec, lit_exists)
+                let _ = try {
+                    s.open_file_at(spec.path, spec.line, spec.col)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } | std.Malformed { .. } => {
+                        log_message(mut s, "Could not open ${spec.path}")
+                        false
+                    }
+                }
                 return
             }
             // Ido-style C-d: jump straight from Find File into Dired for current browse_dir
@@ -377,7 +396,8 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                     apply_live_picker_preview(mut s)
                     return
                 } else {
-                    // Check exact typed subdirectory first, then highlighted directory candidate
+                    // Only descend on '/' when the typed name is an exact existing subdirectory
+                    // (use Tab to fuzzy-complete & descend), so typing `new_dir/file.blood` never gets hijacked.
                     let direct_sub = dired_join_child(p.browse_dir, q)
                     let direct_is_dir = try { std.sys.Fs.stat(direct_sub)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
                     if direct_is_dir {
@@ -385,15 +405,6 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                         s.ui.picker = .Some(move p)
                         apply_live_picker_preview(mut s)
                         return
-                    }
-                    if p.selected_candidate_index() is .Some(cidx) {
-                        if p.candidates[cidx].target is PickerTarget.Dir(sub_dir) {
-                            let target = sub_dir.clone()
-                            reload_ido_picker_dir(mut s, mut p, target)
-                            s.ui.picker = .Some(move p)
-                            apply_live_picker_preview(mut s)
-                            return
-                        }
                     }
                 }
             }
