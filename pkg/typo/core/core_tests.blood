@@ -179,8 +179,20 @@ test "jump alphabet sanitization, outward ordering, and 1-char vs fixed 2-char l
 }
 
 test "pure text_util helpers: ASCII case, identifier case cycling, padded ints, and hex formatting" {
+    assert slice_str("hello world", 0, 5) == "hello"
+    assert slice_str("hello world", 6, 99) == "world"
+    assert slice_str("hello", 4, 2) == ""
+    assert slice_str("café", 0, 5) == "café"
+    assert ascii_lower("") == ""
+    assert ascii_lower("blood") == "blood"
+    assert ascii_lower("already_lowercase_longer_than_23_bytes!") == "already_lowercase_longer_than_23_bytes!"
     assert ascii_lower("HeLLo_123") == "hello_123"
+    assert ascii_lower("prefix_UPPER_café") == "prefix_upper_café"
+    assert ascii_upper("") == ""
+    assert ascii_upper("BLOOD") == "BLOOD"
+    assert ascii_upper("ALREADY_UPPERCASE_LONGER_THAN_23_BYTES!") == "ALREADY_UPPERCASE_LONGER_THAN_23_BYTES!"
     assert ascii_upper("HeLLo_123") == "HELLO_123"
+    assert ascii_upper("PREFIX_lower_café") == "PREFIX_LOWER_CAFé"
     assert cycle_identifier_case("http_server") == "httpServer"
     assert cycle_identifier_case("httpServer") == "HttpServer"
     assert cycle_identifier_case("HttpServer") == "http-server"
@@ -189,4 +201,73 @@ test "pure text_util helpers: ASCII case, identifier case cycling, padded ints, 
     assert format_signed_int_padded(7, 3) == "007"
     assert format_signed_int_padded(-4, 2) == "-04"
     assert format_hex_u32(0x00E9u32, 4) == "00E9"
+}
+
+test "Rope.try_leaf_view covers empty, single-leaf, multi-leaf internal, straddling, and invalid ranges" {
+    // 1. Empty rope
+    let empty = Rope.new()
+    assert empty.try_leaf_view(0, 0) is .Some(v) && v == ""
+    assert empty.try_leaf_view(0, 1).is_none()
+
+    // 2. Single leaf (including UTF-8 char boundary checks)
+    let single = Rope.from_str("hello café world")
+    assert single.try_leaf_view(0, 5) is .Some(v) && v == "hello"
+    assert single.try_leaf_view(6, 11) is .Some(v) && v == "café"
+    assert single.try_leaf_view(11, 11) is .Some(v) && v == ""
+    assert single.try_leaf_view(single.byte_len(), single.byte_len()) is .Some(v) && v == ""
+    // Mid-UTF-8 byte of 'é' (bytes 9..11) -> .None
+    assert single.try_leaf_view(6, 10).is_none()
+    assert single.try_leaf_view(10, 10).is_none()
+    // Inverted or out-of-bounds -> .None
+    assert single.try_leaf_view(5, 4).is_none()
+    assert single.try_leaf_view(0, single.byte_len() + 1).is_none()
+
+    // 3. Multi-leaf rope (> MAX_LEAF_BYTES = 4096) so leaves split at TARGET_LEAF_BYTES = 2048
+    let chunk = std.text.repeat("abcdefgh", 600) // 4800 bytes -> leaves of 2048 + 2752 (or 2048+2048+704)
+    let big = Rope.from_str(chunk)
+    assert big.byte_len() == 4800
+
+    // Internal slice inside first leaf
+    let s1 = big.slice(100, 140)?
+    assert big.try_leaf_view(100, 140) is .Some(v) && v == s1
+
+    // Internal slice inside second leaf (starting at 2048)
+    let s2 = big.slice(2048, 2100)?
+    assert big.try_leaf_view(2048, 2100) is .Some(v) && v == s2
+
+    // Empty slices at leaf boundary and EOF
+    assert big.try_leaf_view(2048, 2048) is .Some(v) && v == ""
+    assert big.try_leaf_view(4800, 4800) is .Some(v) && v == ""
+
+    // Slice straddling the 2048 leaf boundary -> .None, while Rope.slice still returns exact text
+    assert big.try_leaf_view(2040, 2060).is_none()
+    let straddle = big.slice(2040, 2060)?
+    assert straddle.len() == 20
+    assert straddle == chunk[2040..2060]
+}
+
+test "Selections.normalize single-cursor fast path and coalesced typing undo" {
+    let raw: Vec<Selection> = [Selection { anchor: 3, head: 9, active: true, sticky_col: 4u32 }]
+    let norm = Selections.normalize(move raw, 99)
+    assert norm.len() == 1
+    assert norm.primary == 0
+    assert norm.primary_sel() == Selection { anchor: 3, head: 9, active: true, sticky_col: 4u32 }
+
+    // Coalesced typing updates after_sels in place and preserves original before_sels on undo/redo
+    let buf = Buffer.new_scratch(BufferId { raw: 1 })
+    let sels = Selections.single(0)
+    sels = buf.insert_text(sels, "a")?
+    sels = buf.insert_text(sels, "b")?
+    sels = buf.insert_text(sels, "c")?
+    assert buf.rope.to_str() == "abc"
+    assert buf.undo.node_count() == 2 // root + single coalesced typing node
+    assert sels.primary_sel().head == 3
+
+    let undone = buf.undo()?
+    assert buf.rope.to_str() == ""
+    assert undone is .Some(u) && u.primary_sel().head == 0
+
+    let redone = buf.redo()?
+    assert buf.rope.to_str() == "abc"
+    assert redone is .Some(r) && r.primary_sel().head == 3
 }

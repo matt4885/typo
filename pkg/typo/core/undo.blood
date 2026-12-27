@@ -99,8 +99,8 @@ pub fn UndoTree.record(
     mut tree: UndoTree,
     move forward: ChangeSet,
     move inverse: ChangeSet,
-    move before_sels: Selections,
-    move after_sels: Selections,
+    before_sels: Selections,
+    after_sels: Selections,
     group: EditGroup,
 ) {
     let parent_idx = tree.current
@@ -126,7 +126,11 @@ pub fn UndoTree.record(
             tree.nodes[parent_idx].forward.edits[0].inserted.push(next_e.inserted)
             tree.nodes[parent_idx].inverse.edits[0].end =
                 tree.nodes[parent_idx].inverse.edits[0].end + next_e.inserted.len()
-            tree.nodes[parent_idx].after_sels = move after_sels
+            tree.nodes[parent_idx].after_sels.items.clear()
+            for sel in after_sels.items {
+                tree.nodes[parent_idx].after_sels.items.push(sel)
+            }
+            tree.nodes[parent_idx].after_sels.primary = after_sels.primary
             return
         }
     }
@@ -138,8 +142,8 @@ pub fn UndoTree.record(
         last_child: .None
         forward: move forward
         inverse: move inverse
-        before_sels: move before_sels
-        after_sels: move after_sels
+        before_sels: before_sels.clone_sels()
+        after_sels: after_sels.clone_sels()
         group: group
     })
     tree.nodes[parent_idx].children.push(new_idx)
@@ -204,7 +208,7 @@ priv fn sanitize_undo_snippet(s: str, max_chars: u64) -> str {
         }
         count = count + 1
     }
-    std.text.from_utf8_lossy(out.view_of())
+    out.into_str_lossy()
 }
 
 priv fn summarize_undo_node(node: UndoNode, node_id: u64) -> str {

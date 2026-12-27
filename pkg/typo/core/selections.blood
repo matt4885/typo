@@ -13,7 +13,7 @@ pub fn Selections.single(offset: u64) -> Selections {
 }
 
 pub fn Selections.clone_sels(s: Selections) -> Selections {
-    let items: Vec<Selection> = []
+    let items = Vec.with_capacity<Selection>(s.items.len())
     for item in s.items {
         items.push(item)
     }
@@ -48,6 +48,9 @@ priv struct IndexedSelection {
 pub fn Selections.normalize(move raw: Vec<Selection>, primary_idx: u64) -> Selections {
     if raw.is_empty() {
         return Selections.single(0)
+    }
+    if raw.len() == 1 {
+        return Selections { items: move raw, primary: 0 }
     }
     let clamped_primary = if primary_idx < raw.len() { primary_idx } else { raw.len() - 1 }
     let tagged: Vec<IndexedSelection> = []

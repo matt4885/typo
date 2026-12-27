@@ -78,8 +78,8 @@ pub fn Buffer.apply_edit(
     b.undo.record(
         move cs,
         move inv,
-        before_sels.clone_sels(),
-        after_sels.clone_sels(),
+        before_sels,
+        after_sels,
         group,
     )
     b.rev = Revision.next(b.rev)
@@ -1032,7 +1032,7 @@ pub fn Buffer.move_lines(mut b: Buffer, sels: Selections, delta: i64) -> Option<
         })
     }
     let after = Selections.normalize(move new_items, sels.primary)
-    b.undo.record(move cs, move inv, sels.clone_sels(), after.clone_sels(), .Command)
+    b.undo.record(move cs, move inv, sels, after, .Command)
     b.rev = Revision.next(b.rev)
     .Some(move after)
 }

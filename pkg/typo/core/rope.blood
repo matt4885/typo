@@ -206,7 +206,7 @@ priv fn write_node_into(node: RopeNode, mut buf: std.bytes.Bytes) {
 pub fn Rope.to_str(r: Rope) -> str {
     let buf = std.bytes.Bytes.with_capacity(r.byte_len())
     write_node_into(r.root, mut buf)
-    std.text.from_utf8_lossy(buf.view_of())
+    buf.into_str_lossy()
 }
 
 priv fn node_byte_at(node: RopeNode, offset: u64) -> u8 {
@@ -445,6 +445,54 @@ priv fn slice_node_into(node: RopeNode, start: u64, end: u64, mut buf: std.bytes
     }
 }
 
+priv fn node_try_leaf_view(node: RopeNode, start: u64, end: u64) -> Option<view str> {
+    match node {
+        RopeNode.Leaf { text, metrics } => {
+            if end > metrics.bytes {
+                return .None
+            }
+            if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return .None
+            }
+            .Some(text[start..end])
+        }
+        RopeNode.Branch { children, metrics: _ } => {
+            let cur_start = start
+            let cur_end = end
+            let idx: u64 = 0
+            let n = children.len()
+            while idx < n {
+                let len = node_metrics(children[idx]).bytes
+                if cur_start < len {
+                    if cur_end <= len {
+                        return node_try_leaf_view(children[idx], cur_start, cur_end)
+                    }
+                    return .None
+                }
+                cur_start = cur_start - len
+                cur_end = cur_end - len
+                idx = idx + 1
+            }
+            if cur_start == 0 && cur_end == 0 {
+                .Some("")
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Zero-copy view of `[start, end)` when the range falls cleanly within a single rope leaf
+/// on valid UTF-8 char boundaries. Returns `.None` if out of bounds, invalid, or spanning
+/// multiple leaves.
+pub fn Rope.try_leaf_view(r: Rope, start: u64, end: u64) -> Option<view str> {
+    let len = r.byte_len()
+    if start > end || end > len {
+        return .None
+    }
+    node_try_leaf_view(r.root, start, end)
+}
+
 pub fn Rope.slice(r: Rope, start: u64, end: u64) -> str fails { Error } {
     let len = r.byte_len()
     if start > end {
@@ -461,7 +509,7 @@ pub fn Rope.slice(r: Rope, start: u64, end: u64) -> str fails { Error } {
     }
     let buf = std.bytes.Bytes.with_capacity(end - start)
     slice_node_into(r.root, start, end, mut buf)
-    std.text.from_utf8_lossy(buf.view_of())
+    buf.into_str_lossy()
 }
 
 /// Find the byte offset right after the `target_nl`-th newline (1-indexed newline count).
@@ -887,7 +935,7 @@ priv fn try_edit_local(move node: RopeNode, start: u64, end: u64, inserted: str,
                     buf.push_str(prefix)
                     buf.push_str(inserted)
                     buf.push_str(suffix)
-                    let combined = std.text.from_utf8_lossy(buf.view_of())
+                    let combined = buf.into_str_lossy()
                     return (make_leaf(move combined), true)
                 }
             }
@@ -951,7 +999,7 @@ priv fn merge_two_leaves(move a: RopeNode, move b: RopeNode) -> RopeNode {
                 let buf = std.bytes.Bytes.with_capacity(ta.len() + tb.len())
                 buf.push_str(ta)
                 buf.push_str(tb)
-                make_leaf(std.text.from_utf8_lossy(buf.view_of()))
+                make_leaf(buf.into_str_lossy())
             }
             other => move other
         }
