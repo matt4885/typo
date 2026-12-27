@@ -478,9 +478,14 @@ test "Auto-complete triggers on dot/ident, respects config.toml, and keeps Enter
 
     provide { std.sys.MemFs } {
         std.sys.write_text("demo.ts", "console\n3\n")?
-        // A. Default config (auto_complete = true, min_chars = 2): typing '.' after `console` auto-triggers!
+        // A. Default config (auto_complete = true, min_chars = 2): typing '.' after `console` auto-triggers once LSP is ready!
         let session = Session.new()
         session.open_file("demo.ts")?
+        let _ = session.apply_lsp_event(LspEvent.Ready {
+            lang: "typescript"
+            server_name: "tsserver"
+            supports_completion_resolve: true
+        })
         let _ = session.drain_lsp_outbox()
 
         // Move to end of `console` and type '.'
@@ -545,9 +550,14 @@ test "Auto-complete triggers on dot/ident, respects config.toml, and keeps Enter
         }
         assert !saw_num_comp
 
-        // B. auto_complete = false suppresses auto-trigger on `console.`
+        // B. auto_complete = false suppresses auto-trigger on `console.` even when LSP is ready
         let s_off = Session.new_with_config(move cfg_off)
         s_off.open_file("demo.ts")?
+        let _ = s_off.apply_lsp_event(LspEvent.Ready {
+            lang: "typescript"
+            server_name: "tsserver"
+            supports_completion_resolve: true
+        })
         let _ = s_off.drain_lsp_outbox()
         let _ = s_off.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl(101)))
         let _ = s_off.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(46)))
@@ -761,6 +771,7 @@ test "Session suppresses RequestError for silent auto-complete but clears Reques
         std.sys.write_text("app.rs", "foo\n")?
         let session = Session.new()
         session.open_file("app.rs")?
+        let _ = session.apply_lsp_event(LspEvent.Ready { lang: "rust", server_name: "rust-analyzer" })
         let _ = session.drain_lsp_outbox()
 
         // Type '.' after `foo` -> silent auto-completion queued; RequestError must NOT overwrite status message
@@ -900,6 +911,200 @@ test "LSP supervisor ResetWorkspace shuts down old root server and restarts clea
             assert saw_err_b
 
             let _ = to_lsp.send(LspSupervisorCmd.Shutdown)
+        }
+    }
+}
+
+test "Cached completion doc card tracks selection, live refilter, CompletionResolved, and resize" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("doc.ts", "obj.ap\n")?
+        let session = Session.new()
+        let _ = session.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        session.open_file("doc.ts")?
+        let _ = session.apply_lsp_event(LspEvent.Ready {
+            lang: "typescript"
+            server_name: "tsserver"
+            supports_completion_resolve: true
+        })
+        let _ = session.drain_lsp_outbox()
+
+        // Move to end of "obj.ap|" and deliver completion items (one with docs, one needing resolve, one with docs)
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let items = parse_completion_result(
+            r#"[{"label":"append","kind":2,"detail":"append(x: string): void","documentation":"Appends a string to the buffer."},{"label":"apply","kind":2,"data":{"name":"apply"}},{"label":"approx","kind":2,"detail":"approx(n: number): number","documentation":"Rounds a numeric value cleanly."}]"#,
+        )
+        assert session.apply_lsp_event(LspEvent.CompletionResult { lang: "typescript", items: move items })
+
+        // 1. Initially selected item ("append") populates doc cache
+        if session.snapshot().completion is .Some(comp1) {
+            assert comp1.prefix == "ap"
+            assert comp1.total_count == 3
+            if comp1.doc is .Some(doc1) {
+                assert doc1.title == "method  append"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        // 2. Typing 'p' refilters via cached_prefix while keeping "append" selected and cached doc valid
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        if session.snapshot().completion is .Some(comp2) {
+            assert comp2.prefix == "app"
+            assert comp2.total_count == 3
+            assert comp2.rows[0].label == "append"
+            if comp2.doc is .Some(doc2) {
+                assert doc2.title == "method  append"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        // 3. Moving selection down (C-n) to "apply" switches cached doc to "Loading documentation..." and queues resolve
+        let _ = session.drain_lsp_outbox()
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let res_out = session.drain_lsp_outbox()
+        assert res_out.len() == 1
+        match res_out[0] {
+            LspDocSync.RequestCompletionResolve { lang, raw_item_json } => {
+                assert lang == "typescript"
+                assert raw_item_json.contains("\"apply\"")
+            }
+            _ => assert false
+        }
+        if session.snapshot().completion is .Some(comp3) {
+            if comp3.doc is .Some(doc3) {
+                assert doc3.title == "method  apply"
+                assert doc3.lines.len() == 1
+                assert doc3.lines[0].spans[0].text == "Loading documentation..."
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        // 4. Applying CompletionResolved invalidates/bypasses stale loading cache immediately
+        assert session.apply_lsp_event(LspEvent.CompletionResolved {
+            lang: "typescript"
+            label: "apply"
+            detail: "(method) Function.apply(thisArg: any, args?: any[]): any"
+            documentation: "Calls the function with a given this value and arguments array."
+        })
+        if session.snapshot().completion is .Some(comp4) {
+            if comp4.doc is .Some(doc4) {
+                assert doc4.title == "method  apply"
+                assert doc4.lines.len() >= 2
+                assert doc4.lines[0].spans[0].text != "Loading documentation..."
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        // 5. Navigating down to "approx" and back up to "apply" keeps each doc card accurate
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        if session.snapshot().completion is .Some(comp5) {
+            if comp5.doc is .Some(doc5) {
+                assert doc5.title == "method  approx"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        if session.snapshot().completion is .Some(comp6) {
+            if comp6.doc is .Some(doc6) {
+                assert doc6.title == "method  apply"
+                assert doc6.lines.len() >= 2
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        // 6. Narrow terminal resize invalidates wrap_cols cache and re-wraps cleanly
+        let _ = session.step(typo.proto.ClientEvent.Resize { cols: 60, rows: 24 })
+        if session.snapshot().completion is .Some(comp7) {
+            if comp7.doc is .Some(doc7) {
+                assert doc7.title == "method  apply"
+                assert doc7.lines.len() >= 3
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+    }
+}
+
+test "Auto-complete skips redundant didChange flushes when LSP is unready or word request is already in flight" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("perf.ts", "\n")?
+        let session = Session.new()
+        session.debounce_enabled = true
+        session.open_file("perf.ts")?
+        let _ = session.drain_lsp_outbox()
+
+        // 1. Before LspEvent.Ready: typing an identifier and '.' does NOT flush didChange or send RequestCompletion
+        for ch in ["f", "o", "o", "."] {
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(ch)))
+        }
+        assert session.has_pending_debounce()
+        assert session.drain_lsp_outbox().is_empty()
+
+        // 2. Once LspEvent.Ready arrives, auto-complete triggers on >= auto_complete_min_chars (2)
+        let _ = session.apply_lsp_event(LspEvent.Ready {
+            lang: "typescript"
+            server_name: "tsserver"
+            supports_completion_resolve: true
+        })
+        let _ = session.drain_lsp_outbox()
+
+        // First char ('b') of new word after '.' -> below min_chars=2, stays debounced
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        assert session.drain_lsp_outbox().is_empty()
+
+        // Second char ('a') -> flushes ONE didChange (pull_diag=false) + ONE RequestCompletion
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("a")))
+        let out_first = session.drain_lsp_outbox()
+        assert out_first.len() == 2
+        match out_first[0] {
+            LspDocSync.DidChange { pull_diag, .. } => assert !pull_diag
+            _ => assert false
+        }
+        match out_first[1] {
+            LspDocSync.RequestCompletion { lang, path, .. } => {
+                assert lang == "typescript"
+                assert path == "perf.ts"
+            }
+            _ => assert false
+        }
+
+        // 3. Continuing to type the same word while the request is in flight skips redundant flushes & requests
+        for ch in ["r", "b", "a", "z"] {
+            let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(ch)))
+        }
+        assert session.has_pending_debounce()
+        assert session.drain_lsp_outbox().is_empty()
+
+        // 4. Typing '.' starts a new prefix_start_byte, so it DOES trigger a fresh completion request
+        let _ = session.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
+        let out_dot = session.drain_lsp_outbox()
+        assert out_dot.len() == 2
+        match out_dot[0] {
+            LspDocSync.DidChange { pull_diag, .. } => assert !pull_diag
+            _ => assert false
+        }
+        match out_dot[1] {
+            LspDocSync.RequestCompletion { .. } => assert true
+            _ => assert false
         }
     }
 }

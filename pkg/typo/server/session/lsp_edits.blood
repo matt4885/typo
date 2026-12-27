@@ -19,6 +19,14 @@ priv struct CompletionState {
     filtered: Vec<RankedCandidate>
     selected: u64
     scroll_offset: u64
+    cached_prefix: str = ""
+    cached_doc_item_idx: Option<u64> = .None
+    cached_doc_wrap_cols: u64 = 0
+    cached_doc_tab_width: u64 = 0
+    cached_doc_loading: bool = false
+    cached_doc_detail: str = ""
+    cached_doc_documentation: str = ""
+    cached_doc: Option<typo.proto.HoverOverlay> = .None
 }
 
 priv fn is_ident_scalar(c: u32) -> bool {
@@ -45,12 +53,11 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
     if s.layout.panes[pidx].selections.len() != 1 {
         return
     }
-    let path = match s.buffers[bidx].path {
-        .Some(p) => p.clone()
-        .None => return
+    if s.buffers[bidx].path.is_none() {
+        return
     }
     let lang = s.buffer_lang(bidx).mode_name
-    if s.config.lsp_for_lang(lang).is_none() {
+    if !s.lsp_ready_langs.contains(lang) || s.config.lsp_for_lang(lang).is_none() {
         return
     }
     let head = s.layout.panes[pidx].selections.primary_sel().head
@@ -60,6 +67,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
         return
     }
     let should_trigger = false
+    let pstart = head
     if inserted_scalar == 46 {
         // '.' preceded by ident, ')', or ']' (so `console.`, `fn().`, `arr[0].` trigger; `3.14` / `..` / ` .` don't)
         if head >= line_start + 2 {
@@ -88,7 +96,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
             }
         }
     } else if s.config.auto_complete_min_chars > 0 && is_ident_scalar(inserted_scalar) {
-        let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
+        pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
         let plen = if head > pstart { head - pstart } else { 0 }
         if plen >= s.config.auto_complete_min_chars {
             let first = s.buffers[bidx].rope.slice(pstart, pstart + 1) ?? ""
@@ -101,11 +109,20 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
     if !should_trigger {
         return
     }
+    let bid = s.buffers[bidx].id
+    if s.ui.pending_comp_req is .Some(pending) {
+        if pending.buffer_id == bid && pending.line == line_idx && pending.prefix_start_byte == pstart {
+            return
+        }
+    }
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
     flush_lsp_dirty_for_buffer(mut s, bidx, false)
     let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
-    let pstart = ident_prefix_start_before(s.buffers[bidx].rope, head)
     s.ui.pending_comp_req = .Some(PendingCompReq {
-        buffer_id: s.buffers[bidx].id
+        buffer_id: bid
         line: u16_pos.line
         prefix_start_byte: pstart
         is_auto: true
@@ -308,6 +325,7 @@ priv fn open_dabbrev_completion(mut s: Session) {
         scroll_offset: 0
     }
     refilter_completion(mut comp, prefix)
+    refresh_completion_doc_cache(s, mut comp)
     s.ui.hover = .None
     s.ui.completion = .Some(move comp)
     s.message = ""
@@ -446,31 +464,33 @@ priv fn word_under_cursor(rope: typo.core.Rope, head: u64) -> str {
         hi = hi + 1
     }
     let v: view str = line_text[lo..hi]
-    let out = std.bytes.Bytes.with_capacity(v.len())
-    out.push_str(v)
-    std.text.from_utf8_lossy(out.view_of())
+    v.to_owned()
 }
 
 priv fn refilter_completion(mut comp: CompletionState, prefix: str) {
+    comp.cached_prefix = prefix.clone()
     comp.filtered.clear()
-    let matcher = fuzzy.Matcher.new(.Smart)
-    let needle_bytes = std.bytes.of_str(prefix)
-    let i: u64 = 0
-    while i < comp.items.len() {
-        let item = comp.items[i]
-        let key = if !item.filter_text.is_empty() { item.filter_text } else { item.label }
-        if prefix.is_empty() {
+    if prefix.is_empty() {
+        let i: u64 = 0
+        while i < comp.items.len() {
             comp.filtered.push(RankedCandidate { index: i, score: 0 })
-        } else {
-            let hay = std.bytes.of_str(key)
-            if matcher.score_only(needle_bytes.view_of(), hay.view_of()) is .Some(sc) {
+            i = i + 1
+        }
+    } else {
+        let matcher = fuzzy.Matcher.new(.Smart)
+        let needle_bytes: [u8] = prefix
+        let fold = fuzzy.fold_of(.Smart, needle_bytes)
+        let i: u64 = 0
+        while i < comp.items.len() {
+            let item = comp.items[i]
+            let key: view str = if !item.filter_text.is_empty() { item.filter_text } else { item.label }
+            let hay: [u8] = key
+            if matcher.score_only_folded(needle_bytes, hay, fold) is .Some(sc) {
                 let bonus: i64 = if key.starts_with(prefix) { 2000 } else { 0 }
                 comp.filtered.push(RankedCandidate { index: i, score: sc + bonus })
             }
+            i = i + 1
         }
-        i = i + 1
-    }
-    if !prefix.is_empty() {
         comp.filtered.sort_by { a, b =>
             if a.score > b.score {
                 Ordering.Less
@@ -532,6 +552,7 @@ priv fn request_resolve_for_selected_completion(mut s: Session) {
                 }
             }
         }
+        refresh_completion_doc_cache(s, mut comp)
         s.ui.completion = .Some(move comp)
     }
 }
@@ -662,23 +683,125 @@ priv fn current_completion_prefix(s: Session, comp: CompletionState) -> str {
     s.buffers[bidx].rope.slice(comp.prefix_start_byte, head) ?? ""
 }
 
+priv fn completion_doc_wrap_cols(cols: u32) -> u64 {
+    if cols >= 84 { 42 } else if cols >= 72 { 34 } else { 30 }
+}
+
+priv fn clone_hover_overlay(h: typo.proto.HoverOverlay) -> typo.proto.HoverOverlay {
+    let lines = Vec.with_capacity<typo.proto.PreviewLine>(h.lines.len())
+    for line in h.lines {
+        let spans = Vec.with_capacity<typo.proto.StyledSpan>(line.spans.len())
+        for sp in line.spans {
+            spans.push(typo.proto.StyledSpan {
+                text: sp.text.clone()
+                kind: sp.kind
+                tone: sp.tone
+            })
+        }
+        lines.push(typo.proto.PreviewLine {
+            line_number: line.line_number
+            spans: move spans
+            highlight: line.highlight
+        })
+    }
+    typo.proto.HoverOverlay { title: h.title.clone(), lines: move lines }
+}
+
+priv fn compute_completion_doc_overlay(
+    lang: str,
+    sel_item: LspCompletionItem,
+    wrap_cols: u64,
+    tab_width: u64,
+    show_loading: bool,
+) -> Option<typo.proto.HoverOverlay> {
+    let doc_title = if !sel_item.kind_label.is_empty() {
+        "${sel_item.kind_label}  ${sel_item.label}"
+    } else {
+        sel_item.label.clone()
+    }
+    let md = format_completion_doc_markdown(lang, sel_item.detail, sel_item.documentation, wrap_cols)
+    if !md.is_empty() {
+        .Some(build_markdown_hover_overlay(doc_title, md, 14, tab_width))
+    } else if show_loading {
+        let loading_spans = Vec.with_capacity<typo.proto.StyledSpan>(1)
+        loading_spans.push(typo.proto.StyledSpan {
+            text: "Loading documentation..."
+            kind: .Normal
+            tone: .Comment
+        })
+        let loading_lines = Vec.with_capacity<typo.proto.PreviewLine>(1)
+        loading_lines.push(typo.proto.PreviewLine { line_number: 1, spans: move loading_spans, highlight: false })
+        .Some(typo.proto.HoverOverlay { title: move doc_title, lines: move loading_lines })
+    } else {
+        .None
+    }
+}
+
+priv fn completion_doc_cache_matches(
+    comp: CompletionState,
+    sel_idx: u64,
+    sel_item: LspCompletionItem,
+    wrap_cols: u64,
+    tab_width: u64,
+    show_loading: bool,
+) -> bool {
+    comp.cached_doc_item_idx == .Some(sel_idx)
+        && comp.cached_doc_wrap_cols == wrap_cols
+        && comp.cached_doc_tab_width == tab_width
+        && comp.cached_doc_loading == show_loading
+        && comp.cached_doc_detail == sel_item.detail
+        && comp.cached_doc_documentation == sel_item.documentation
+}
+
+priv fn refresh_completion_doc_cache(s: Session, mut comp: CompletionState) {
+    if comp.selected >= comp.filtered.len() {
+        comp.cached_doc_item_idx = .None
+        comp.cached_doc = .None
+        comp.cached_doc_detail = ""
+        comp.cached_doc_documentation = ""
+        comp.cached_doc_loading = false
+        return
+    }
+    let sel_idx = comp.filtered[comp.selected].index
+    let sel_item = comp.items[sel_idx]
+    let wrap_cols = completion_doc_wrap_cols(s.cols)
+    let tab_width = s.config.tab_width
+    let show_loading = !sel_item.raw_json.is_empty() && can_resolve_completion(s, comp.lang)
+    if completion_doc_cache_matches(comp, sel_idx, sel_item, wrap_cols, tab_width, show_loading) {
+        return
+    }
+    let doc = compute_completion_doc_overlay(comp.lang, sel_item, wrap_cols, tab_width, show_loading)
+    let detail_copy = sel_item.detail.clone()
+    let doc_copy = sel_item.documentation.clone()
+    comp.cached_doc_item_idx = .Some(sel_idx)
+    comp.cached_doc_wrap_cols = wrap_cols
+    comp.cached_doc_tab_width = tab_width
+    comp.cached_doc_loading = show_loading
+    comp.cached_doc_detail = move detail_copy
+    comp.cached_doc_documentation = move doc_copy
+    comp.cached_doc = move doc
+}
+
 priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.proto.CompletionOverlay {
-    let prefix = current_completion_prefix(s, comp)
+    let prefix: view str = comp.cached_prefix
+    let needle_bytes: [u8] = prefix
+    let fold = fuzzy.fold_of(.Smart, needle_bytes)
     let matcher = fuzzy.Matcher.new(.Smart)
-    let needle_bytes = std.bytes.of_str(prefix)
-    let rows: Vec<typo.proto.PickerRow> = []
+    let remaining = if comp.filtered.len() > comp.scroll_offset {
+        comp.filtered.len() - comp.scroll_offset
+    } else {
+        0u64
+    }
+    let vis_n = if remaining < COMPLETION_VISIBLE_ROWS { remaining } else { COMPLETION_VISIBLE_ROWS }
+    let rows = Vec.with_capacity<typo.proto.PickerRow>(vis_n)
     let i = comp.scroll_offset
     while i < comp.filtered.len() && rows.len() < COMPLETION_VISIBLE_ROWS {
         let idx = comp.filtered[i].index
         let item = comp.items[idx]
-        let positions: Vec<u64> = if !prefix.is_empty() {
-            let hay = std.bytes.of_str(item.label)
-            match matcher.match_indices(needle_bytes.view_of(), hay.view_of()) {
-                .Some(m) => m.positions
-                .None => []
-            }
-        } else {
-            []
+        let positions: Vec<u64> = []
+        if !prefix.is_empty() {
+            let hay: [u8] = item.label
+            let _ = matcher.match_indices_folded_into(needle_bytes, hay, fold, mut positions)
         }
         rows.push(typo.proto.PickerRow {
             label: item.label.clone()
@@ -690,28 +813,18 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
     }
 
     let doc_opt: Option<typo.proto.HoverOverlay> = if comp.selected < comp.filtered.len() {
-        let sel_item = comp.items[comp.filtered[comp.selected].index]
-        let doc_title = if !sel_item.kind_label.is_empty() {
-            "${sel_item.kind_label}  ${sel_item.label}"
+        let sel_idx = comp.filtered[comp.selected].index
+        let sel_item = comp.items[sel_idx]
+        let wrap_cols = completion_doc_wrap_cols(s.cols)
+        let tab_width = s.config.tab_width
+        let show_loading = !sel_item.raw_json.is_empty() && can_resolve_completion(s, comp.lang)
+        if completion_doc_cache_matches(comp, sel_idx, sel_item, wrap_cols, tab_width, show_loading) {
+            match comp.cached_doc {
+                .Some(cached) => .Some(clone_hover_overlay(cached))
+                .None => .None
+            }
         } else {
-            sel_item.label.clone()
-        }
-        let wrap_cols: u64 = if s.cols >= 84 { 42 } else if s.cols >= 72 { 34 } else { 30 }
-        let md = format_completion_doc_markdown(comp.lang, sel_item.detail, sel_item.documentation, wrap_cols)
-        if !md.is_empty() {
-            .Some(build_markdown_hover_overlay(doc_title, md, 14, s.config.tab_width))
-        } else if !sel_item.raw_json.is_empty() && can_resolve_completion(s, comp.lang) {
-            let loading_spans: Vec<typo.proto.StyledSpan> = []
-            loading_spans.push(typo.proto.StyledSpan {
-                text: "Loading documentation..."
-                kind: .Normal
-                tone: .Comment
-            })
-            let loading_lines: Vec<typo.proto.PreviewLine> = []
-            loading_lines.push(typo.proto.PreviewLine { line_number: 1, spans: move loading_spans, highlight: false })
-            .Some(typo.proto.HoverOverlay { title: move doc_title, lines: move loading_lines })
-        } else {
-            .None
+            compute_completion_doc_overlay(comp.lang, sel_item, wrap_cols, tab_width, show_loading)
         }
     } else {
         .None
@@ -732,7 +845,7 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
 
     typo.proto.CompletionOverlay {
         title: "Complete (${comp.lang})"
-        prefix: move prefix
+        prefix: comp.cached_prefix.clone()
         total_count: comp.filtered.len()
         selected: comp.selected
         scroll_offset: comp.scroll_offset
