@@ -26,6 +26,7 @@ pub struct DiredBufferState {
     pub compact: bool = false
     pub wdired_active: bool = false
     pub wdired_snapshot: Vec<DiredEntry> = []
+    pub wdired_prefixes: Vec<str> = []
     pub header_lines: u64 = 2
     pub wdired_prefix_len: u64 = 15
 }
@@ -247,6 +248,18 @@ priv fn scan_dired_entries(
     out
 }
 
+priv fn dired_entry_row_prefix(e: DiredEntry, compact: bool) -> str {
+    let mch = dired_mark_char(e.mark)
+    let gch = if e.git_badge.is_empty() { " " } else { e.git_badge }
+    if compact {
+        "${mch}${gch}  "
+    } else {
+        let kch = dired_kind_char(e.kind)
+        let sz = format_human_size_8(e.kind, e.size)
+        "${mch} ${kch}${gch} ${sz}  "
+    }
+}
+
 priv fn render_dired_text(st: DiredBufferState) -> str {
     let buf = std.bytes.Bytes.new()
     let dir_hdr = if st.dir == "/" { "/" } else { "${st.dir}/" }
@@ -260,15 +273,7 @@ priv fn render_dired_text(st: DiredBufferState) -> str {
         buf.push_str("  [Ret open · o split · ^ up · + mkdir · c file · R rename · C copy · d/x del · m mark · C-x C-q wdired · ? help]\n")
     }
     for e in st.entries {
-        let mch = dired_mark_char(e.mark)
-        let gch = if e.git_badge.is_empty() { " " } else { e.git_badge }
-        if st.compact {
-            buf.push_str("${mch}${gch}  ")
-        } else {
-            let kch = dired_kind_char(e.kind)
-            let sz = format_human_size_8(e.kind, e.size)
-            buf.push_str("${mch} ${kch}${gch} ${sz}  ")
-        }
+        buf.push_str(dired_entry_row_prefix(e, st.compact))
         if st.wdired_active {
             buf.push_str(e.name)
         } else {
@@ -1251,6 +1256,7 @@ pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs
         // Cancel wdired and restore read-only view
         st.wdired_active = false
         st.wdired_snapshot.clear()
+        st.wdired_prefixes.clear()
         s.dired_buffers.insert(bid.raw, move st)
         dired_refresh_buffer(mut s, bidx, .None)
         s.message = "wdired cancelled"
@@ -1258,6 +1264,11 @@ pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs
     }
     st.wdired_active = true
     st.wdired_snapshot = clone_dired_entries(st.entries)
+    let prefixes: Vec<str> = []
+    for e in st.entries {
+        prefixes.push(dired_entry_row_prefix(e, st.compact))
+    }
+    st.wdired_prefixes = move prefixes
     st.wdired_prefix_len = dired_prefix_len(st.compact)
     s.dired_buffers.insert(bid.raw, move st)
     dired_rerender_in_place(mut s, bidx, .None)
@@ -1265,39 +1276,47 @@ pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs
     true
 }
 
-priv fn extract_wdired_name(line: str, prefix_len: u64) -> str {
-    let raw = if line.len() > prefix_len {
-        typo.core.slice_str(line, prefix_len, line.len())
-    } else {
-        line
+priv fn extract_wdired_name_checked(line: str, expected_prefix: str, is_dir: bool) -> Option<str> {
+    if !line.starts_with(expected_prefix) {
+        return .None
     }
-    let trimmed = raw.trim()
-    // Strip trailing '/' if user kept a directory slash
-    if trimmed.len() > 1 && trimmed.ends_with("/") {
-        typo.core.slice_str(trimmed, 0, trimmed.len() - 1)
+    let raw = typo.core.slice_str(line, expected_prefix.len(), line.len())
+    // Preserve legitimate leading/trailing whitespace in filenames; only strip a trailing '/' on directories
+    let cleaned = if is_dir && raw.len() > 1 && raw.ends_with("/") {
+        typo.core.slice_str(raw, 0, raw.len() - 1)
     } else {
-        trimmed
+        raw
     }
+    .Some(move cleaned)
 }
 
 /// Commit filename edits made in `wdired` mode (`C-x C-s`).
 /// Returns `true` if active buffer was in `wdired` mode (handled).
 pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
     let bid = s.buffers[bidx].id
-    let (dir, snapshot, header_lines, prefix_len) = match s.dired_buffers.get_view(bid.raw) {
+    let (dir, snapshot, prefixes, header_lines) = match s.dired_buffers.get_view(bid.raw) {
         .Some(st) => {
             if !st.wdired_active {
                 return false
             }
-            (st.dir.clone(), clone_dired_entries(st.wdired_snapshot), st.header_lines, st.wdired_prefix_len)
+            let pref_copy: Vec<str> = []
+            for pr in st.wdired_prefixes { pref_copy.push(pr.clone()) }
+            (st.dir.clone(), clone_dired_entries(st.wdired_snapshot), move pref_copy, st.header_lines)
         }
         .None => return false
     }
 
     let total_lines = s.buffers[bidx].rope.line_count()
-    let expected_min = header_lines + snapshot.len()
-    if total_lines < expected_min {
-        s.message = "wdired aborted: entry lines were deleted (press C-g to reset)"
+    let blen = s.buffers[bidx].rope.byte_len()
+    let ends_with_nl = if blen > 0 {
+        (s.buffers[bidx].rope.slice(blen - 1, blen) ?? "") == "\n"
+    } else {
+        false
+    }
+    let content_lines = if ends_with_nl && total_lines > 0 { total_lines - 1 } else { total_lines }
+    let expected_lines = header_lines + snapshot.len()
+    if content_lines != expected_lines {
+        s.message = "wdired aborted: line count changed (expected ${expected_lines}, got ${content_lines}) — press C-g to cancel"
         return true
     }
 
@@ -1313,12 +1332,19 @@ pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.
         let ls = s.buffers[bidx].rope.line_to_byte(line_idx) ?? 0
         let le = s.buffers[bidx].rope.line_end_byte(line_idx) ?? ls
         let line_text = s.buffers[bidx].rope.slice(ls, le) ?? ""
-        let new_name = extract_wdired_name(line_text, prefix_len)
-        if new_name.is_empty() || new_name == "." || new_name == ".." {
+        let orig = snapshot[i]
+        let expected_pref = if i < prefixes.len() { prefixes[i] } else { "" }
+        let new_name = match extract_wdired_name_checked(line_text, expected_pref, orig.kind == .Dir) {
+            .Some(nm) => nm
+            .None => {
+                s.message = "wdired aborted: column prefix modified on line ${line_idx + 1} — press C-g to cancel"
+                return true
+            }
+        }
+        if new_name.trim().is_empty() || new_name == "." || new_name == ".." {
             s.message = "wdired aborted: invalid empty filename on line ${line_idx + 1}"
             return true
         }
-        let orig = snapshot[i]
         if new_name != orig.name {
             let dst = dired_resolve_target_path(dir, s.home_dir, new_name)
             if target_set.contains(dst) {
@@ -1395,6 +1421,7 @@ pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.
     if s.dired_buffers.remove(bid.raw) is .Some(st) {
         st.wdired_active = false
         st.wdired_snapshot.clear()
+        st.wdired_prefixes.clear()
         s.dired_buffers.insert(bid.raw, move st)
     }
     s.cached_workspace_files = .None

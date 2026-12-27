@@ -1455,32 +1455,60 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
             PickerTarget.WorkspaceReplaceAll => {
                 if std.mem.take(mut s.ui.workspace_replace) is .Some(plan) {
                     let files_ok: u64 = 0
+                    let files_skipped: u64 = 0
                     let total_rep: u64 = 0
                     for fp in move plan.files {
+                        if fp.applied {
+                            continue
+                        }
                         let res = apply_workspace_replace_file(mut s, fp)
                         if res.0 {
                             files_ok = files_ok + 1
                             total_rep = total_rep + res.1
+                        } else {
+                            files_skipped = files_skipped + 1
                         }
                     }
                     refresh_visible_git_diffs(mut s)
                     ensure_cursor_visible(mut s)
-                    log_message(mut s, "Project replace: applied ${total_rep} replacement(s) across ${files_ok} file(s)")
+                    if files_skipped > 0 {
+                        log_message(mut s, "Project replace: applied ${total_rep} replacement(s) across ${files_ok} file(s) (${files_skipped} skipped — modified/read-only)")
+                    } else {
+                        log_message(mut s, "Project replace: applied ${total_rep} replacement(s) across ${files_ok} file(s)")
+                    }
                 }
             }
             PickerTarget.WorkspaceReplaceFile(fidx) => {
                 if std.mem.take(mut s.ui.workspace_replace) is .Some(plan) {
                     if fidx < plan.files.len() {
-                        let fp = plan.files[fidx]
-                        let rel = fp.rel_path.clone()
-                        let res = apply_workspace_replace_file(mut s, fp)
+                        if plan.files[fidx].applied {
+                            let applied_lbl = plan.files[fidx].rel_path.clone()
+                            s.ui.workspace_replace = .Some(move plan)
+                            s.ui.picker = .Some(move p)
+                            s.message = "Already applied to ${applied_lbl}"
+                            return
+                        }
+                        let rel = plan.files[fidx].rel_path.clone()
+                        let res = apply_workspace_replace_file(mut s, plan.files[fidx])
                         refresh_visible_git_diffs(mut s)
                         ensure_cursor_visible(mut s)
                         if res.0 {
+                            plan.files[fidx].applied = true
+                            p.candidates[cidx].badge = "[applied]"
                             log_message(mut s, "Replaced ${res.1} occurrence(s) in ${rel}")
                         } else {
-                            log_message(mut s, "Failed to replace in ${rel}")
+                            log_message(mut s, "Skipped ${rel} (modified since preview or read-only)")
                         }
+                    }
+                    let remaining: u64 = 0
+                    for fp in plan.files {
+                        if !fp.applied {
+                            remaining = remaining + 1
+                        }
+                    }
+                    if remaining > 0 {
+                        s.ui.workspace_replace = .Some(move plan)
+                        s.ui.picker = .Some(move p)
                     }
                 }
             }

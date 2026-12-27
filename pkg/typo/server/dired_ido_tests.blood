@@ -445,3 +445,38 @@ test "Ido C-x C-f regression: Ret on [new] resolves inside browse_dir, '/' never
         assert s.buffers[s.active_buffer_index()].name.starts_with("*dired:")
     }
 }
+
+test "wdired safety regression: aborts cleanly on inserted newline or modified column prefix without touching disk" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/wdsafe")?
+        std.sys.write_text("/wdsafe/one.txt", "1\n")?
+        std.sys.write_text("/wdsafe/two.txt", "2\n")?
+
+        let s = Session.new()
+        s.workspace_root = "/wdsafe"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        assert dired_open_dir(mut s, "/wdsafe", .None, .None)
+
+        // Enter wdired via C-x C-q and press Enter (inserting an extra line!)
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("x"))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("q"))
+        di_key(mut s, typo.core.KeyEvent.plain(.Enter))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("x"))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("s"))
+        assert s.message.contains("line count changed")
+        assert std.sys.Fs.exists("/wdsafe/one.txt")?
+        assert std.sys.Fs.exists("/wdsafe/two.txt")?
+
+        // Cancel & re-enter wdired, then corrupt column 0 of entry line 2
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("g"))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("x"))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("q"))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("a"))
+        di_type(mut s, "X")
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("x"))
+        di_key(mut s, typo.core.KeyEvent.ctrl_ch("s"))
+        assert s.message.contains("column prefix modified")
+        assert std.sys.Fs.exists("/wdsafe/one.txt")?
+        assert std.sys.Fs.exists("/wdsafe/two.txt")?
+    }
+}

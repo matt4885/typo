@@ -66,6 +66,10 @@ pub struct WorkspaceReplaceFilePlan {
     pub match_count: u64
     pub original_text: str
     pub replaced_text: str
+    pub edits: Vec<typo.core.Edit>
+    pub expected_buf_rev: Option<u64> = .None
+    pub expected_disk_meta: Option<(u64, i64)> = .None
+    pub applied: bool = false
     pub unified_diff: str
 }
 
@@ -81,16 +85,18 @@ priv fn replace_all_with_regex_or_literal(
     pattern: str,
     replacement: str,
     matcher: Option<regex.Matcher>,
-) -> (str, u64) {
+) -> (str, u64, Vec<typo.core.Edit>) {
+    let empty_edits: Vec<typo.core.Edit> = []
     if pattern.is_empty() {
-        return (text.clone(), 0)
+        return (text.clone(), 0, move empty_edits)
     }
     if matcher is .Some(m) {
         let hits = regex.find_all(m, text)
         if hits.len() == 0 {
-            return (text.clone(), 0)
+            return (text.clone(), 0, move empty_edits)
         }
         let out = std.bytes.Bytes.with_capacity(text.len())
+        let edits: Vec<typo.core.Edit> = []
         let cursor: u64 = 0
         let count: u64 = 0
         let i: u64 = 0
@@ -102,6 +108,7 @@ priv fn replace_all_with_regex_or_literal(
                     out.push_str(pre)
                 }
                 out.push_str(replacement)
+                edits.push(typo.core.Edit { start: sp.lo, end: sp.hi, inserted: replacement.clone() })
                 cursor = sp.hi
                 count = count + 1
             }
@@ -111,10 +118,11 @@ priv fn replace_all_with_regex_or_literal(
             let tail: view str = text[cursor..text.len()]
             out.push_str(tail)
         }
-        return (std.text.from_utf8_lossy(out.view_of()), count)
+        return (std.text.from_utf8_lossy(out.view_of()), count, move edits)
     }
     // Literal fallback if pattern is not valid regex
     let out = std.bytes.Bytes.with_capacity(text.len())
+    let edits: Vec<typo.core.Edit> = []
     let cursor: u64 = 0
     let count: u64 = 0
     let plen = pattern.len()
@@ -131,6 +139,7 @@ priv fn replace_all_with_regex_or_literal(
                     out.push_str(pre)
                 }
                 out.push_str(replacement)
+                edits.push(typo.core.Edit { start: pos, end: pos + plen, inserted: replacement.clone() })
                 cursor = pos + plen
                 count = count + 1
             }
@@ -138,13 +147,13 @@ priv fn replace_all_with_regex_or_literal(
         }
     }
     if count == 0 {
-        return (text.clone(), 0)
+        return (text.clone(), 0, move empty_edits)
     }
     if cursor < text.len() {
         let tail: view str = text[cursor..text.len()]
         out.push_str(tail)
     }
-    (std.text.from_utf8_lossy(out.view_of()), count)
+    (std.text.from_utf8_lossy(out.view_of()), count, move edits)
 }
 
 /// Scan workspace files (respecting `.gitignore`, `picker_hidden`, `picker_ignore`, binary & size guards,
@@ -186,32 +195,45 @@ pub fn build_workspace_replace_plan(
             .Some(idx) => .Some(idx)
             .None => find_buffer_index_by_path(s, rel)
         }
+        let expected_buf_rev: Option<u64> = .None
+        let expected_disk_meta: Option<(u64, i64)> = .None
         let orig_opt: Option<str> = match open_idx {
             .Some(bidx) => {
                 if s.buffers[bidx].read_only || s.buffers[bidx].rope.byte_len() > MAX_WORKSPACE_REPLACE_FILE_BYTES {
                     .None
                 } else {
+                    expected_buf_rev = .Some(s.buffers[bidx].rev.value)
                     .Some(s.buffers[bidx].rope.to_str())
                 }
             }
-            .None => match read_file_bounded_text(full, MAX_WORKSPACE_REPLACE_FILE_BYTES) {
-                SafeFileRead.Text(t) => .Some(move t)
-                SafeFileRead.Binary | SafeFileRead.TooLargeOrUnreadable => .None
+            .None => {
+                let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+                if st_opt is .Some(st) {
+                    expected_disk_meta = .Some((st.len, st.modified.ns))
+                }
+                match read_file_bounded_text(full, MAX_WORKSPACE_REPLACE_FILE_BYTES) {
+                    SafeFileRead.Text(t) => .Some(move t)
+                    SafeFileRead.Binary | SafeFileRead.TooLargeOrUnreadable => .None
+                }
             }
         }
         if orig_opt is .Some(orig) {
-            let res = replace_all_with_regex_or_literal(orig, pattern, replacement, compiled)
-            if res.1 > 0 && res.0 != orig {
+            let (rep_text, mcount, per_match_edits) = replace_all_with_regex_or_literal(orig, pattern, replacement, compiled)
+            if mcount > 0 && rep_text != orig {
                 let ob = std.bytes.of_str(orig)
-                let nb = std.bytes.of_str(res.0)
+                let nb = std.bytes.of_str(rep_text)
                 let udiff = format_buffer_unified_diff(rel, ob.view_of(), nb.view_of())
-                total_matches = total_matches + res.1
+                total_matches = total_matches + mcount
                 plan_files.push(WorkspaceReplaceFilePlan {
                     rel_path: rel.clone()
                     full_path: move full
-                    match_count: res.1
+                    match_count: mcount
                     original_text: move orig
-                    replaced_text: move res.0
+                    replaced_text: move rep_text
+                    edits: move per_match_edits
+                    expected_buf_rev: expected_buf_rev
+                    expected_disk_meta: expected_disk_meta
+                    applied: false
                     unified_diff: move udiff
                 })
             }
@@ -226,15 +248,27 @@ pub fn build_workspace_replace_plan(
     }
 }
 
-/// Apply one planned file replacement: open buffers receive an atomic undoable edit; closed files
-/// are written atomically to disk via `std.sys.Fs.write_atomic`.
+/// Apply one planned file replacement with staleness protection:
+/// - Open buffers verify revision/content match and apply per-match `Edit` spans (preserving cursors & compact undo).
+/// - Closed files verify on-disk `(len, mtime_ns)` / content match before atomic write.
 priv fn apply_workspace_replace_file(mut s: Session, fp: WorkspaceReplaceFilePlan) -> (bool, u64) needs { std.sys.Fs } {
+    if fp.applied {
+        return (false, 0)
+    }
     let open_idx: Option<u64> = match find_buffer_index_by_path(s, fp.full_path) {
         .Some(idx) => .Some(idx)
         .None => find_buffer_index_by_path(s, fp.rel_path)
     }
     if open_idx is .Some(bidx) {
         if s.buffers[bidx].read_only {
+            return (false, 0)
+        }
+        // Staleness guard: refuse to clobber concurrent edits made after preview was built
+        let is_stale = match fp.expected_buf_rev {
+            .Some(exp_rev) => s.buffers[bidx].rev.value != exp_rev
+            .None => s.buffers[bidx].rope.to_str() != fp.original_text
+        }
+        if is_stale {
             return (false, 0)
         }
         let bid = s.buffers[bidx].id
@@ -245,9 +279,16 @@ priv fn apply_workspace_replace_file(mut s: Session, fp: WorkspaceReplaceFilePla
         } else {
             typo.core.Selections.single(0)
         }
-        let old_len = s.buffers[bidx].rope.byte_len()
-        let cs = typo.core.ChangeSet.single(0, old_len, fp.replaced_text.clone())
-        let after_sels = before_sels.map_through(cs, true)
+        let edits_copy: Vec<typo.core.Edit> = []
+        for ed in fp.edits {
+            edits_copy.push(typo.core.Edit { start: ed.start, end: ed.end, inserted: ed.inserted.clone() })
+        }
+        let cs = if !edits_copy.is_empty() {
+            typo.core.ChangeSet { edits: move edits_copy }
+        } else {
+            typo.core.ChangeSet.single(0, s.buffers[bidx].rope.byte_len(), fp.replaced_text.clone())
+        }
+        let after_sels = before_sels.map_through(cs, false)
         if s.buffers[bidx].try_apply_edit(move cs, before_sels, after_sels.clone_sels(), .Command) {
             if is_active {
                 s.layout.panes[active_pidx].selections = move after_sels
@@ -257,6 +298,26 @@ priv fn apply_workspace_replace_file(mut s: Session, fp: WorkspaceReplaceFilePla
             return (true, fp.match_count)
         }
         return (false, 0)
+    }
+    // Closed file staleness guard: verify disk stat & content haven't drifted since preview
+    if fp.expected_disk_meta is .Some(exp_meta) {
+        let cur_st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(fp.full_path)?) } catch { std.sys.IoError { .. } => .None }
+        match cur_st {
+            .Some(st) => {
+                if st.len != exp_meta.0 || (exp_meta.1 != 0i64 && st.modified.ns != exp_meta.1) {
+                    return (false, 0)
+                }
+            }
+            .None => return (false, 0)
+        }
+    }
+    match read_file_bounded_text(fp.full_path, MAX_WORKSPACE_REPLACE_FILE_BYTES) {
+        SafeFileRead.Text(cur_txt) => {
+            if cur_txt != fp.original_text {
+                return (false, 0)
+            }
+        }
+        _ => return (false, 0)
     }
     let raw = std.bytes.of_str(fp.replaced_text)
     let ok = try {
