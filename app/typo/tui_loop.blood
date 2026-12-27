@@ -12,6 +12,7 @@ priv struct TuiClientState {
     session_tag: str
     last_title: str
     last_cursor_shape: terminal.CursorShape
+    mouse_enabled: bool
     last_cols: u32
     last_rows: u32
 }
@@ -34,6 +35,8 @@ priv fn new_tui_client_state(
 ) -> TuiClientState {
     let init_cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
     let init_rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
+    let init_mouse = config.mouse && config.alt_screen
+    let init_title = config.title.clone()
     let rt = tui.Runtime.new<typo.tui.UiMsg>(init_cols, init_rows, .Dark, caps, config)
     rt.note_host_size(ws)
     TuiClientState {
@@ -44,8 +47,9 @@ priv fn new_tui_client_state(
         scratch: [0; 4096]
         events: []
         session_tag: session_tag.clone()
-        last_title: ""
+        last_title: move init_title
         last_cursor_shape: .Default
+        mouse_enabled: init_mouse
         last_cols: init_cols.to_u32()
         last_rows: init_rows.to_u32()
     }
@@ -72,17 +76,62 @@ priv fn compute_window_title(frame: typo.proto.ViewFrame, session_tag: str) -> O
     .Some("typo — ${frame.status.buffer_name}${dirty_mark}${tag_part}")
 }
 
+/// Terminal DECSET/DECRST escape sequences matching `terminal.Host` mouse tracking modes
+/// (1003 any-event tracking, 1006 SGR extended coordinates, and 1016 pixel mode disable).
+priv fn mouse_tracking_seq(enable: bool) -> str {
+    if enable {
+        "\u{1b}[?1003h\u{1b}[?1006h"
+    } else {
+        "\u{1b}[?1016l\u{1b}[?1006l\u{1b}[?1003l"
+    }
+}
+
+/// Synchronize live terminal mouse tracking state with `want_mouse`, returning the DECSET/DECRST
+/// escape sequence to write to the terminal host whenever the state transitions.
+priv fn sync_mouse_mode(mut ui: TuiClientState, want_mouse: bool) -> Option<str> {
+    if ui.mouse_enabled == want_mouse {
+        return .None
+    }
+    ui.mouse_enabled = want_mouse
+    ui.rt.modes.mouse = want_mouse
+    if !want_mouse {
+        ui.mouse = typo.tui.MouseTracker.new()
+    }
+    .Some(mouse_tracking_seq(want_mouse))
+}
+
 priv fn tui_sync_chrome(mut ui: TuiClientState, frame: typo.proto.ViewFrame) {
-    if compute_window_title(frame, ui.session_tag) is .Some(want_title) {
-        if want_title != ui.last_title {
-            ui.rt.set_title(want_title.clone())
-            ui.last_title = move want_title
+    match compute_window_title(frame, ui.session_tag) {
+        .Some(want_title) => {
+            if want_title != ui.last_title {
+                ui.rt.set_title(want_title.clone())
+                ui.last_title = move want_title
+            }
+        }
+        .None => {
+            if !ui.last_title.is_empty() {
+                ui.rt.set_title("")
+                ui.last_title = ""
+            }
         }
     }
     let want_shape = resolve_terminal_cursor_shape(frame)
     if want_shape != ui.last_cursor_shape {
         ui.rt.set_cursor_shape(want_shape)
         ui.last_cursor_shape = want_shape
+    }
+}
+
+/// Disable terminal mouse tracking before closing `h` if mouse tracking was enabled live at runtime
+/// after `Host` was initially opened with `mouse: false` (so `Host.close` has no registered inverse).
+priv fn tui_cleanup_host(ui: TuiClientState, mut h: terminal.Host) needs {
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    if ui.mouse_enabled && !h.options().mouse {
+        let bytes = std.bytes.of_str(mouse_tracking_seq(false))
+        let _ = h.write(bytes.view_of())
     }
 }
 
@@ -118,6 +167,12 @@ priv fn tui_render_if_dirty(
 } {
     if !ui.rt.is_dirty() {
         return true
+    }
+    if sync_mouse_mode(mut ui, frame.mouse_enabled) is .Some(seq) {
+        let bytes = std.bytes.of_str(seq)
+        if !h.write(bytes.view_of()) {
+            return false
+        }
     }
     tui_sync_chrome(mut ui, frame)
     let now = h.now()

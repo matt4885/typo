@@ -79,3 +79,64 @@ test "resolve_cli_file_spec_against_pwd resolves client-relative paths and prese
         assert resolve_cli_file_spec_against_pwd("/abs/path.blood:3", "/repo/pkg/typo") == "/abs/path.blood:3"
     }
 }
+
+test "TUI live chrome sync emits DECSET mouse toggle and resets/restores OSC window title" {
+    provide { std.sys.MemFs } {
+        let s = typo.server.Session.new()
+        let ws = terminal.Winsize { ws_row: 24u16, ws_col: 80u16, ws_xpixel: 0u16, ws_ypixel: 0u16 }
+        let caps = terminal.Caps { color: .Mono, glyphs: .Ascii, glyph_override: false }
+        let cfg = default_tui_run_config("typo", true)
+        let ui = new_tui_client_state(ws, move caps, cfg, "work")
+
+        // Initial state matches RunConfig
+        assert ui.mouse_enabled
+        assert ui.rt.modes.mouse
+        assert ui.last_title == "typo"
+
+        // No-op when mouse state unchanged
+        assert sync_mouse_mode(mut ui, true).is_none()
+
+        // Disabling mouse emits DECRST for 1016/1006/1003 and updates live state
+        let off_seq = sync_mouse_mode(mut ui, false)
+        assert off_seq == .Some("\u{1b}[?1016l\u{1b}[?1006l\u{1b}[?1003l")
+        assert !ui.mouse_enabled
+        assert !ui.rt.modes.mouse
+        // Repeated false is idempotent
+        assert sync_mouse_mode(mut ui, false).is_none()
+
+        // Re-enabling mouse emits DECSET for 1003/1006
+        let on_seq = sync_mouse_mode(mut ui, true)
+        assert on_seq == .Some("\u{1b}[?1003h\u{1b}[?1006h")
+        assert ui.mouse_enabled
+        assert ui.rt.modes.mouse
+
+        // Live window title sync: enabled -> sets title; disabled -> clears stale title; re-enabled -> immediately re-emits
+        let f_on = s.snapshot()
+        tui_sync_chrome(mut ui, f_on)
+        assert ui.last_title == "typo — *scratch* (work)"
+        assert ui.rt.title == "typo — *scratch* (work)"
+
+        s.config.window_title = false
+        let f_off = s.snapshot()
+        tui_sync_chrome(mut ui, f_off)
+        assert ui.last_title == ""
+        assert ui.rt.title == ""
+
+        // Re-enabling on the same buffer re-emits immediately (not suppressed by stale cache)
+        s.config.window_title = true
+        let f_on_again = s.snapshot()
+        tui_sync_chrome(mut ui, f_on_again)
+        assert ui.last_title == "typo — *scratch* (work)"
+        assert ui.rt.title == "typo — *scratch* (work)"
+
+        // Starting with window_title = false never writes a title when frame.window_title stays false
+        let caps2 = terminal.Caps { color: .Mono, glyphs: .Ascii, glyph_override: false }
+        let cfg_off = default_tui_run_config("", false)
+        let ui2 = new_tui_client_state(ws, move caps2, cfg_off, "")
+        assert !ui2.mouse_enabled
+        assert ui2.last_title == ""
+        tui_sync_chrome(mut ui2, f_off)
+        assert ui2.last_title == ""
+        assert ui2.rt.title == ""
+    }
+}

@@ -158,6 +158,7 @@ priv fn run_live_tui(initial_files: Vec<str>, read_stdin: bool, move extensions:
         move blood_lsp,
     )
 
+    tui_cleanup_host(ui, mut h)
     let close_rc = terminal.Host.close(move h)
     if status != 0 { status } else { close_rc }
 }

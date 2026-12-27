@@ -125,6 +125,8 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
         rows: 36
         line_numbers: .Relative
         show_git_gutter: true
+        mouse_enabled: false
+        window_title: false
         theme_name: "tokyo-night"
         tabs: []
         layout: LayoutView.Split { id: typo.core.SplitId { raw: 1 }, axis: .Vertical, children: move kids, weights: move weights }
@@ -154,6 +156,8 @@ test "wire codec round-trips complex ViewFrame with split panes, syntax spans, a
             assert consumed == out.len()
             assert f.rev.value == 9
             assert f.line_numbers == .Relative
+            assert !f.mouse_enabled
+            assert !f.window_title
             assert f.theme_name == "tokyo-night"
             assert f.status.mode_name == "blood"
             match f.layout {

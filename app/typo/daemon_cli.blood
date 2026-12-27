@@ -434,6 +434,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
         }
     }
 
+    tui_cleanup_host(ui, mut h)
     let close_rc = terminal.Host.close(move h)
     if status != 0 || close_rc != 0 { 1u8 } else { 0u8 }
 }
