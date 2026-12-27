@@ -204,6 +204,7 @@ pub fn DaemonHub.handle_event(
     }
     hub.session.swap_client_view(mut view)
     let fp_after = hub.session.shared_fingerprint()
+    let mutated_dired_dirs = std.mem.take(mut hub.session.dired_mutated_dirs)
 
     if shutdown_all {
         hub.stopped = true
@@ -236,8 +237,10 @@ pub fn DaemonHub.handle_event(
         deliveries.push(ClientDelivery { client_id: client_id, msg: move msg })
     }
 
-    // If shared buffers/theme changed, broadcast fresh frames to every other attached client!
-    if fp_after != fp_before {
+    // If shared buffers/theme changed or a Dired filesystem mutation occurred, refresh other
+    // clients' open Dired buffers for mutated directories and broadcast fresh frames!
+    let shared_changed = fp_after != fp_before
+    if shared_changed || !mutated_dired_dirs.is_empty() {
         let other_ids: Vec<u64> = []
         hub.clients.for_each { cid, _ =>
             if cid != client_id && hub.authed.contains(cid) {
@@ -248,13 +251,24 @@ pub fn DaemonHub.handle_event(
             if hub.clients.remove(cid) is .Some(other_view) {
                 hub.session.swap_client_view(mut other_view)
                 hub.session.reconcile_active_view()
-                let fresh = hub.session.snapshot()
+                let dired_refreshed = if !mutated_dired_dirs.is_empty() {
+                    dired_refresh_for_watch(mut hub.session, mutated_dired_dirs.view_of(), false)
+                } else {
+                    false
+                }
+                let frame_opt: Option<typo.proto.ViewFrame> = if shared_changed || dired_refreshed {
+                    .Some(hub.session.snapshot())
+                } else {
+                    .None
+                }
                 hub.session.swap_client_view(mut other_view)
                 hub.clients.insert(cid, move other_view)
-                deliveries.push(ClientDelivery {
-                    client_id: cid
-                    msg: typo.proto.ServerMsg.Frame(move fresh)
-                })
+                if frame_opt is .Some(fresh) {
+                    deliveries.push(ClientDelivery {
+                        client_id: cid
+                        msg: typo.proto.ServerMsg.Frame(move fresh)
+                    })
+                }
             }
         }
     }
@@ -344,8 +358,8 @@ priv fn changed_session_message(prev_msg: str, cur_msg: str) -> Option<str> {
     }
 }
 
-/// Apply an asynchronous `WatchEvent` to shared session state and broadcast fresh `ViewFrame`s
-/// to every authenticated attached client when shared buffers, Git status, or config changed.
+/// Apply an asynchronous `WatchEvent` to shared session state and every client's isolated Dired
+/// buffers, broadcasting fresh `ViewFrame`s to authenticated attached clients when state changed.
 pub fn DaemonHub.apply_watch_event(
     mut hub: DaemonHub,
     move ev: WatchEvent,
@@ -353,12 +367,70 @@ pub fn DaemonHub.apply_watch_event(
     if hub.stopped {
         return []
     }
+    let watch_paths: Vec<str> = []
+    let check_all = false
+    match ev {
+        WatchEvent.Overflow => {
+            check_all = true
+        }
+        WatchEvent.ChangedPaths { paths, .. } => {
+            for p in paths {
+                if hub.session.config.watch_ignore.is_empty()
+                    || !is_ignored_watch_path_with_extra(p, hub.session.config.watch_ignore.view_of())
+                {
+                    watch_paths.push(p.clone())
+                }
+            }
+        }
+        WatchEvent.Unavailable { .. } => {}
+    }
     let prev_msg = hub.session.message.clone()
-    if !hub.session.apply_watch_event(move ev) {
+    let shared_changed = hub.session.apply_watch_event(move ev)
+    let msg_opt: Option<str> = if shared_changed {
+        changed_session_message(prev_msg, hub.session.message)
+    } else {
+        .None
+    }
+    if !shared_changed && !check_all && watch_paths.is_empty() {
         return []
     }
-    let msg_opt = changed_session_message(prev_msg, hub.session.message)
-    hub.broadcast_to_authed(msg_opt)
+    let deliveries: Vec<ClientDelivery> = []
+    let cids: Vec<u64> = []
+    hub.clients.for_each { cid, _ =>
+        if hub.authed.contains(cid) {
+            cids.push(cid)
+        }
+    }
+    for cid in cids {
+        if hub.clients.remove(cid) is .Some(view) {
+            hub.session.swap_client_view(mut view)
+            hub.session.reconcile_active_view()
+            let dired_changed = if check_all || !watch_paths.is_empty() {
+                dired_refresh_for_watch(mut hub.session, watch_paths.view_of(), check_all)
+            } else {
+                false
+            }
+            let frame_opt: Option<typo.proto.ViewFrame> = if shared_changed || dired_changed {
+                if shared_changed {
+                    if msg_opt is .Some(msg) {
+                        hub.session.message = msg.clone()
+                    }
+                }
+                .Some(hub.session.snapshot())
+            } else {
+                .None
+            }
+            hub.session.swap_client_view(mut view)
+            hub.clients.insert(cid, move view)
+            if frame_opt is .Some(fresh) {
+                deliveries.push(ClientDelivery {
+                    client_id: cid
+                    msg: typo.proto.ServerMsg.Frame(move fresh)
+                })
+            }
+        }
+    }
+    deliveries
 }
 
 priv fn DaemonHub.first_authed_client(hub: DaemonHub) -> Option<u64> {

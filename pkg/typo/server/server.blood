@@ -140,6 +140,8 @@ priv struct ClientUiState {
     confirm_overwrite_pending: bool
     dired_pending_delete: Option<DiredPendingDelete>
     dired_prompt_target: Option<DiredPromptTarget>
+    dired_buffers: Map<u64, DiredBufferState>
+    stashed_dired_buffers: Vec<typo.core.Buffer>
     manual_req_id: u64
     pending_clipboard: Option<str>
 }
@@ -184,6 +186,8 @@ priv fn ClientUiState.new() -> ClientUiState {
         confirm_overwrite_pending: false
         dired_pending_delete: .None
         dired_prompt_target: .None
+        dired_buffers: Map.new<u64, DiredBufferState>()
+        stashed_dired_buffers: []
         manual_req_id: 0
         pending_clipboard: .None
     }
@@ -249,7 +253,7 @@ pub struct Session {
     pub compile_outbox: Vec<CompileReq>
     pub terminals: Vec<TermInstance>
     pub term_outbox: Vec<TermReq>
-    pub dired_buffers: Map<u64, DiredBufferState>
+    priv dired_mutated_dirs: Vec<str>
     priv next_manual_req_id: u64
     priv next_term_id: u64
     priv compile_parse_dir: str
@@ -342,7 +346,7 @@ pub fn Session.new_with_config_and_extensions(
         compile_outbox: []
         terminals: []
         term_outbox: []
-        dired_buffers: Map.new<u64, DiredBufferState>()
+        dired_mutated_dirs: []
         next_manual_req_id: 0
         next_term_id: 0
         compile_parse_dir: ""
@@ -454,8 +458,33 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     s.picker_loading = view.picker_loading
     view.picker_loading = tmp_pload
 
+    if !s.ui.dired_buffers.is_empty() {
+        let kept: Vec<typo.core.Buffer> = []
+        let prev_bufs = std.mem.take(mut s.buffers)
+        for b in move prev_bufs {
+            if s.ui.dired_buffers.get_view(b.id.raw).is_some() {
+                s.ui.stashed_dired_buffers.push(move b)
+            } else {
+                kept.push(move b)
+            }
+        }
+        s.buffers = move kept
+    }
+
     let tmp_ui = std.mem.replace(mut s.ui, ClientUiState.new())
     s.ui = std.mem.replace(mut view.ui, move tmp_ui)
+
+    if !s.ui.stashed_dired_buffers.is_empty() {
+        let restored = std.mem.take(mut s.ui.stashed_dired_buffers)
+        for b in move restored {
+            s.buffers.push(move b)
+        }
+    }
+}
+
+/// Number of open Dired buffers belonging to the active client view.
+pub fn Session.dired_buffer_count(s: Session) -> u64 {
+    s.ui.dired_buffers.len()
 }
 
 priv fn hash_str_seeded(seed: u64, s: str) -> u64 {

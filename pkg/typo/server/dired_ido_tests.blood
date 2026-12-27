@@ -480,3 +480,33 @@ test "wdired safety regression: aborts cleanly on inserted newline or modified c
         assert std.sys.Fs.exists("/wdsafe/two.txt")?
     }
 }
+
+test "Dired watch refresh of background Dired buffer preserves active code buffer cursor" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bgdired")?
+        std.sys.write_text("/bgdired/code.blood", "fn line1() {}\nfn line2_long_name() {}\n")?
+
+        let s = Session.new()
+        s.workspace_root = "/bgdired"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        assert dired_open_dir(mut s, "/bgdired", .None, .None)
+        let dired_bid = s.active_buffer_id()
+
+        // Switch active pane to code.blood and place cursor at offset 20
+        s.open_file("/bgdired/code.blood")?
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(20)
+        assert s.dired_buffer_count() == 1
+
+        // External file appears -> background Dired buffer refreshes, active code.blood cursor stays at 20!
+        std.sys.write_text("/bgdired/added.txt", "hi\n")?
+        assert s.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: ["/bgdired/added.txt"]
+            git_changed: false
+            workspace_tree_changed: true
+        })
+        assert s.layout.panes[s.layout.active_index()].selections.primary_sel().head == 20
+        let dbidx = s.find_buffer_index(dired_bid) ?? 999
+        assert dbidx < s.buffers.len()
+        assert s.buffers[dbidx].rope.to_str().contains("added.txt")
+    }
+}

@@ -315,11 +315,39 @@ priv fn dired_place_cursor_on_entry(mut s: Session, bidx: u64, entry_idx: u64, h
     ensure_cursor_visible(mut s)
 }
 
+priv fn record_dired_fs_mutation(mut s: Session, dir: str) {
+    let norm = std.path.normalize(dir)
+    if norm.is_empty() {
+        return
+    }
+    for existing in s.dired_mutated_dirs {
+        if existing == norm {
+            return
+        }
+    }
+    s.dired_mutated_dirs.push(move norm)
+}
+
+priv fn record_dired_path_parent_mutation(mut s: Session, path: str) {
+    let par_opt: Option<str> = try { .Some(std.path.parent(path)?) } catch { NotFound => .None }
+    match move par_opt {
+        .Some(par) => {
+            if !par.is_empty() {
+                record_dired_fs_mutation(mut s, par)
+            }
+        }
+        .None => {}
+    }
+}
+
 priv fn dired_cursor_entry_index(s: Session, bidx: u64, header_lines: u64, entry_count: u64) -> Option<u64> {
-    if entry_count == 0 {
+    if entry_count == 0 || bidx >= s.buffers.len() {
         return .None
     }
     let pidx = s.layout.active_index()
+    if s.layout.panes[pidx].buffer_id != s.buffers[bidx].id {
+        return .None
+    }
     let head = s.layout.panes[pidx].selections.primary_sel().head
     let line = s.buffers[bidx].rope.byte_to_line(head) ?? 0
     if line < header_lines {
@@ -331,7 +359,7 @@ priv fn dired_cursor_entry_index(s: Session, bidx: u64, header_lines: u64, entry
 
 priv fn find_dired_buffer_for_dir(s: Session, norm_dir: str) -> Option<typo.core.BufferId> {
     let found: Option<typo.core.BufferId> = .None
-    s.dired_buffers.for_each { raw_id, st =>
+    s.ui.dired_buffers.for_each { raw_id, st =>
         if found.is_none() && st.dir == norm_dir {
             let bid = typo.core.BufferId { raw: raw_id }
             if s.find_buffer_index(bid).is_some() {
@@ -377,7 +405,7 @@ pub fn dired_open_dir(
         }
     }
 
-    let (show_hidden, compact, prev_marks) = match s.dired_buffers.get_view(bid.raw) {
+    let (show_hidden, compact, prev_marks) = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(prev) => {
             let pm = Map.new<str, DiredMark>()
             for e in prev.entries {
@@ -420,7 +448,7 @@ pub fn dired_open_dir(
     }
     let header_lines = st.header_lines
     let entry_count = st.entries.len()
-    s.dired_buffers.insert(bid.raw, move st)
+    s.ui.dired_buffers.insert(bid.raw, move st)
 
     if s.find_buffer_index(bid) is .Some(bidx) {
         s.buffers[bidx].name = dired_buffer_name(norm_dir, s.workspace_root)
@@ -454,7 +482,7 @@ priv fn dired_jump_current(mut s: Session) needs { std.sys.Fs } {
     let bidx = s.active_buffer_index()
     let bid = s.buffers[bidx].id
     // If already in a Dired buffer, jump up to its parent directory with cursor on this dir
-    if s.dired_buffers.get_view(bid.raw) is .Some(cur_st) {
+    if s.ui.dired_buffers.get_view(bid.raw) is .Some(cur_st) {
         let cur_dir = cur_st.dir.clone()
         if dired_parent_dir(cur_dir) is .Some((parent, leaf)) {
             let _ = dired_open_dir(mut s, parent, .Some(move leaf), .None)
@@ -478,7 +506,7 @@ priv fn dired_jump_current(mut s: Session) needs { std.sys.Fs } {
 
 priv fn dired_rerender_in_place(mut s: Session, bidx: u64, target_entry_idx: Option<u64>) {
     let bid = s.buffers[bidx].id
-    let (rendered, header_lines, pref, entry_count, read_only) = match s.dired_buffers.get_view(bid.raw) {
+    let (rendered, header_lines, pref, entry_count, read_only) = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => (
             render_dired_text(st),
             st.header_lines,
@@ -493,14 +521,26 @@ priv fn dired_rerender_in_place(mut s: Session, bidx: u64, target_entry_idx: Opt
         .None => dired_cursor_entry_index(s, bidx, header_lines, entry_count) ?? 0u64
     }
     replace_buffer_text_reset_undo(mut s, bidx, rendered, read_only)
-    if entry_count > 0 {
-        let clamped = if cur_idx >= entry_count { entry_count - 1 } else { cur_idx }
-        dired_place_cursor_on_entry(mut s, bidx, clamped, header_lines, pref)
+    let active_pidx = s.layout.active_index()
+    if s.layout.panes[active_pidx].buffer_id == bid {
+        if entry_count > 0 {
+            let clamped = if cur_idx >= entry_count { entry_count - 1 } else { cur_idx }
+            dired_place_cursor_on_entry(mut s, bidx, clamped, header_lines, pref)
+        } else {
+            s.layout.panes[active_pidx].selections = typo.core.Selections.single(0)
+            ensure_cursor_visible(mut s)
+        }
+        clamp_sibling_panes(mut s, bid, s.layout.active)
     } else {
-        let pidx = s.layout.active_index()
-        s.layout.panes[pidx].selections = typo.core.Selections.single(0)
-        ensure_cursor_visible(mut s)
+        let pi: u64 = 0
+        while pi < s.layout.panes.len() {
+            if s.layout.panes[pi].buffer_id == bid {
+                clamp_pane_selections(mut s, pi)
+            }
+            pi = pi + 1
+        }
     }
+    clamp_saved_view_for_buffer(mut s, bidx, bid)
 }
 
 priv fn dired_refresh_buffer(mut s: Session, bidx: u64, focus_name: Option<str>) needs { std.sys.Fs } {
@@ -508,12 +548,12 @@ priv fn dired_refresh_buffer(mut s: Session, bidx: u64, focus_name: Option<str>)
         return
     }
     let bid = s.buffers[bidx].id
-    let prev_st = match s.dired_buffers.remove(bid.raw) {
+    let prev_st = match s.ui.dired_buffers.remove(bid.raw) {
         .Some(st) => st
         .None => return
     }
     if prev_st.wdired_active {
-        s.dired_buffers.insert(bid.raw, move prev_st)
+        s.ui.dired_buffers.insert(bid.raw, move prev_st)
         return
     }
     let prev_marks = Map.new<str, DiredMark>()
@@ -557,17 +597,17 @@ priv fn dired_refresh_buffer(mut s: Session, bidx: u64, focus_name: Option<str>)
         header_lines: prev_st.header_lines
         wdired_prefix_len: dired_prefix_len(prev_st.compact)
     }
-    s.dired_buffers.insert(bid.raw, move updated)
+    s.ui.dired_buffers.insert(bid.raw, move updated)
     dired_rerender_in_place(mut s, bidx, focus_idx)
 }
 
 /// Auto-refresh open non-wdired Dired buffers when the filesystem watcher reports directory changes.
 pub fn dired_refresh_for_watch(mut s: Session, paths: [str], check_all: bool) -> bool needs { std.sys.Fs } {
-    if s.dired_buffers.len() == 0 {
+    if s.ui.dired_buffers.len() == 0 {
         return false
     }
     let to_refresh: Vec<u64> = []
-    s.dired_buffers.for_each { raw_id, st =>
+    s.ui.dired_buffers.for_each { raw_id, st =>
         if !st.wdired_active {
             let matched = check_all
             if !matched {
@@ -757,6 +797,7 @@ pub fn sync_open_buffers_after_renames(
             let display_name = display_dir_label(new_bp, s.workspace_root)
             s.buffers[bidx].path = .Some(new_bp.clone())
             s.buffers[bidx].name = move display_name
+            s.buffers[bidx].rev = typo.core.Revision.next(s.buffers[bidx].rev)
             let _ = s.disk_meta.remove(bid.raw)
             let _ = s.external_warned_meta.remove(bid.raw)
             let _ = s.editorconfig_cache.remove(bid.raw)
@@ -813,7 +854,7 @@ priv fn dired_collect_marked_or_current(
 
 priv fn dired_open_entry_at_cursor(mut s: Session, bidx: u64, split: Option<typo.core.SplitAxis>) needs { std.sys.Fs } {
     let bid = s.buffers[bidx].id
-    let target_opt: Option<(str, std.sys.FileKind, str)> = match s.dired_buffers.get_view(bid.raw) {
+    let target_opt: Option<(str, std.sys.FileKind, str)> = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => {
             match dired_cursor_entry_index(s, bidx, st.header_lines, st.entries.len()) {
                 .Some(idx) => .Some((st.entries[idx].full_path.clone(), st.entries[idx].kind, st.entries[idx].name.clone()))
@@ -849,7 +890,7 @@ priv fn dired_open_entry_at_cursor(mut s: Session, bidx: u64, split: Option<typo
 
 priv fn dired_set_mark_at_cursor(mut s: Session, bidx: u64, mark: DiredMark, advance: bool) {
     let bid = s.buffers[bidx].id
-    let st = match s.dired_buffers.remove(bid.raw) {
+    let st = match s.ui.dired_buffers.remove(bid.raw) {
         .Some(v) => v
         .None => return
     }
@@ -862,13 +903,13 @@ priv fn dired_set_mark_at_cursor(mut s: Session, bidx: u64, mark: DiredMark, adv
         }
         .None => .None
     }
-    s.dired_buffers.insert(bid.raw, move st)
+    s.ui.dired_buffers.insert(bid.raw, move st)
     dired_rerender_in_place(mut s, bidx, next_idx)
 }
 
 priv fn dired_unmark_all(mut s: Session, bidx: u64) {
     let bid = s.buffers[bidx].id
-    let st = match s.dired_buffers.remove(bid.raw) {
+    let st = match s.ui.dired_buffers.remove(bid.raw) {
         .Some(v) => v
         .None => return
     }
@@ -877,14 +918,14 @@ priv fn dired_unmark_all(mut s: Session, bidx: u64) {
         st.entries[i].mark = .None
         i = i + 1
     }
-    s.dired_buffers.insert(bid.raw, move st)
+    s.ui.dired_buffers.insert(bid.raw, move st)
     dired_rerender_in_place(mut s, bidx, .None)
     s.message = "Unmarked all entries"
 }
 
 priv fn dired_toggle_marks(mut s: Session, bidx: u64) {
     let bid = s.buffers[bidx].id
-    let st = match s.dired_buffers.remove(bid.raw) {
+    let st = match s.ui.dired_buffers.remove(bid.raw) {
         .Some(v) => v
         .None => return
     }
@@ -897,7 +938,7 @@ priv fn dired_toggle_marks(mut s: Session, bidx: u64) {
         }
         i = i + 1
     }
-    s.dired_buffers.insert(bid.raw, move st)
+    s.ui.dired_buffers.insert(bid.raw, move st)
     dired_rerender_in_place(mut s, bidx, .None)
     s.message = "Toggled marks"
 }
@@ -920,7 +961,7 @@ priv fn dired_apply_mark_regex(mut s: Session, pattern: str) {
     }
     let bidx = s.active_buffer_index()
     let bid = s.buffers[bidx].id
-    let st = match s.dired_buffers.remove(bid.raw) {
+    let st = match s.ui.dired_buffers.remove(bid.raw) {
         .Some(v) => v
         .None => return
     }
@@ -933,14 +974,14 @@ priv fn dired_apply_mark_regex(mut s: Session, pattern: str) {
         }
         i = i + 1
     }
-    s.dired_buffers.insert(bid.raw, move st)
+    s.ui.dired_buffers.insert(bid.raw, move st)
     dired_rerender_in_place(mut s, bidx, .None)
     s.message = "Marked ${count} item(s) matching '${pattern}'"
 }
 
 priv fn dired_prompt_delete(mut s: Session, bidx: u64, flagged_only: bool) {
     let bid = s.buffers[bidx].id
-    let (paths, kinds, names) = match s.dired_buffers.get_view(bid.raw) {
+    let (paths, kinds, names) = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => {
             if flagged_only {
                 let ps: Vec<str> = []
@@ -1000,10 +1041,17 @@ priv fn dired_execute_confirmed_delete(mut s: Session, answer: str) needs { std.
     while i < pending.paths.len() {
         if delete_path_entry(pending.paths[i], pending.kinds[i]) {
             deleted = deleted + 1
+            record_dired_path_parent_mutation(mut s, pending.paths[i])
         } else {
             failed = failed + 1
         }
         i = i + 1
+    }
+    if deleted > 0 {
+        if s.ui.dired_buffers.get_view(pending.buffer_id.raw) is .Some(st) {
+            let d = st.dir.clone()
+            record_dired_fs_mutation(mut s, d)
+        }
     }
     s.cached_workspace_files = .None
     if s.find_buffer_index(pending.buffer_id) is .Some(bidx) {
@@ -1018,7 +1066,7 @@ priv fn dired_execute_confirmed_delete(mut s: Session, answer: str) needs { std.
 
 priv fn dired_prompt_rename_or_copy(mut s: Session, bidx: u64, is_copy: bool) {
     let bid = s.buffers[bidx].id
-    let (dir, paths, kinds, names, multi) = match s.dired_buffers.get_view(bid.raw) {
+    let (dir, paths, kinds, names, multi) = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => {
             let (ps, ks, ns, m) = dired_collect_marked_or_current(s, bidx, st, .Marked)
             (st.dir.clone(), move ps, move ks, move ns, m)
@@ -1072,7 +1120,7 @@ priv fn dired_execute_rename_or_copy(mut s: Session, raw_target: str, is_copy: b
         s.message = if is_copy { "Copy cancelled" } else { "Rename cancelled" }
         return
     }
-    let dir = match s.dired_buffers.get_view(target.buffer_id.raw) {
+    let dir = match s.ui.dired_buffers.get_view(target.buffer_id.raw) {
         .Some(st) => st.dir.clone()
         .None => s.workspace_root.clone()
     }
@@ -1125,6 +1173,8 @@ priv fn dired_execute_rename_or_copy(mut s: Session, raw_target: str, is_copy: b
         }
         if succeeded {
             ok_count = ok_count + 1
+            record_dired_path_parent_mutation(mut s, src)
+            record_dired_path_parent_mutation(mut s, dst)
             if focus_after.is_none() {
                 let parts = dst.split("/")
                 if !parts.is_empty() {
@@ -1135,6 +1185,9 @@ priv fn dired_execute_rename_or_copy(mut s: Session, raw_target: str, is_copy: b
             fail_count = fail_count + 1
         }
         i = i + 1
+    }
+    if ok_count > 0 {
+        record_dired_fs_mutation(mut s, dir)
     }
     s.cached_workspace_files = .None
     if s.find_buffer_index(target.buffer_id) is .Some(bidx) {
@@ -1156,7 +1209,7 @@ priv fn dired_execute_mkdir(mut s: Session, raw_name: str) needs { std.sys.Fs } 
     }
     let bidx = s.active_buffer_index()
     let bid = s.buffers[bidx].id
-    let dir = match s.dired_buffers.get_view(bid.raw) {
+    let dir = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => st.dir.clone()
         .None => return
     }
@@ -1169,6 +1222,7 @@ priv fn dired_execute_mkdir(mut s: Session, raw_name: str) needs { std.sys.Fs } 
     }
     if ok {
         s.cached_workspace_files = .None
+        record_dired_fs_mutation(mut s, dir)
         let first_seg = (trimmed.split("/"))[0].clone()
         dired_refresh_buffer(mut s, bidx, .Some(move first_seg))
         log_message(mut s, "Dired: created directory ${trimmed}")
@@ -1185,7 +1239,7 @@ priv fn dired_execute_new_file(mut s: Session, raw_name: str) needs { std.sys.Fs
     }
     let bidx = s.active_buffer_index()
     let bid = s.buffers[bidx].id
-    let dir = match s.dired_buffers.get_view(bid.raw) {
+    let dir = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => st.dir.clone()
         .None => return
     }
@@ -1204,6 +1258,8 @@ priv fn dired_execute_new_file(mut s: Session, raw_name: str) needs { std.sys.Fs
             s.message = "Failed to create file: ${trimmed}"
             return
         }
+        record_dired_fs_mutation(mut s, dir)
+        record_dired_path_parent_mutation(mut s, full)
     }
     s.cached_workspace_files = .None
     dired_refresh_buffer(mut s, bidx, .None)
@@ -1248,7 +1304,7 @@ priv fn dired_show_help_overlay(mut s: Session) {
 /// Returns `true` if the buffer was a Dired buffer (handled).
 pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
     let bid = s.buffers[bidx].id
-    let st = match s.dired_buffers.remove(bid.raw) {
+    let st = match s.ui.dired_buffers.remove(bid.raw) {
         .Some(v) => v
         .None => return false
     }
@@ -1257,7 +1313,7 @@ pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs
         st.wdired_active = false
         st.wdired_snapshot.clear()
         st.wdired_prefixes.clear()
-        s.dired_buffers.insert(bid.raw, move st)
+        s.ui.dired_buffers.insert(bid.raw, move st)
         dired_refresh_buffer(mut s, bidx, .None)
         s.message = "wdired cancelled"
         return true
@@ -1270,7 +1326,7 @@ pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs
     }
     st.wdired_prefixes = move prefixes
     st.wdired_prefix_len = dired_prefix_len(st.compact)
-    s.dired_buffers.insert(bid.raw, move st)
+    s.ui.dired_buffers.insert(bid.raw, move st)
     dired_rerender_in_place(mut s, bidx, .None)
     s.message = "wdired mode enabled — edit filenames, C-x C-s to commit, C-g or C-x C-q to cancel"
     true
@@ -1294,7 +1350,7 @@ priv fn extract_wdired_name_checked(line: str, expected_prefix: str, is_dir: boo
 /// Returns `true` if active buffer was in `wdired` mode (handled).
 pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
     let bid = s.buffers[bidx].id
-    let (dir, snapshot, prefixes, header_lines) = match s.dired_buffers.get_view(bid.raw) {
+    let (dir, snapshot, prefixes, header_lines) = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => {
             if !st.wdired_active {
                 return false
@@ -1368,10 +1424,10 @@ pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.
     }
 
     if sources.is_empty() {
-        if s.dired_buffers.remove(bid.raw) is .Some(st) {
+        if s.ui.dired_buffers.remove(bid.raw) is .Some(st) {
             st.wdired_active = false
             st.wdired_snapshot.clear()
-            s.dired_buffers.insert(bid.raw, move st)
+            s.ui.dired_buffers.insert(bid.raw, move st)
         }
         dired_refresh_buffer(mut s, bidx, .None)
         s.message = "wdired: no filename changes"
@@ -1416,13 +1472,17 @@ pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.
     }
     if !done_olds.is_empty() {
         sync_open_buffers_after_renames(mut s, done_olds.view_of(), done_news.view_of())
+        record_dired_fs_mutation(mut s, dir)
+        for np in done_news {
+            record_dired_path_parent_mutation(mut s, np)
+        }
     }
 
-    if s.dired_buffers.remove(bid.raw) is .Some(st) {
+    if s.ui.dired_buffers.remove(bid.raw) is .Some(st) {
         st.wdired_active = false
         st.wdired_snapshot.clear()
         st.wdired_prefixes.clear()
-        s.dired_buffers.insert(bid.raw, move st)
+        s.ui.dired_buffers.insert(bid.raw, move st)
     }
     s.cached_workspace_files = .None
     dired_refresh_buffer(mut s, bidx, .None)
@@ -1437,7 +1497,7 @@ pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.
 /// Cancel `wdired` mode on `C-g`. Returns `true` if `wdired` was active and cancelled.
 pub fn cancel_wdired_if_active(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
     let bid = s.buffers[bidx].id
-    let is_active = match s.dired_buffers.get_view(bid.raw) {
+    let is_active = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => st.wdired_active
         .None => false
     }
@@ -1483,7 +1543,7 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
     }
     let bidx = s.active_buffer_index()
     let bid = s.buffers[bidx].id
-    let (is_dired, wdired_active) = match s.dired_buffers.get_view(bid.raw) {
+    let (is_dired, wdired_active) = match s.ui.dired_buffers.get_view(bid.raw) {
         .Some(st) => (true, st.wdired_active)
         .None => (false, false)
     }
@@ -1534,7 +1594,7 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
         return true
     } else if c == 94u32 {
         // '^' -> parent directory
-        if s.dired_buffers.get_view(bid.raw) is .Some(st) {
+        if s.ui.dired_buffers.get_view(bid.raw) is .Some(st) {
             let cur_dir = st.dir.clone()
             if dired_parent_dir(cur_dir) is .Some((par, leaf)) {
                 let _ = dired_open_dir(mut s, par, .Some(move leaf), .None)
@@ -1550,21 +1610,21 @@ pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs {
         return true
     } else if c == 46u32 {
         // '.' -> toggle hidden dotfiles
-        if s.dired_buffers.remove(bid.raw) is .Some(st) {
+        if s.ui.dired_buffers.remove(bid.raw) is .Some(st) {
             st.show_hidden = !st.show_hidden
             let showing = st.show_hidden
-            s.dired_buffers.insert(bid.raw, move st)
+            s.ui.dired_buffers.insert(bid.raw, move st)
             dired_refresh_buffer(mut s, bidx, .None)
             s.message = if showing { "Dired: showing hidden files" } else { "Dired: hiding dotfiles" }
         }
         return true
     } else if c == 40u32 {
         // '(' -> toggle compact details
-        if s.dired_buffers.remove(bid.raw) is .Some(st) {
+        if s.ui.dired_buffers.remove(bid.raw) is .Some(st) {
             st.compact = !st.compact
             st.wdired_prefix_len = dired_prefix_len(st.compact)
             let is_compact = st.compact
-            s.dired_buffers.insert(bid.raw, move st)
+            s.ui.dired_buffers.insert(bid.raw, move st)
             dired_rerender_in_place(mut s, bidx, .None)
             s.message = if is_compact { "Dired: compact view" } else { "Dired: detailed view" }
         }

@@ -17,6 +17,39 @@ priv fn first_line_of(frame: typo.proto.ViewFrame) -> str {
     }
 }
 
+priv fn all_lines_of(frame: typo.proto.ViewFrame) -> str {
+    match frame.layout {
+        typo.proto.LayoutView.Leaf(pv) => {
+            let out = ""
+            for line in pv.lines {
+                for sp in line.spans {
+                    out.push(sp.text)
+                }
+                out.push("\n")
+            }
+            out
+        }
+        _ => ""
+    }
+}
+
+priv fn hub_type(mut hub: DaemonHub, cid: u64, text: str) needs { std.sys.Fs } {
+    for ch in text.chars() {
+        let _ = hub.handle_event(cid, typo.proto.ClientEvent.Key(typo.core.KeyEvent.char_key(ch)))
+    }
+}
+
+priv fn frame_for_client(move deliveries: Vec<ClientDelivery>, cid: u64) -> Option<typo.proto.ViewFrame> {
+    for del in move deliveries {
+        if del.client_id == cid {
+            if del.msg is typo.proto.ServerMsg.Frame(f) {
+                return .Some(move f)
+            }
+        }
+    }
+    .None
+}
+
 test "DaemonHub: auth, independent splits, live broadcast edits, shared kill ring, and client detach" {
     provide { std.sys.MemFs } {
         std.sys.write_text("shared.blood", "hello\n")?
@@ -281,13 +314,13 @@ test "DaemonHub routes ManualReady, ShellPipeDone, interactive LSP replies, and 
             _ => assert false
         }
 
-        // 2. Client 1 opens Dired and marks a file; monotonic rev ensures Client 2 also receives broadcast when viewing it
+        // 2. Client 1 opens Dired and marks a file; Dired state is client-local so Client 2 is not broadcast to
         let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
         let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("d")))
         let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
         let mark_deliv = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("m")))
-        // Both Client 1 (direct reply) and Client 2 (broadcast on shared_fingerprint change) get fresh frames!
-        assert mark_deliv.len() == 2
+        assert mark_deliv.len() == 1
+        assert mark_deliv[0].client_id == 1
 
         // 3. Client 1 requests LSP references; Client 2 types a char (queuing DidChange); ReferencesResult still goes to Client 1!
         let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/dwork/a.blood"))
@@ -321,4 +354,134 @@ test "Session.shared_fingerprint detects workspace_root and git branch changes f
     s.git_ctx.branch = "feat/x"
     let fp3 = s.shared_fingerprint()
     assert fp3 != fp2
+}
+
+test "DaemonHub: per-client isolated Dired marks, dotfiles, compact mode, wdired, shared buffer sync & watch refresh" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/iso")?
+        std.sys.write_text("/iso/.secret", "hidden\n")?
+        std.sys.write_text("/iso/alpha.blood", "fn alpha() {}\n")?
+        std.sys.write_text("/iso/beta.blood", "fn beta() {}\n")?
+
+        let hub = DaemonHub.new(EditorConfig.default_config(), "")
+        hub.session.workspace_root = "/iso"
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+
+        // Both clients open shared alpha.blood, then open Dired on /iso
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/iso/alpha.blood"))
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.OpenFile("/iso/alpha.blood"))
+        let alpha_bid = hub.session.buffers[hub.session.buffers.len() - 1].id
+
+        // Client 1 opens Dired on /iso (C-x C-j)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let c1_open = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("j")))
+        assert c1_open.len() == 1
+        assert c1_open[0].client_id == 1
+
+        // Shared session buffer list must NOT contain Client 1's private Dired buffer!
+        for b in hub.session.buffers {
+            assert !b.name.starts_with("*dired:")
+        }
+
+        // Client 2 opens Dired on /iso (C-x C-j)
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let c2_open = hub.handle_event(2, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("j")))
+        assert c2_open.len() == 1
+        assert c2_open[0].client_id == 2
+
+        // Client 1 flags alpha.blood for delete ('d'), hides dotfiles ('.'), toggles compact ('('),
+        // and enters wdired (C-x C-q) — NONE of these affect or broadcast to Client 2!
+        let c1_flag = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("d")))
+        assert c1_flag.len() == 1
+        let c1_hide = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
+        assert c1_hide.len() == 1
+        let c1_compact = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("(")))
+        assert c1_compact.len() == 1
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let c1_wdired = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("q")))
+        assert c1_wdired.len() == 1
+        match frame_for_client(move c1_wdired, 1) {
+            .Some(f1) => {
+                let txt1 = all_lines_of(f1)
+                assert txt1.contains("[wdired")
+                assert !txt1.contains(".secret")
+            }
+            .None => assert false
+        }
+
+        // Client 2 marks beta.blood ('n' then 'm') — sees dotfiles, detailed mode, read-only, NO 'D' flag from Client 1!
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("n")))
+        let c2_mark = hub.handle_event(2, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("m")))
+        assert c2_mark.len() == 1
+        assert c2_mark[0].client_id == 2
+        match frame_for_client(move c2_mark, 2) {
+            .Some(f2) => {
+                let txt2 = all_lines_of(f2)
+                assert !txt2.contains("[wdired")
+                assert txt2.contains(".secret")
+                assert txt2.contains("all)")
+                assert txt2.contains("* -  ")
+                assert !txt2.contains("D -  ")
+            }
+            .None => assert false
+        }
+
+        // External file creation via WatchEvent refreshes Client 2 (non-wdired) while skipping Client 1 (active wdired)!
+        std.sys.write_text("/iso/external.blood", "fn ext() {}\n")?
+        let watch_deliv = hub.apply_watch_event(WatchEvent.ChangedPaths {
+            paths: ["/iso/external.blood"]
+            git_changed: false
+            workspace_tree_changed: true
+        })
+        assert watch_deliv.len() == 1
+        assert watch_deliv[0].client_id == 2
+        match frame_for_client(move watch_deliv, 2) {
+            .Some(f2w) => {
+                let txt2w = all_lines_of(f2w)
+                assert txt2w.contains("external.blood")
+                // Client 2's mark on beta.blood survived the watch refresh!
+                assert txt2w.contains("* -  ")
+            }
+            .None => assert false
+        }
+
+        // Client 1 cancels wdired (C-g), unmarks all ('U'), moves to alpha.blood, and renames alpha.blood -> alpha2.blood!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("g")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("U")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch(".")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("(")))
+        // Jump to alpha.blood via OpenFile + C-x C-j so cursor is guaranteed on alpha.blood
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/iso/alpha.blood"))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("j")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("R")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        hub_type(mut hub, 1, "alpha2.blood")
+        let ren_deliv = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        // Both Client 1 and Client 2 receive updates: shared alpha buffer renamed AND Client 2's Dired refreshed!
+        assert ren_deliv.len() == 2
+        let alpha_idx = hub.session.find_buffer_index(alpha_bid) ?? 999
+        assert alpha_idx < hub.session.buffers.len()
+        assert hub.session.buffers[alpha_idx].path == .Some("/iso/alpha2.blood")
+        match frame_for_client(move ren_deliv, 2) {
+            .Some(f2r) => {
+                let txt2r = all_lines_of(f2r)
+                assert txt2r.contains("alpha2.blood")
+                assert !txt2r.contains("alpha.blood")
+                // Client 2's own mark on beta.blood is STILL preserved!
+                assert txt2r.contains("* -  ")
+            }
+            .None => assert false
+        }
+
+        // Client 1 detaches cleanly; Client 2 remains alive with zero leaked buffers on shared session
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Disconnect)
+        assert hub.client_count() == 1
+        for b in hub.session.buffers {
+            assert !b.name.starts_with("*dired:")
+        }
+    }
 }

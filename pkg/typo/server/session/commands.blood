@@ -24,7 +24,7 @@ priv fn kill_current_buffer(mut s: Session) {
     let _ = s.disk_base.remove(doomed_id.raw)
     let _ = s.external_warned_meta.remove(doomed_id.raw)
     let _ = s.editorconfig_cache.remove(doomed_id.raw)
-    let _ = s.dired_buffers.remove(doomed_id.raw)
+    let _ = s.ui.dired_buffers.remove(doomed_id.raw)
     s.git_ctx.evict_buffer(doomed_id.raw)
     s.ast_ctx.evict_buffer(doomed_id.raw)
     close_terminal_for_buffer(mut s, doomed_id)
