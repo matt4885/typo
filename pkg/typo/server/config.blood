@@ -995,7 +995,7 @@ pub fn format_health_report(filter_lang: Option<str>) -> str needs { std.sys.Fs,
     let loaded = load_layered_config(user_cfg, ".")
 
     let out = std.bytes.Bytes.with_capacity(1024)
-    out.push_str("typo 0.6.0 health check\n\n")
+    out.push_str("typo 0.6.1 health check\n\n")
     out.push_str("Config:\n")
     out.push_str("  User config : ")
     out.push_str(user_cfg)

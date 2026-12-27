@@ -1,7 +1,7 @@
 namespace typo
 
 pub fn banner() -> str {
-    "typo 0.6.0 (Emacs ergonomics, Helix glass — built in Blood)\n"
+    "typo 0.6.1 (Emacs ergonomics, Helix glass — built in Blood)\n"
 }
 
 priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {

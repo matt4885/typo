@@ -4,6 +4,8 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-27
+
 ### Fixed
 - **Deterministic Async Actor Wake Synchronization in Tests & Resilient CI/Release Toolchain Install (`pkg/typo/server/picker_async_tests.blood`, `pkg/typo/server/watcher_tests.blood`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: replaced racy post-`recv` `wake_count` atomic checks with deterministic channel synchronization (`wake_ch.recv()`) so loaded ARM64/Linux runners cannot observe `try_send` before the actor invokes `on_wake()`, and added retry logic around the Blood installer download/execution in CI and Release workflows.
 
