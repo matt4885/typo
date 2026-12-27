@@ -544,13 +544,19 @@ priv fn open_recent_files_picker(mut s: Session) needs { std.sys.Fs } {
     cancel_active_picker_search(mut s, false)
     let recents = s.memory.recent_files()
     let cands: Vec<PickerCandidate> = []
+    let probed: u64 = 0
     for pair in move recents {
-        let full = pair.0
-        if !(std.sys.Fs.exists(full) ?? false) {
-            continue
+        if probed >= 128 || cands.len() >= 80 {
+            break
         }
-        let is_dir = try { std.sys.Fs.stat(full)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
-        if is_dir {
+        probed = probed + 1
+        let full = pair.0
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+        let is_file = match st_opt {
+            .Some(st) => st.kind != .Dir
+            .None => false
+        }
+        if !is_file {
             continue
         }
         let (lbl, badge) = format_recent_file_label(full, s.workspace_root, s.home_dir)
@@ -561,9 +567,6 @@ priv fn open_recent_files_picker(mut s: Session) needs { std.sys.Fs } {
             search_text: "${lbl} ${full}"
             target: PickerTarget.File { path: move full }
         })
-        if cands.len() >= 200 {
-            break
-        }
     }
     if cands.is_empty() {
         s.message = "No recent files recorded yet"

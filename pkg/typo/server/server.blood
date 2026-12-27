@@ -458,8 +458,15 @@ pub fn Session.swap_client_view(mut s: Session, mut view: ClientViewState) {
     s.ui = std.mem.replace(mut view.ui, move tmp_ui)
 }
 
-/// Fingerprint of shared workspace state (buffers, buffer revisions, dirty state, and theme)
-/// used by `DaemonHub` to broadcast fresh frames to other attached clients on live edits.
+priv fn hash_str_seeded(seed: u64, s: str) -> u64 {
+    let raw = std.bytes.of_str(s)
+    let h = std.hash.Xxh64.new(seed)
+    h.update(raw.view_of())
+    h.finish()
+}
+
+/// Fingerprint of shared workspace state (buffers, buffer revisions, dirty state, workspace root,
+/// Git branch, and theme/config) used by `DaemonHub` to broadcast fresh frames to other clients.
 pub fn Session.shared_fingerprint(s: Session) -> u64 {
     let acc: u64 = s.buffers.len() * 1315423911
     for b in s.buffers {
@@ -564,7 +571,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
     for t in s.terminals {
         acc = acc + t.term_id * 17 + t.vt.generation() * 43 + (if t.running { 7 } else { 0 }) + (if t.line_mode { 29 } else { 0 })
     }
-    acc
+    acc ^ hash_str_seeded(1u64, s.workspace_root) ^ hash_str_seeded(2u64, s.git_ctx.branch)
 }
 
 /// Re-validate all panes in the currently active client view after another client edited or

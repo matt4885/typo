@@ -46,7 +46,12 @@ priv fn release_actor_sinks(move sinks: ActorSinks) {
 /// PTY terminal) and arm the 150ms debounce timer when `session.has_pending_debounce()`.
 pub fn ActorSinks.forward_all_outboxes(sinks: ActorSinks, mut session: Session) needs { std.sys.Fs } {
     if sinks.enable_lsp {
-        forward_session_lsp_outbox(mut session, sinks.workspace_abs, sinks.home_dir, sinks.lsp_tx)
+        let eff_ws = if !session.workspace_root.is_empty() && session.workspace_root != "." {
+            session.workspace_root.clone()
+        } else {
+            sinks.workspace_abs.clone()
+        }
+        forward_session_lsp_outbox(mut session, eff_ws, sinks.home_dir, sinks.lsp_tx)
     } else {
         let _ = session.drain_lsp_outbox()
     }

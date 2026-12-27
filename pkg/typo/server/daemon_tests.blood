@@ -307,3 +307,18 @@ test "DaemonHub routes ManualReady, ShellPipeDone, interactive LSP replies, and 
         }
     }
 }
+
+test "Session.shared_fingerprint detects workspace_root and git branch changes for daemon broadcasts" {
+    let s = Session.new()
+    s.workspace_root = "/repo/a"
+    s.git_ctx.branch = "main"
+    let fp1 = s.shared_fingerprint()
+
+    s.workspace_root = "/repo/b"
+    let fp2 = s.shared_fingerprint()
+    assert fp2 != fp1
+
+    s.git_ctx.branch = "feat/x"
+    let fp3 = s.shared_fingerprint()
+    assert fp3 != fp2
+}
