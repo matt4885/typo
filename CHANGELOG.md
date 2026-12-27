@@ -28,6 +28,7 @@ All notable changes to Typo are documented in this file.
   - Added non-blocking background `man` page viewer (with `man`/`manual` command aliases and word/xref-at-point prompt pre-fill), backspace overstrike & ANSI cleanup, `HighlightLang.Man` syntax highlighting for section headers/flags/cross-references, `Ret` cross-reference following on `name(section)` tokens, `Space`/`Backspace` paging, and `q` dismiss.
 
 ### Changed
+- **Non-Blocking Cancellable Background `WorkspaceReplace` Scanning (`pkg/typo/server/picker_async.blood`, `pkg/typo/server/workspace_ops.blood`, `pkg/typo/server/session/pickers.blood`, `pkg/typo/server/daemon.blood`)**: moved `C-x p R` workspace search-and-replace scanning off the authoritative event loop into the cancellable background picker search actor (`PickerSearchReq.BuildWorkspaceReplace` -> `PickerSearchEvent.WorkspaceReplaceReady`) so large workspace scans never stall TUI input or multi-client daemons and cancel cleanly on `Esc`.
 - **Pure Text/Case/Number Helpers Extracted into `typo.core` (`pkg/typo/core/text_util.blood`, `pkg/typo/server/edit_utils.blood`, `highlight.blood`, `emacs_cmds.blood`)**: moved zero-capability `ascii_lower`/`ascii_upper`, `cycle_identifier_case`, `format_signed_int_padded`, and `format_hex_u32` into `typo.core` (`caps: []`) and removed duplicated ASCII case helpers across `typo.server`.
 
 ### Fixed

@@ -1,7 +1,7 @@
 namespace typo.server
 
 priv fn is_async_picker_kind(kind: PickerKind) -> bool {
-    kind == .ProjectFiles || kind == .ProjectGrep
+    kind == .ProjectFiles || kind == .ProjectGrep || kind == .WorkspaceReplace
 }
 
 priv fn clone_vec_str(items: Vec<str>) -> Vec<str> {
@@ -271,6 +271,15 @@ pub fn Session.apply_picker_event(mut s: Session, move ev: PickerSearchEvent) ->
                 s.ui.picker = .Some(move p)
             }
             false
+        }
+        PickerSearchEvent.WorkspaceReplaceReady { req_id, plan } => {
+            if req_id != s.picker_req_id {
+                return false
+            }
+            s.picker_loading = false
+            populate_workspace_replace_picker(mut s, move plan)
+            s.rev = typo.core.Revision.next(s.rev)
+            true
         }
     }
 }
@@ -785,11 +794,11 @@ priv fn open_project_switch_picker(mut s: Session) needs { std.sys.Fs } {
     refresh_picker_disk_preview(mut s)
 }
 
-priv fn open_workspace_replace_picker(mut s: Session, pattern: str, replacement: str) needs { std.sys.Fs } {
-    let plan = build_workspace_replace_plan(s, pattern, replacement)
+priv fn populate_workspace_replace_picker(mut s: Session, move plan: WorkspaceReplacePlan) {
     if plan.files.is_empty() {
         s.ui.workspace_replace = .None
-        s.message = "No workspace matches for '${pattern}'"
+        s.ui.picker = .None
+        s.message = "No workspace matches for '${plan.pattern}'"
         return
     }
     let cands: Vec<PickerCandidate> = []
@@ -829,6 +838,38 @@ priv fn open_workspace_replace_picker(mut s: Session, pattern: str, replacement:
     }
     p.refilter()
     s.ui.picker = .Some(move p)
+}
+
+priv fn open_workspace_replace_picker(mut s: Session, pattern: str, replacement: str) needs { std.sys.Fs } {
+    cancel_active_picker_search(mut s, false)
+    if s.async_picker_enabled {
+        let rid = next_async_picker_req_id(mut s)
+        s.picker_loading = true
+        let snaps = collect_open_buffer_replace_snaps(s)
+        let hint = clone_opt_vec_str(s.cached_workspace_files)
+        s.picker_outbox.push(PickerSearchReq.BuildWorkspaceReplace {
+            req_id: rid
+            root: s.workspace_root.clone()
+            pattern: pattern.clone()
+            replacement: replacement.clone()
+            open_buffers: move snaps
+            files_hint: move hint
+            options: s.config.picker_walk_options()
+        })
+        let p = PickerState {
+            kind: .WorkspaceReplace
+            title: "Project Replace (scanning '${pattern}'… · Esc cancel)"
+            query: ""
+            candidates: []
+            filtered: []
+            selected: 0
+            scroll_offset: 0
+        }
+        s.ui.picker = .Some(move p)
+        return
+    }
+    let plan = build_workspace_replace_plan(s, pattern, replacement)
+    populate_workspace_replace_picker(mut s, move plan)
 }
 
 priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {

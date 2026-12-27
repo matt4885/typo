@@ -204,3 +204,53 @@ test "WorkspaceReplace safety: skips stale externally modified files, preserves 
         assert s.message.contains("Skipped")
     }
 }
+
+test "Async WorkspaceReplace queues non-blocking BuildWorkspaceReplace and populates preview on WorkspaceReplaceReady" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws_async/src")?
+        std.sys.write_text("/ws_async/src/a.blood", "let foo = 1\n")?
+
+        let s = Session.new()
+        s.workspace_root = "/ws_async"
+        s.async_picker_enabled = true
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("R")))
+        ws_type(mut s, "foo")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        ws_type(mut s, "bar")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+
+        match s.snapshot().picker {
+            .Some(ov) => assert ov.title.contains("scanning")
+            .None => assert false
+        }
+        let reqs = s.drain_picker_outbox()
+        assert reqs.len() == 1
+        for r in move reqs {
+            match move r {
+                PickerSearchReq.BuildWorkspaceReplace { req_id, root, pattern, replacement, open_buffers, files_hint, options } => {
+                    let plan_opt = build_workspace_replace_plan_with_cancel(
+                        root, pattern, replacement, open_buffers.view_of(), move files_hint, options,
+                    ) { false }
+                    match move plan_opt {
+                        .Some(plan) => {
+                            assert s.apply_picker_event(PickerSearchEvent.WorkspaceReplaceReady { req_id: req_id, plan: move plan })
+                        }
+                        .None => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        match s.snapshot().picker {
+            .Some(ov) => {
+                assert ov.title.contains("Project Replace Preview")
+                assert ov.total_count == 2
+            }
+            .None => assert false
+        }
+    }
+}

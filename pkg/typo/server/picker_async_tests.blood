@@ -10,6 +10,7 @@ priv fn picker_req_id_test(req: PickerSearchReq) -> u64 {
     match req {
         PickerSearchReq.IndexWorkspace { req_id, .. } => req_id
         PickerSearchReq.GrepWorkspace { req_id, .. } => req_id
+        PickerSearchReq.BuildWorkspaceReplace { req_id, .. } => req_id
         PickerSearchReq.Cancel { req_id } => req_id
         PickerSearchReq.Shutdown => 0
     }

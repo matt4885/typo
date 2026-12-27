@@ -4,6 +4,15 @@ namespace typo.server
 pub enum PickerSearchReq {
     IndexWorkspace { req_id: u64, root: str, options: PickerWalkOptions = PickerWalkOptions {} }
     GrepWorkspace { req_id: u64, root: str, query: str, files_hint: Option<Vec<str>>, options: PickerWalkOptions = PickerWalkOptions {} }
+    BuildWorkspaceReplace {
+        req_id: u64
+        root: str
+        pattern: str
+        replacement: str
+        open_buffers: Vec<OpenBufferReplaceSnap>
+        files_hint: Option<Vec<str>>
+        options: PickerWalkOptions = PickerWalkOptions {}
+    }
     Cancel { req_id: u64 }
     Shutdown
 }
@@ -12,6 +21,7 @@ pub enum PickerSearchReq {
 pub enum PickerSearchEvent {
     WorkspaceIndexed { req_id: u64, files: Vec<str> }
     GrepResults { req_id: u64, query: str, candidates: Vec<PickerCandidate> }
+    WorkspaceReplaceReady { req_id: u64, plan: WorkspaceReplacePlan }
 }
 
 @derive(Copy, Eq)
@@ -145,6 +155,7 @@ priv fn picker_req_id_of(req: PickerSearchReq) -> u64 {
     match req {
         PickerSearchReq.IndexWorkspace { req_id, .. } => req_id
         PickerSearchReq.GrepWorkspace { req_id, .. } => req_id
+        PickerSearchReq.BuildWorkspaceReplace { req_id, .. } => req_id
         PickerSearchReq.Cancel { req_id } => req_id
         PickerSearchReq.Shutdown => 0
     }
@@ -221,6 +232,32 @@ priv fn execute_picker_job(
                         req_id: req_id
                         query: move query
                         candidates: move cands
+                    })
+                }
+            }
+        }
+        PickerSearchReq.BuildWorkspaceReplace { req_id, root, pattern, replacement, open_buffers, files_hint, options } => {
+            let files_opt: Option<Vec<str>> = match move files_hint {
+                .Some(hint) => .Some(move hint)
+                .None => walk_workspace_files_cancellable_with_options(root, tok, ASYNC_MAX_WALK_FILES, options)
+            }
+            let files = match move files_opt {
+                .Some(f) => f
+                .None => return
+            }
+            let plan_opt = build_workspace_replace_plan_with_cancel(
+                root,
+                pattern,
+                replacement,
+                open_buffers.view_of(),
+                .Some(move files),
+                options,
+            ) { tok.is_cancelled() }
+            if plan_opt is .Some(plan) {
+                if !tok.is_cancelled() {
+                    let _ = done_tx.try_send(PickerSearchEvent.WorkspaceReplaceReady {
+                        req_id: req_id
+                        plan: move plan
                     })
                 }
             }

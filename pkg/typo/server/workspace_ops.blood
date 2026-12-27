@@ -156,28 +156,39 @@ priv fn replace_all_with_regex_or_literal(
     (std.text.from_utf8_lossy(out.view_of()), count, move edits)
 }
 
+pub struct OpenBufferReplaceSnap {
+    pub path: str
+    pub rev: u64
+    pub read_only: bool
+    pub text: str
+}
+
 /// Scan workspace files (respecting `.gitignore`, `picker_hidden`, `picker_ignore`, binary & size guards,
-/// and live open buffers) and build a previewed `WorkspaceReplacePlan` without mutating any file yet.
-pub fn build_workspace_replace_plan(
-    s: Session,
+/// and live open buffer snapshots) with cooperative cancellation checks and build a previewed
+/// `WorkspaceReplacePlan` without mutating any file yet.
+pub fn build_workspace_replace_plan_with_cancel(
+    workspace_root: str,
     pattern: str,
     replacement: str,
-) -> WorkspaceReplacePlan needs { std.sys.Fs } {
+    open_buffers: [OpenBufferReplaceSnap],
+    move files_hint: Option<Vec<str>>,
+    options: PickerWalkOptions,
+    is_cancelled: || -> bool,
+) -> Option<WorkspaceReplacePlan> needs { std.sys.Fs } {
+    if is_cancelled() {
+        return .None
+    }
     if pattern.is_empty() {
-        return WorkspaceReplacePlan { pattern: "", replacement: "", total_matches: 0, files: [] }
+        return .Some(WorkspaceReplacePlan { pattern: "", replacement: "", total_matches: 0, files: [] })
     }
     let compiled: Option<regex.Matcher> = try {
         .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
     } catch {
         regex.Refused { .. } => .None
     }
-    let files = match s.cached_workspace_files {
-        .Some(cached) => {
-            let copy: Vec<str> = []
-            for f in cached { copy.push(f.clone()) }
-            move copy
-        }
-        .None => walk_workspace_files_with_options(s.workspace_root, s.config.picker_walk_options())
+    let files = match move files_hint {
+        .Some(cached) => move cached
+        .None => walk_workspace_files_with_options(workspace_root, options)
     }
 
     let plan_files: Vec<WorkspaceReplaceFilePlan> = []
@@ -185,25 +196,34 @@ pub fn build_workspace_replace_plan(
     let cap = if files.len() > MAX_WORKSPACE_REPLACE_FILES { MAX_WORKSPACE_REPLACE_FILES } else { files.len() }
     let i: u64 = 0
     while i < cap {
+        if (i & 7u64) == 0 && is_cancelled() {
+            return .None
+        }
         let rel = files[i]
-        let full = if s.workspace_root == "." || s.workspace_root.is_empty() {
+        let full = if workspace_root == "." || workspace_root.is_empty() {
             rel.clone()
         } else {
-            std.path.join(s.workspace_root, rel)
+            std.path.join(workspace_root, rel)
         }
-        let open_idx: Option<u64> = match find_buffer_index_by_path(s, full) {
-            .Some(idx) => .Some(idx)
-            .None => find_buffer_index_by_path(s, rel)
+        let norm_full = normalize_file_path(full)
+        let norm_rel = normalize_file_path(rel)
+        let open_match: Option<u64> = for oi: u64 in 0..open_buffers.len() {
+            let np = normalize_file_path(open_buffers[oi].path)
+            if np == norm_full || np == norm_rel {
+                break .Some(oi)
+            }
+        } else {
+            .None
         }
         let expected_buf_rev: Option<u64> = .None
         let expected_disk_meta: Option<(u64, i64)> = .None
-        let orig_opt: Option<str> = match open_idx {
-            .Some(bidx) => {
-                if s.buffers[bidx].read_only || s.buffers[bidx].rope.byte_len() > MAX_WORKSPACE_REPLACE_FILE_BYTES {
+        let orig_opt: Option<str> = match open_match {
+            .Some(oi) => {
+                if open_buffers[oi].read_only || open_buffers[oi].text.len() > MAX_WORKSPACE_REPLACE_FILE_BYTES {
                     .None
                 } else {
-                    expected_buf_rev = .Some(s.buffers[bidx].rev.value)
-                    .Some(s.buffers[bidx].rope.to_str())
+                    expected_buf_rev = .Some(open_buffers[oi].rev)
+                    .Some(open_buffers[oi].text.clone())
                 }
             }
             .None => {
@@ -240,11 +260,56 @@ pub fn build_workspace_replace_plan(
         }
         i = i + 1
     }
-    WorkspaceReplacePlan {
+    if is_cancelled() {
+        return .None
+    }
+    .Some(WorkspaceReplacePlan {
         pattern: pattern.clone()
         replacement: replacement.clone()
         total_matches: total_matches
         files: move plan_files
+    })
+}
+
+priv fn collect_open_buffer_replace_snaps(s: Session) -> Vec<OpenBufferReplaceSnap> {
+    let snaps: Vec<OpenBufferReplaceSnap> = []
+    for b in s.buffers {
+        if b.path is .Some(p) {
+            let txt = if b.read_only || b.rope.byte_len() > MAX_WORKSPACE_REPLACE_FILE_BYTES {
+                ""
+            } else {
+                b.rope.to_str()
+            }
+            snaps.push(OpenBufferReplaceSnap {
+                path: p.clone()
+                rev: b.rev.value
+                read_only: b.read_only
+                text: move txt
+            })
+        }
+    }
+    snaps
+}
+
+/// Scan workspace files synchronously (used when `async_picker_enabled == false` / unit tests).
+pub fn build_workspace_replace_plan(
+    s: Session,
+    pattern: str,
+    replacement: str,
+) -> WorkspaceReplacePlan needs { std.sys.Fs } {
+    let snaps = collect_open_buffer_replace_snaps(s)
+    let files_hint = clone_opt_vec_str(s.cached_workspace_files)
+    let res = build_workspace_replace_plan_with_cancel(
+        s.workspace_root,
+        pattern,
+        replacement,
+        snaps.view_of(),
+        move files_hint,
+        s.config.picker_walk_options(),
+    ) { false }
+    match move res {
+        .Some(plan) => plan
+        .None => WorkspaceReplacePlan { pattern: "", replacement: "", total_matches: 0, files: [] }
     }
 }
 

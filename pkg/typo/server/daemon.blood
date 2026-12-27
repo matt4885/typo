@@ -275,6 +275,7 @@ pub fn DaemonHub.apply_picker_event(
     let target_req_id: u64 = match ev {
         PickerSearchEvent.WorkspaceIndexed { req_id, .. } => req_id
         PickerSearchEvent.GrepResults { req_id, .. } => req_id
+        PickerSearchEvent.WorkspaceReplaceReady { req_id, .. } => req_id
     }
     let owner_cid: Option<u64> = .None
     hub.clients.for_each { cid, view =>
