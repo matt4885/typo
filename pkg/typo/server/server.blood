@@ -36,6 +36,8 @@ priv enum PromptKind {
     DiredMarkRegex
     DiredConfirmDelete
     ManualTopic
+    RenameCurrentFile
+    DeleteCurrentFile
 }
 
 @derive(Copy, Eq)

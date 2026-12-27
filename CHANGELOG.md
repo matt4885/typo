@@ -5,6 +5,10 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Classic Editing & Current-File Disk Utilities (`M-z`, `M-t`, `C-x =`, `C-c C/+/-`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/edit_utils.blood`, `pkg/typo/server/power_ops.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`):
+  - Added multi-cursor, single-undo **`edit.zap-to-char` (`M-z`)**, **`edit.transpose-words` (`M-t`)**, **`edit.cycle-case` (`C-c C`, cycling `snake_case` → `camelCase` → `PascalCase` → `kebab-case` → `SCREAMING_SNAKE`)**, **`edit.increment-number` / `edit.decrement-number` (`C-c +` / `C-c -`, preserving zero-padding and supporting `C-u N` steps)**, and **`edit.sequence-numbers`** across multi-cursors.
+  - Added **`help.what-cursor-position` (`C-x =`)** to inspect Unicode codepoint (`U+XXXX`), UTF-8 byte length/hex, display width, position, and syntax tone at cursor.
+  - Added current-file utilities: **`file.rename-current`** (renaming on disk with live open-buffer & LSP sync), **`file.delete-current`** (confirmed disk delete + buffer close), and **`file.copy-path` / `file.copy-path-absolute` / `file.copy-path-line`** (copying to kill ring & OSC 52 system clipboard).
 - **Universal & Numeric Prefix Arguments (`C-u`, `M-0..9`, `M--`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/commands.blood`):
   - Added Emacs-style `editor.universal-argument` (`C-u` = 4, `C-u C-u` = 16, `C-u N`, `C-u N C-u <digit>`, `M-0..9`, and negative `M--` / `C-u - N`) to repeat motions, edits, kills, macro replays (`C-u 5 C-x e`), pane resizing, and atomic repeated character insertion (`C-u 80 -`).
 - **Recent Files Picker (`C-x p o` / `file.recent` / `M-x recentf`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/memory.blood`, `pkg/typo/server/picker.blood`, `pkg/typo/server/session/`):

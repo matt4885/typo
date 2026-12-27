@@ -449,6 +449,42 @@ priv fn dispatch_workspace_ui_command(
     } else if name == "help.manual" {
         open_manual_prompt(mut s)
         return .Done
+    } else if name == "help.what-cursor-position" {
+        run_what_cursor_position(mut s)
+        return .Done
+    } else if name == "file.rename-current" {
+        open_rename_current_file_prompt(mut s)
+        return .Done
+    } else if name == "file.delete-current" {
+        open_delete_current_file_prompt(mut s)
+        return .Done
+    } else if name == "file.copy-path" {
+        run_copy_current_file_path(mut s, .Relative)
+        return .Done
+    } else if name == "file.copy-path-absolute" {
+        run_copy_current_file_path(mut s, .Absolute)
+        return .Done
+    } else if name == "file.copy-path-line" {
+        run_copy_current_file_path(mut s, .RelativeLine)
+        return .Done
+    } else if name == "edit.zap-to-char" {
+        start_pending_op(mut s, .ZapToChar)
+        return .Done
+    } else if name == "edit.transpose-words" {
+        run_transpose_words(mut s)
+        return .Done
+    } else if name == "edit.cycle-case" {
+        run_cycle_identifier_case(mut s)
+        return .Done
+    } else if name == "edit.increment-number" {
+        run_adjust_numbers(mut s, 1)
+        return .Done
+    } else if name == "edit.decrement-number" {
+        run_adjust_numbers(mut s, -1)
+        return .Done
+    } else if name == "edit.sequence-numbers" {
+        run_sequence_numbers(mut s)
+        return .Done
     } else if name == "window.find-file-other-window" {
         open_ido_find_file_picker(mut s, .Some(.Vertical))
         return .Done
@@ -1429,6 +1465,10 @@ priv fn is_repeatable_command(name: str) -> bool {
         || name == "edit.dedent-region"
         || name == "edit.join-line"
         || name == "edit.transpose-chars"
+        || name == "edit.transpose-words"
+        || name == "edit.cycle-case"
+        || name == "edit.increment-number"
+        || name == "edit.decrement-number"
         || name == "edit.downcase-word"
         || name == "edit.upcase-word"
         || name == "edit.capitalize-word"
@@ -1486,6 +1526,8 @@ priv fn opposite_directional_command(name: str) -> str {
     else if name == "lsp.prev-diagnostic" { "lsp.next-diagnostic" }
     else if name == "compile.next-error" { "compile.prev-error" }
     else if name == "compile.prev-error" { "compile.next-error" }
+    else if name == "edit.increment-number" { "edit.decrement-number" }
+    else if name == "edit.decrement-number" { "edit.increment-number" }
     else { name.clone() }
 }
 
@@ -1500,6 +1542,14 @@ priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
         let signed_count = effective_prefix_count(pa)
         if signed_count == 0 {
             s.message = ""
+            return
+        }
+        if name == "edit.increment-number" {
+            run_adjust_numbers(mut s, signed_count)
+            return
+        }
+        if name == "edit.decrement-number" {
+            run_adjust_numbers(mut s, -signed_count)
             return
         }
         let eff_name = if signed_count < 0 { opposite_directional_command(name) } else { name.clone() }

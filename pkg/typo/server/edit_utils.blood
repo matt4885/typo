@@ -1,0 +1,892 @@
+namespace typo.server
+
+priv const MAX_ZAP_SCAN_BYTES: u64 = 65536
+
+// ============================================================================
+// Zap to Char (M-z)
+// ============================================================================
+
+/// Kill from each cursor forward through the next occurrence of `ch` (multi-cursor, single undo).
+pub fn apply_zap_to_char(mut s: Session, ch: u32) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let needle = std.text.from_scalar(ch)
+    if needle.is_empty() {
+        return
+    }
+    let bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+    let total = s.buffers[bidx].rope.byte_len()
+
+    let edits: Vec<(u64, u64, str)> = []
+    let killed_slots: Vec<str> = []
+    let found_any = false
+    for sel in sels.items {
+        let start = sel.head
+        if start >= total {
+            continue
+        }
+        let scan_end = if start + MAX_ZAP_SCAN_BYTES < total {
+            s.buffers[bidx].rope.ceil_char_boundary(start + MAX_ZAP_SCAN_BYTES)
+        } else {
+            total
+        }
+        let window = s.buffers[bidx].rope.slice(start, scan_end) ?? ""
+        let pos_opt: Option<u64> = try {
+            .Some(std.text.find_from(window, needle, 0)?)
+        } catch {
+            NotFound => .None
+        }
+        if pos_opt is .Some(rel) {
+            let end_byte = start + rel + needle.len()
+            let killed = s.buffers[bidx].rope.slice(start, end_byte) ?? ""
+            killed_slots.push(move killed)
+            edits.push((start, end_byte, ""))
+            found_any = true
+        }
+    }
+
+    if !found_any {
+        s.message = "Zap to char: '${needle}' not found ahead"
+        return
+    }
+
+    // Deduplicate overlapping ranges before applying ChangeSet
+    let clean: Vec<typo.core.Edit> = []
+    let prev_end: u64 = 0
+    for e in move edits {
+        if e.0 >= prev_end {
+            prev_end = e.1
+            clean.push(typo.core.Edit { start: e.0, end: e.1, inserted: move e.2 })
+        }
+    }
+
+    let cs = typo.core.ChangeSet { edits: move clean }
+    let mapped_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        let m = cs.map_offset(sel.head, false)
+        mapped_items.push(typo.core.Selection.caret(m))
+    }
+    let after = typo.core.Selections.normalize(move mapped_items, sels.primary)
+    if s.buffers[bidx].try_apply_edit(move cs, sels, after.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move after
+        if !killed_slots.is_empty() {
+            if s.config.clipboard_sync {
+                s.ui.pending_clipboard = .Some(std.text.join(killed_slots, "\n"))
+            }
+            s.kill_ring.push(move killed_slots, false)
+        }
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = "Zapped through '${needle}'"
+    }
+}
+
+// ============================================================================
+// Transpose Words (M-t)
+// ============================================================================
+
+priv fn is_ascii_ident_word_byte(b: u8) -> bool {
+    typo.core.is_word_byte(b)
+}
+
+priv fn find_word_ranges_for_transpose(rope: typo.core.Rope, pos: u64) -> Option<(u64, u64, u64, u64)> {
+    let total = rope.byte_len()
+    if total == 0 {
+        return .None
+    }
+    let clamped = if pos > total { total } else { pos }
+    let raw_lo = if clamped > 8192 { clamped - 8192 } else { 0 }
+    let raw_hi = if clamped + 8192 < total { clamped + 8192 } else { total }
+    let win_lo = rope.floor_char_boundary(raw_lo)
+    let win_hi = rope.ceil_char_boundary(raw_hi)
+    let txt = rope.slice(win_lo, win_hi) ?? ""
+    let n = txt.len()
+    if n == 0 {
+        return .None
+    }
+    let rel = if clamped >= win_lo { clamped - win_lo } else { 0 }
+
+    // Collect all word spans (start, end) within the local window
+    let words: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < n {
+        if is_ascii_ident_word_byte(txt.byte(i)) {
+            let ws = i
+            while i < n && is_ascii_ident_word_byte(txt.byte(i)) {
+                i = i + 1
+            }
+            words.push((ws, i))
+        } else {
+            i = i + 1
+        }
+    }
+    if words.len() < 2 {
+        return .None
+    }
+
+    // Choose the pair (w1, w2) straddling or surrounding `rel`:
+    // - If cursor is inside word k (k + 1 < len): swap (k, k+1)
+    // - If cursor is between word k and k+1: swap (k, k+1)
+    // - If cursor is at/after the last word: swap (len-2, len-1)
+    // - If cursor is before the first word: swap (0, 1)
+    let pair_idx: u64 = 0
+    let k: u64 = 0
+    while k < words.len() {
+        let (ws, we) = words[k]
+        if rel < ws {
+            pair_idx = if k == 0 { 0 } else { k - 1 }
+            break
+        }
+        if rel <= we {
+            pair_idx = if k + 1 < words.len() { k } else { words.len() - 2 }
+            break
+        }
+        pair_idx = if k + 1 < words.len() { k } else { words.len() - 2 }
+        k = k + 1
+    }
+
+    let (w1s, w1e) = words[pair_idx]
+    let (w2s, w2e) = words[pair_idx + 1]
+    .Some((win_lo + w1s, win_lo + w1e, win_lo + w2s, win_lo + w2e))
+}
+
+/// Swap the two words around each cursor (multi-cursor, single undoable edit).
+pub fn run_transpose_words(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+
+    let edits: Vec<typo.core.Edit> = []
+    let new_heads: Vec<u64> = []
+    let prev_end: u64 = 0
+    for sel in sels.items {
+        if find_word_ranges_for_transpose(s.buffers[bidx].rope, sel.head) is .Some((w1s, w1e, w2s, w2e)) {
+            if w1s >= prev_end {
+                let w1 = s.buffers[bidx].rope.slice(w1s, w1e) ?? ""
+                let sep = s.buffers[bidx].rope.slice(w1e, w2s) ?? ""
+                let w2 = s.buffers[bidx].rope.slice(w2s, w2e) ?? ""
+                let rep = "${w2}${sep}${w1}"
+                edits.push(typo.core.Edit { start: w1s, end: w2e, inserted: move rep })
+                new_heads.push(w2e)
+                prev_end = w2e
+            } else {
+                new_heads.push(sel.head)
+            }
+        } else {
+            new_heads.push(sel.head)
+        }
+    }
+
+    if edits.is_empty() {
+        s.message = "Not enough words to transpose"
+        return
+    }
+
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let next_items: Vec<typo.core.Selection> = []
+    for h in new_heads {
+        next_items.push(typo.core.Selection.caret(cs.map_offset(h, true)))
+    }
+    let after = typo.core.Selections.normalize(move next_items, sels.primary)
+    if s.buffers[bidx].try_apply_edit(move cs, sels, after.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+    }
+}
+
+// ============================================================================
+// What Cursor Position (C-x =)
+// ============================================================================
+
+priv fn hex_digit_char(n: u32) -> str {
+    let d = n & 15u32
+    if d < 10u32 {
+        std.text.from_scalar(48u32 + d)
+    } else {
+        std.text.from_scalar(55u32 + d)
+    }
+}
+
+priv fn format_hex_u32(val: u32, min_digits: u64) -> str {
+    let digits: Vec<str> = []
+    let v = val
+    loop {
+        digits.push(hex_digit_char(v))
+        v = v / 16u32
+        if v == 0u32 && digits.len() >= min_digits {
+            break
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    let i = digits.len()
+    while i > 0 {
+        i = i - 1
+        out.push_str(digits[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn tone_display_name(tone: typo.proto.SyntaxTone) -> str {
+    match tone {
+        typo.proto.SyntaxTone.Plain => "Plain"
+        typo.proto.SyntaxTone.Keyword => "Keyword"
+        typo.proto.SyntaxTone.StringLit => "String"
+        typo.proto.SyntaxTone.Comment => "Comment"
+        typo.proto.SyntaxTone.Number => "Number"
+        typo.proto.SyntaxTone.Type => "Type"
+        typo.proto.SyntaxTone.Function => "Function"
+        typo.proto.SyntaxTone.Property => "Property"
+        typo.proto.SyntaxTone.Parameter => "Parameter"
+        typo.proto.SyntaxTone.Constant => "Constant"
+        typo.proto.SyntaxTone.Operator => "Operator"
+        typo.proto.SyntaxTone.Punctuation => "Punctuation"
+        typo.proto.SyntaxTone.Addition => "Addition"
+        typo.proto.SyntaxTone.Deletion => "Deletion"
+        typo.proto.SyntaxTone.Info => "Info"
+        typo.proto.SyntaxTone.Heading => "Heading"
+        typo.proto.SyntaxTone.Emphasis => "Emphasis"
+    }
+}
+
+/// Inspect character, Unicode codepoint, UTF-8 bytes, display width, position, and syntax tone at cursor (`C-x =`).
+pub fn run_what_cursor_position(mut s: Session) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let total = s.buffers[bidx].rope.byte_len()
+    let line = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+    let ls = s.buffers[bidx].rope.line_to_byte(line) ?? 0
+    let le = s.buffers[bidx].rope.line_end_byte(line) ?? ls
+    let tw = s.buffer_config(bidx).tab_width
+    let col = s.buffers[bidx].rope.byte_to_display_col(head, tw)
+    let pct: u64 = if total == 0 { 100 } else { (head * 100) / total }
+
+    if head >= total {
+        s.message = "Point: EOF · byte ${head}/${total} (${pct}%) · line ${line + 1}:${col + 1}"
+        return
+    }
+
+    let next_g = s.buffers[bidx].rope.next_grapheme_boundary(head)
+    let g_end = if next_g > head { next_g } else { s.buffers[bidx].rope.next_char_boundary(head) }
+    let grapheme = s.buffers[bidx].rope.slice(head, g_end) ?? ""
+
+    let first_sc: u32 = 0u32
+    for c in grapheme.chars() {
+        let sc: u32 = c
+        first_sc = sc
+        break
+    }
+    let hex_bytes = std.bytes.Bytes.new()
+    let bi: u64 = 0
+    while bi < grapheme.len() {
+        if bi > 0 { hex_bytes.push_str(" ") }
+        hex_bytes.push_str(format_hex_u32(grapheme.byte(bi).to_u32(), 2))
+        bi = bi + 1
+    }
+    let hex_str = std.text.from_utf8_lossy(hex_bytes.view_of())
+    let display_ch = if first_sc == 10u32 {
+        "\\n"
+    } else if first_sc == 13u32 {
+        "\\r"
+    } else if first_sc == 9u32 {
+        "\\t"
+    } else if first_sc == 32u32 {
+        "Space"
+    } else {
+        "'${grapheme}'"
+    }
+    let u_hex = format_hex_u32(first_sc, 4)
+
+    // Detect syntax tone at cursor column on this line
+    let line_str = s.buffers[bidx].rope.slice(ls, le) ?? ""
+    let rel_byte = if head >= ls { head - ls } else { 0 }
+    let hl = LineHighlighter.new(s.buffer_lang(bidx))
+    let tones: Vec<ToneSpan> = []
+    hl.step_line(line_str, true, mut tones)
+    let tone = typo.proto.SyntaxTone.Plain
+    for sp in tones {
+        if rel_byte >= sp.start && rel_byte < sp.end {
+            tone = sp.tone
+            break
+        }
+    }
+    let tone_lbl = tone_display_name(tone)
+    let g_width = std.text.grapheme_width(grapheme)
+    s.message = "Char: ${display_ch} (U+${u_hex}, ${grapheme.len()}B [${hex_str}], w:${g_width}) · ${head}/${total} (${pct}%) · L${line + 1}:${col + 1} · ${tone_lbl}"
+}
+
+// ============================================================================
+// Identifier Case Cycling (snake_case -> camelCase -> PascalCase -> kebab-case -> SCREAMING_SNAKE)
+// ============================================================================
+
+priv fn is_ascii_upper_b(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
+priv fn is_ascii_lower_b(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+
+priv fn split_identifier_parts(ident: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let n = ident.len()
+    let i: u64 = 0
+    while i < n {
+        let b = ident.byte(i)
+        if b == 95u8 || b == 45u8 || b == 32u8 {
+            if !cur.is_empty() {
+                parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
+                cur.clear()
+            }
+            i = i + 1
+            continue
+        }
+        let prev_is_lower = i > 0 && is_ascii_lower_b(ident.byte(i - 1))
+        let prev_is_digit = i > 0 && typo.core.is_ascii_digit_byte(ident.byte(i - 1))
+        let next_is_lower = i + 1 < n && is_ascii_lower_b(ident.byte(i + 1))
+        let prev_is_upper = i > 0 && is_ascii_upper_b(ident.byte(i - 1))
+        if is_ascii_upper_b(b) && !cur.is_empty() && (prev_is_lower || prev_is_digit || (prev_is_upper && next_is_lower)) {
+            parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
+            cur.clear()
+        }
+        cur.push_byte(b)
+        i = i + 1
+    }
+    if !cur.is_empty() {
+        parts.push(ascii_lower(std.text.from_utf8_lossy(cur.view_of())))
+    }
+    parts
+}
+
+priv fn capitalize_ascii_part(s: str) -> str {
+    if s.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b0 = s.byte(0)
+    if is_ascii_lower_b(b0) {
+        out.push_byte(b0 - 32u8)
+    } else {
+        out.push_byte(b0)
+    }
+    let i: u64 = 1
+    while i < s.len() {
+        out.push_byte(s.byte(i))
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ascii_upper_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_ascii_lower_b(b) {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Cycle an identifier through `snake_case -> camelCase -> PascalCase -> kebab-case -> SCREAMING_SNAKE_CASE`.
+pub fn cycle_identifier_case_text(ident: str) -> str {
+    let parts = split_identifier_parts(ident)
+    if parts.is_empty() {
+        return ident.clone()
+    }
+    let snake = std.text.join(parts, "_")
+    let kebab = std.text.join(parts, "-")
+    let screaming = ascii_upper_str(snake)
+
+    let camel_b = std.bytes.Bytes.new()
+    let pascal_b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < parts.len() {
+        let cap = capitalize_ascii_part(parts[i])
+        if i == 0 {
+            camel_b.push_str(parts[i])
+        } else {
+            camel_b.push_str(cap)
+        }
+        pascal_b.push_str(cap)
+        i = i + 1
+    }
+    let camel = std.text.from_utf8_lossy(camel_b.view_of())
+    let pascal = std.text.from_utf8_lossy(pascal_b.view_of())
+
+    if parts.len() == 1 {
+        // Single word cycles: lower -> Capitalized -> UPPER -> lower
+        if ident == snake {
+            return pascal
+        } else if ident == pascal {
+            return screaming
+        } else {
+            return snake
+        }
+    }
+
+    if ident == snake {
+        camel
+    } else if ident == camel {
+        pascal
+    } else if ident == pascal {
+        kebab
+    } else if ident == kebab {
+        screaming
+    } else {
+        snake
+    }
+}
+
+priv fn is_ident_case_byte(b: u8) -> bool {
+    typo.core.is_ascii_alnum_byte(b) || b == 95u8 || b == 45u8
+}
+
+priv fn ident_bounds_at(rope: typo.core.Rope, pos: u64) -> Option<(u64, u64)> {
+    let line = rope.byte_to_line(pos) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    if le <= ls {
+        return .None
+    }
+    let txt = rope.slice(ls, le) ?? ""
+    let n = txt.len()
+    let rel = if pos >= ls && pos <= le { pos - ls } else { 0 }
+    let probe = if rel >= n && n > 0 { n - 1 } else { rel }
+    if probe < n && !is_ident_case_byte(txt.byte(probe)) {
+        if probe > 0 && is_ident_case_byte(txt.byte(probe - 1)) {
+            probe = probe - 1
+        } else {
+            return .None
+        }
+    }
+    let lo = probe
+    while lo > 0 && is_ident_case_byte(txt.byte(lo - 1)) {
+        lo = lo - 1
+    }
+    let hi = probe
+    while hi < n && is_ident_case_byte(txt.byte(hi)) {
+        hi = hi + 1
+    }
+    if hi > lo { .Some((ls + lo, ls + hi)) } else { .None }
+}
+
+/// Cycle identifier case across all active selections or identifiers under cursor(s).
+pub fn run_cycle_identifier_case(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+
+    let edits: Vec<typo.core.Edit> = []
+    let prev_end: u64 = 0
+    for sel in sels.items {
+        let range_opt: Option<(u64, u64)> = if sel.active && sel.start() < sel.end() {
+            .Some((sel.start(), sel.end()))
+        } else {
+            ident_bounds_at(s.buffers[bidx].rope, sel.head)
+        }
+        if range_opt is .Some((lo, hi)) {
+            if lo >= prev_end && hi > lo {
+                let raw = s.buffers[bidx].rope.slice(lo, hi) ?? ""
+                let next = cycle_identifier_case_text(raw)
+                edits.push(typo.core.Edit { start: lo, end: hi, inserted: move next })
+                prev_end = hi
+            }
+        }
+    }
+    if edits.is_empty() {
+        s.message = "No identifier at cursor"
+        return
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let next_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        if sel.active && sel.start() < sel.end() {
+            let na = cs.map_offset(sel.anchor, false)
+            let nh = cs.map_offset(sel.head, true)
+            next_items.push(typo.core.Selection { anchor: na, head: nh, active: true, sticky_col: 0 })
+        } else {
+            next_items.push(typo.core.Selection.caret(cs.map_offset(sel.head, false)))
+        }
+    }
+    let after = typo.core.Selections.normalize(move next_items, sels.primary)
+    if s.buffers[bidx].try_apply_edit(move cs, sels, after.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+    }
+}
+
+// ============================================================================
+// Multi-Cursor Number Increment / Decrement / Sequence
+// ============================================================================
+
+priv fn find_signed_int_on_line(rope: typo.core.Rope, pos: u64) -> Option<(u64, u64, i64, u64)> {
+    let line = rope.byte_to_line(pos) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    if le <= ls {
+        return .None
+    }
+    let txt = rope.slice(ls, le) ?? ""
+    let n = txt.len()
+    let rel = if pos >= ls && pos <= le { pos - ls } else { 0 }
+
+    // Find all signed integer spans on this line; pick the one containing `rel`, or the first one at/after `rel`
+    let i: u64 = 0
+    let fallback: Option<(u64, u64, i64, u64)> = .None
+    while i < n {
+        let neg = false
+        let start = i
+        if txt.byte(i) == 45u8 && i + 1 < n && typo.core.is_ascii_digit_byte(txt.byte(i + 1)) {
+            let prev_ok = i == 0 || !typo.core.is_ascii_alnum_byte(txt.byte(i - 1))
+            if prev_ok {
+                neg = true
+                i = i + 1
+            }
+        }
+        if typo.core.is_ascii_digit_byte(txt.byte(i)) {
+            let d_start = i
+            let mag: i64 = 0
+            let overflow = false
+            while i < n && typo.core.is_ascii_digit_byte(txt.byte(i)) {
+                if mag > 1000000000000000i64 {
+                    overflow = true
+                } else {
+                    mag = mag * 10i64 + (txt.byte(i) - 48u8).to_i64()
+                }
+                i = i + 1
+            }
+            if !overflow {
+                let d_len = i - d_start
+                let pad_w = if d_len > 1 && txt.byte(d_start) == 48u8 { d_len } else { 0u64 }
+                let val = if neg { -mag } else { mag }
+                let span = (ls + start, ls + i, val, pad_w)
+                if rel >= start && rel <= i {
+                    return .Some(span)
+                }
+                if start >= rel && fallback.is_none() {
+                    fallback = .Some(span)
+                }
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    fallback
+}
+
+priv fn format_signed_int_padded(val: i64, pad_width: u64) -> str {
+    let neg = val < 0
+    let abs_u: u64 = if neg { (-val).to_u64() } else { val.to_u64() }
+    let digits = "${abs_u}"
+    let padded = if pad_width > digits.len() {
+        let zeros = std.text.repeat("0", pad_width - digits.len())
+        "${zeros}${digits}"
+    } else {
+        move digits
+    }
+    if neg { "-${padded}" } else { padded }
+}
+
+/// Increment or decrement the integer under/after each cursor by `delta`.
+pub fn run_adjust_numbers(mut s: Session, delta: i64) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+
+    let edits: Vec<typo.core.Edit> = []
+    let prev_end: u64 = 0
+    for sel in sels.items {
+        if find_signed_int_on_line(s.buffers[bidx].rope, sel.head) is .Some((lo, hi, val, pad_w)) {
+            if lo >= prev_end {
+                let rep = format_signed_int_padded(val + delta, pad_w)
+                edits.push(typo.core.Edit { start: lo, end: hi, inserted: move rep })
+                prev_end = hi
+            }
+        }
+    }
+    if edits.is_empty() {
+        s.message = "No number found on line"
+        return
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let next_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        next_items.push(typo.core.Selection.caret(cs.map_offset(sel.head, false)))
+    }
+    let after = typo.core.Selections.normalize(move next_items, sels.primary)
+    if s.buffers[bidx].try_apply_edit(move cs, sels, after.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+    }
+}
+
+/// Number cursors sequentially (`start, start+1, start+2, ...`).
+/// If the first cursor sits on a number, starts at that number and replaces each cursor's number
+/// (or selection); otherwise inserts `1, 2, 3, ...` at each cursor.
+pub fn run_sequence_numbers(mut s: Session) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].read_only {
+        s.message = "Buffer is read-only"
+        return
+    }
+    let bid = s.buffers[bidx].id
+    let active_pid = s.layout.active
+    let sels = s.layout.panes[pidx].selections.clone_sels()
+
+    let (start_val, base_pad, replace_nums) = if !sels.items.is_empty() {
+        let first_sel = sels.items[0]
+        if first_sel.active && first_sel.start() < first_sel.end() {
+            let txt = (s.buffers[bidx].rope.slice(first_sel.start(), first_sel.end()) ?? "").trim()
+            let parsed: Option<i64> = try { .Some(std.num.parse_i64(txt)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+            match parsed {
+                .Some(v) => (v, 0u64, false)
+                .None => (1i64, 0u64, false)
+            }
+        } else {
+            match find_signed_int_on_line(s.buffers[bidx].rope, first_sel.head) {
+                .Some((lo, hi, v, pad_w)) => {
+                    if first_sel.head >= lo && first_sel.head <= hi {
+                        (v, pad_w, true)
+                    } else {
+                        (1i64, 0u64, false)
+                    }
+                }
+                .None => (1i64, 0u64, false)
+            }
+        }
+    } else {
+        (1i64, 0u64, false)
+    }
+
+    let edits: Vec<typo.core.Edit> = []
+    let prev_end: u64 = 0
+    let idx: u64 = 0
+    for sel in sels.items {
+        let cur_val = start_val + idx.to_i64()
+        let rep = format_signed_int_padded(cur_val, base_pad)
+        if sel.active && sel.start() < sel.end() {
+            if sel.start() >= prev_end {
+                edits.push(typo.core.Edit { start: sel.start(), end: sel.end(), inserted: move rep })
+                prev_end = sel.end()
+            }
+        } else if replace_nums {
+            match find_signed_int_on_line(s.buffers[bidx].rope, sel.head) {
+                .Some((lo, hi, _, pad_w)) => {
+                    if lo >= prev_end && sel.head >= lo && sel.head <= hi {
+                        let rep_p = format_signed_int_padded(cur_val, if pad_w > 0 { pad_w } else { base_pad })
+                        edits.push(typo.core.Edit { start: lo, end: hi, inserted: move rep_p })
+                        prev_end = hi
+                    } else if sel.head >= prev_end {
+                        edits.push(typo.core.Edit { start: sel.head, end: sel.head, inserted: move rep })
+                        prev_end = sel.head
+                    }
+                }
+                .None => {
+                    if sel.head >= prev_end {
+                        edits.push(typo.core.Edit { start: sel.head, end: sel.head, inserted: move rep })
+                        prev_end = sel.head
+                    }
+                }
+            }
+        } else if sel.head >= prev_end {
+            edits.push(typo.core.Edit { start: sel.head, end: sel.head, inserted: move rep })
+            prev_end = sel.head
+        }
+        idx = idx + 1
+    }
+
+    if edits.is_empty() {
+        return
+    }
+    let cs = typo.core.ChangeSet { edits: move edits }
+    let next_items: Vec<typo.core.Selection> = []
+    for sel in sels.items {
+        next_items.push(typo.core.Selection.caret(cs.map_offset(sel.head, true)))
+    }
+    let after = typo.core.Selections.normalize(move next_items, sels.primary)
+    if s.buffers[bidx].try_apply_edit(move cs, sels, after.clone_sels(), .Command) {
+        s.layout.panes[pidx].selections = move after
+        clamp_sibling_panes(mut s, bid, active_pid)
+        mark_buffer_mutated(mut s, bidx)
+        ensure_cursor_visible(mut s)
+        s.message = "Sequenced ${sels.items.len()} cursor(s)"
+    }
+}
+
+// ============================================================================
+// Current-File Disk Utilities (rename, delete, copy path)
+// ============================================================================
+
+pub fn open_rename_current_file_prompt(mut s: Session) {
+    let bidx = s.active_buffer_index()
+    let cur_path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer is not backed by a file on disk"
+            return
+        }
+    }
+    let display = display_dir_label(cur_path, s.workspace_root)
+    let cur = display.len()
+    s.ui.prompt = .Some(PromptState {
+        kind: .RenameCurrentFile
+        label: "Rename file to: "
+        input: move display
+        cursor: cur
+    })
+}
+
+pub fn execute_rename_current_file(mut s: Session, raw_target: str) needs { std.sys.Fs } {
+    let trimmed = raw_target.trim()
+    if trimmed.is_empty() {
+        s.message = "Rename cancelled"
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let old_path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer is not backed by a file on disk"
+            return
+        }
+    }
+    let new_path = if trimmed.starts_with("~/") || trimmed == "~" || trimmed.starts_with("/") {
+        expand_compile_dir(trimmed, s.workspace_root, s.home_dir)
+    } else if s.workspace_root.is_empty() || s.workspace_root == "." {
+        std.path.normalize(trimmed)
+    } else {
+        std.path.normalize(dired_join_child(s.workspace_root, trimmed))
+    }
+    if new_path == old_path {
+        s.message = "Rename unchanged"
+        return
+    }
+    if std.sys.Fs.exists(new_path) ?? false {
+        s.message = "Target already exists: ${new_path}"
+        return
+    }
+    let _ = ensure_parent_dir_exists(new_path)
+    if try_rename_path(old_path, new_path) {
+        sync_open_buffers_after_rename(mut s, old_path, new_path)
+        log_message(mut s, "Renamed to ${display_dir_label(new_path, s.workspace_root)}")
+    } else {
+        s.message = "Failed to rename ${old_path} -> ${new_path}"
+    }
+}
+
+pub fn open_delete_current_file_prompt(mut s: Session) {
+    let bidx = s.active_buffer_index()
+    if s.buffers[bidx].path.is_none() {
+        s.message = "Active buffer is not backed by a file on disk"
+        return
+    }
+    let name = s.buffers[bidx].name.clone()
+    s.ui.prompt = .Some(PromptState {
+        kind: .DeleteCurrentFile
+        label: "Delete '${name}' from disk? (y/n): "
+        input: ""
+        cursor: 0
+    })
+}
+
+pub fn execute_delete_current_file(mut s: Session, answer: str) needs { std.sys.Fs } {
+    let norm = ascii_lower(answer.trim())
+    if norm != "y" && norm != "yes" {
+        s.message = "Delete cancelled"
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let removed = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !removed {
+        s.message = "Failed to delete ${path}"
+        return
+    }
+    s.cached_workspace_files = .None
+    // Force-kill buffer cleanly even if dirty
+    s.ui.confirm_kill_pending = true
+    if s.buffers.len() > 2 {
+        kill_current_buffer(mut s)
+    } else {
+        dismiss_readonly_special_buffer(mut s, bidx)
+    }
+    log_message(mut s, "Deleted ${path}")
+}
+
+@derive(Copy, Eq)
+pub enum CopyPathMode {
+    Relative
+    Absolute
+    RelativeLine
+}
+
+/// Copy the current file's path (`Relative`, `Absolute`, or `RelativeLine`) to kill ring & system clipboard.
+pub fn run_copy_current_file_path(mut s: Session, mode: CopyPathMode) {
+    let bidx = s.active_buffer_index()
+    let raw_path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer has no file path"
+            return
+        }
+    }
+    let text = match mode {
+        CopyPathMode.Absolute => std.path.normalize(raw_path)
+        CopyPathMode.Relative => display_dir_label(raw_path, s.workspace_root)
+        CopyPathMode.RelativeLine => {
+            let base = display_dir_label(raw_path, s.workspace_root)
+            let pidx = s.layout.active_index()
+            let head = s.layout.panes[pidx].selections.primary_sel().head
+            let line1 = (s.buffers[bidx].rope.byte_to_line(head) ?? 0) + 1
+            "${base}:${line1}"
+        }
+    }
+    let slots: Vec<str> = []
+    slots.push(text.clone())
+    s.kill_ring.push(move slots, false)
+    if s.config.clipboard_sync {
+        s.ui.pending_clipboard = .Some(text.clone())
+    }
+    s.message = "Copied: ${text}"
+}

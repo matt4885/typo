@@ -46,6 +46,12 @@ pub fn resolve_command_alias(name: str) -> str {
         "project.grep"
     } else if name == "recentf" {
         "file.recent"
+    } else if name == "zap-to-char" {
+        "edit.zap-to-char"
+    } else if name == "transpose-words" {
+        "edit.transpose-words"
+    } else if name == "what-cursor-position" {
+        "help.what-cursor-position"
     } else {
         name.clone()
     }
@@ -63,6 +69,11 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "file.save", title: "Save buffer", doc: "Write the current buffer to disk", category: "File" })
     out.push(CommandInfo { name: "file.save-as", title: "Save buffer as...", doc: "Write the current buffer to a new file path", category: "File" })
     out.push(CommandInfo { name: "file.save-all", title: "Save all buffers", doc: "Write every modified file buffer to disk", category: "File" })
+    out.push(CommandInfo { name: "file.rename-current", title: "Rename current file", doc: "Rename or move the active buffer's file on disk and update buffer and LSP paths", category: "File" })
+    out.push(CommandInfo { name: "file.delete-current", title: "Delete current file", doc: "Delete the active buffer's file from disk (with confirmation) and close its buffer", category: "File" })
+    out.push(CommandInfo { name: "file.copy-path", title: "Copy relative file path", doc: "Copy the active file's workspace-relative path to kill ring and system clipboard", category: "File" })
+    out.push(CommandInfo { name: "file.copy-path-absolute", title: "Copy absolute file path", doc: "Copy the active file's absolute path to kill ring and system clipboard", category: "File" })
+    out.push(CommandInfo { name: "file.copy-path-line", title: "Copy file path:line", doc: "Copy the active file's relative path with current line number (path:line) to clipboard", category: "File" })
     out.push(CommandInfo { name: "project.find-file", title: "Find project file", doc: "Fuzzy-find any file in the workspace with preview", category: "Project" })
     out.push(CommandInfo { name: "project.grep", title: "Project grep", doc: "Search across workspace files with live preview", category: "Project" })
     out.push(CommandInfo { name: "project.replace", title: "Project search & replace", doc: "Search and replace regex/text across workspace files with live unified diff previews", category: "Project" })
@@ -214,6 +225,12 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "edit.upcase-word", title: "Upcase word / region", doc: "Convert active region or word at point to uppercase", category: "Edit" })
     out.push(CommandInfo { name: "edit.capitalize-word", title: "Capitalize word / region", doc: "Capitalize active region or word at point", category: "Edit" })
     out.push(CommandInfo { name: "edit.transpose-chars", title: "Transpose characters", doc: "Swap the two graphemes around point", category: "Edit" })
+    out.push(CommandInfo { name: "edit.transpose-words", title: "Transpose words", doc: "Swap the two words around each cursor", category: "Edit" })
+    out.push(CommandInfo { name: "edit.zap-to-char", title: "Zap to character", doc: "Kill forward from cursor(s) through the next typed character into the kill ring", category: "Edit" })
+    out.push(CommandInfo { name: "edit.cycle-case", title: "Cycle identifier case", doc: "Cycle identifier(s) through snake_case, camelCase, PascalCase, kebab-case, and SCREAMING_SNAKE", category: "Edit" })
+    out.push(CommandInfo { name: "edit.increment-number", title: "Increment number", doc: "Increment the integer under or after each cursor (supports C-u N step)", category: "Edit" })
+    out.push(CommandInfo { name: "edit.decrement-number", title: "Decrement number", doc: "Decrement the integer under or after each cursor (supports C-u N step)", category: "Edit" })
+    out.push(CommandInfo { name: "edit.sequence-numbers", title: "Sequence numbers across cursors", doc: "Number multi-cursor selections sequentially (start, start+1, start+2, ...)", category: "Edit" })
     out.push(CommandInfo { name: "edit.open-line", title: "Open line", doc: "Insert a newline after point without moving the cursor", category: "Edit" })
     out.push(CommandInfo { name: "edit.duplicate-line", title: "Duplicate line / region", doc: "Duplicate the active region or current line(s) below", category: "Edit" })
     out.push(CommandInfo { name: "edit.sort-lines", title: "Sort lines", doc: "Sort lines lexicographically in the active region (or whole buffer)", category: "Edit" })
@@ -329,6 +346,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "help.describe-command", title: "Describe command", doc: "Fuzzy-browse any command to inspect its keybinding and full documentation", category: "Help" })
     out.push(CommandInfo { name: "help.keybindings", title: "Keybindings browser", doc: "Fuzzy-search every active keybinding in the current keymap with live docs", category: "Help" })
     out.push(CommandInfo { name: "help.manual", title: "Manual page (man)", doc: "View a system manual page in a formatted read-only *man* buffer with cross-reference jumping", category: "Help" })
+    out.push(CommandInfo { name: "help.what-cursor-position", title: "What cursor position (inspect char)", doc: "Display Unicode codepoint, UTF-8 bytes, display width, position, and syntax tone at cursor", category: "Help" })
 
     // Editor & Config
     out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })

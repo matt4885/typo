@@ -852,6 +852,12 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 PromptKind.ManualTopic => {
                     request_manual_page(mut s, pr.input)
                 }
+                PromptKind.RenameCurrentFile => {
+                    execute_rename_current_file(mut s, pr.input)
+                }
+                PromptKind.DeleteCurrentFile => {
+                    execute_delete_current_file(mut s, pr.input)
+                }
             }
         }
         return
