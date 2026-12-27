@@ -6,8 +6,12 @@ priv const MAX_ZAP_SCAN_BYTES: u64 = 65536
 // Zap to Char (M-z)
 // ============================================================================
 
-/// Kill from each cursor forward through the next occurrence of `ch` (multi-cursor, single undo).
-pub fn apply_zap_to_char(mut s: Session, ch: u32) needs { std.sys.Fs } {
+/// Kill from each cursor through the `count`-th occurrence of `ch` (positive = forward,
+/// negative = backward; multi-cursor, single atomic undoable edit).
+pub fn apply_zap_to_char(mut s: Session, ch: u32, count: i64) needs { std.sys.Fs } {
+    if count == 0 {
+        return
+    }
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -22,48 +26,110 @@ pub fn apply_zap_to_char(mut s: Session, ch: u32) needs { std.sys.Fs } {
     let active_pid = s.layout.active
     let sels = s.layout.panes[pidx].selections.clone_sels()
     let total = s.buffers[bidx].rope.byte_len()
+    let backward = count < 0
+    let n_occ: u64 = if backward { (-count).to_u64() } else { count.to_u64() }
 
-    let edits: Vec<(u64, u64, str)> = []
-    let killed_slots: Vec<str> = []
-    let found_any = false
+    let ranges: Vec<(u64, u64)> = []
     for sel in sels.items {
-        let start = sel.head
-        if start >= total {
-            continue
-        }
-        let scan_end = if start + MAX_ZAP_SCAN_BYTES < total {
-            s.buffers[bidx].rope.ceil_char_boundary(start + MAX_ZAP_SCAN_BYTES)
+        if !backward {
+            let start = sel.head
+            if start >= total {
+                continue
+            }
+            let scan_end = if start + MAX_ZAP_SCAN_BYTES < total {
+                s.buffers[bidx].rope.ceil_char_boundary(start + MAX_ZAP_SCAN_BYTES)
+            } else {
+                total
+            }
+            let window = s.buffers[bidx].rope.slice(start, scan_end) ?? ""
+            let search_from: u64 = 0
+            let hits: u64 = 0
+            let end_rel: Option<u64> = .None
+            while hits < n_occ && search_from < window.len() {
+                let pos_opt: Option<u64> = try {
+                    .Some(std.text.find_from(window, needle, search_from)?)
+                } catch {
+                    NotFound => .None
+                }
+                match pos_opt {
+                    .Some(rel) => {
+                        hits = hits + 1
+                        let after_hit = rel + needle.len()
+                        if hits == n_occ {
+                            end_rel = .Some(after_hit)
+                            break
+                        }
+                        search_from = after_hit
+                    }
+                    .None => break
+                }
+            }
+            if end_rel is .Some(er) {
+                ranges.push((start, start + er))
+            }
         } else {
-            total
-        }
-        let window = s.buffers[bidx].rope.slice(start, scan_end) ?? ""
-        let pos_opt: Option<u64> = try {
-            .Some(std.text.find_from(window, needle, 0)?)
-        } catch {
-            NotFound => .None
-        }
-        if pos_opt is .Some(rel) {
-            let end_byte = start + rel + needle.len()
-            let killed = s.buffers[bidx].rope.slice(start, end_byte) ?? ""
-            killed_slots.push(move killed)
-            edits.push((start, end_byte, ""))
-            found_any = true
+            let end_b = sel.head
+            if end_b == 0 {
+                continue
+            }
+            let scan_start = if end_b > MAX_ZAP_SCAN_BYTES {
+                s.buffers[bidx].rope.floor_char_boundary(end_b - MAX_ZAP_SCAN_BYTES)
+            } else {
+                0
+            }
+            let window = s.buffers[bidx].rope.slice(scan_start, end_b) ?? ""
+            let match_starts: Vec<u64> = []
+            let search_from: u64 = 0
+            while search_from < window.len() {
+                let pos_opt: Option<u64> = try {
+                    .Some(std.text.find_from(window, needle, search_from)?)
+                } catch {
+                    NotFound => .None
+                }
+                match pos_opt {
+                    .Some(rel) => {
+                        match_starts.push(rel)
+                        search_from = rel + needle.len()
+                    }
+                    .None => break
+                }
+            }
+            if match_starts.len() >= n_occ {
+                let hit_rel = match_starts[match_starts.len() - n_occ]
+                ranges.push((scan_start + hit_rel, end_b))
+            }
         }
     }
 
-    if !found_any {
-        s.message = "Zap to char: '${needle}' not found ahead"
+    if ranges.is_empty() {
+        let dir = if backward { "behind" } else { "ahead" }
+        let occ_lbl = if n_occ > 1 { " (${n_occ}x)" } else { "" }
+        s.message = "Zap to char: '${needle}'${occ_lbl} not found ${dir}"
         return
+    }
+
+    ranges.sort_by { a, b =>
+        if a.0 < b.0 { Ordering.Less }
+        else if a.0 > b.0 { Ordering.Greater }
+        else if a.1 < b.1 { Ordering.Less }
+        else if a.1 > b.1 { Ordering.Greater }
+        else { Ordering.Equal }
     }
 
     // Deduplicate overlapping ranges before applying ChangeSet
     let clean: Vec<typo.core.Edit> = []
+    let killed_slots: Vec<str> = []
     let prev_end: u64 = 0
-    for e in move edits {
-        if e.0 >= prev_end {
-            prev_end = e.1
-            clean.push(typo.core.Edit { start: e.0, end: e.1, inserted: move e.2 })
+    for r in move ranges {
+        if r.0 >= prev_end && r.1 > r.0 {
+            prev_end = r.1
+            let killed = s.buffers[bidx].rope.slice(r.0, r.1) ?? ""
+            killed_slots.push(move killed)
+            clean.push(typo.core.Edit { start: r.0, end: r.1, inserted: "" })
         }
+    }
+    if clean.is_empty() {
+        return
     }
 
     let cs = typo.core.ChangeSet { edits: move clean }
@@ -84,7 +150,12 @@ pub fn apply_zap_to_char(mut s: Session, ch: u32) needs { std.sys.Fs } {
         clamp_sibling_panes(mut s, bid, active_pid)
         mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
-        s.message = "Zapped through '${needle}'"
+        let occ_lbl = if n_occ > 1 { " (${n_occ}x)" } else { "" }
+        s.message = if backward {
+            "Zapped backward through '${needle}'${occ_lbl}"
+        } else {
+            "Zapped through '${needle}'${occ_lbl}"
+        }
     }
 }
 

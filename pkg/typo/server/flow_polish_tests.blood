@@ -483,3 +483,84 @@ test "man overstrike cleanup preserves base chars (underline/bold/bullet/accents
     assert pm_args.len() == 2 && pm_args[0] == "3pm" && pm_args[1] == "Foo::Bar"
     assert pm_lbl == "Foo::Bar(3pm)"
 }
+
+test "M-z zap-to-char supports C-u N forward repeat, M-- / M-- N backward zap, digit targets, and clean Esc/C-g cancel" {
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = s.step(typo.proto.ClientEvent.Paste("alpha, beta, gamma, delta"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("<"))
+
+        // C-u 2 M-z , zaps through the 2nd comma as a single undoable edit
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s, "2")
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("z"))
+        // Pending hint reflects the captured count
+        assert s.message.contains("2x")
+        fp_key(mut s, typo.core.KeyEvent.ch(","))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == " gamma, delta"
+        match s.kill_ring.latest() {
+            .Some(entry) => assert entry.slots[0] == "alpha, beta,"
+            .None => assert false
+        }
+
+        // Single undo restores the entire zapped span
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("/"))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha, beta, gamma, delta"
+
+        // Not enough occurrences ahead -> buffer unchanged and clear message
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("5"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("z"))
+        fp_key(mut s, typo.core.KeyEvent.ch(","))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha, beta, gamma, delta"
+        assert s.message.contains("not found ahead")
+
+        // M-- M-z , from end of buffer zaps backward through last comma
+        fp_key(mut s, typo.core.KeyEvent.meta_ch(">"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("-"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("z"))
+        fp_key(mut s, typo.core.KeyEvent.ch(","))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha, beta, gamma"
+        match s.kill_ring.latest() {
+            .Some(entry) => assert entry.slots[0] == ", delta"
+            .None => assert false
+        }
+
+        // M-- M-2 M-z , zaps backward through 2nd preceding comma
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("-"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("2"))
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("z"))
+        fp_key(mut s, typo.core.KeyEvent.ch(","))
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "alpha"
+        match s.kill_ring.latest() {
+            .Some(entry) => assert entry.slots[0] == ", beta, gamma"
+            .None => assert false
+        }
+
+        // Target char can itself be a digit (C-u 2 M-z 5 zaps through 2nd '5')
+        let s2 = Session.new()
+        let _ = s2.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = s2.step(typo.proto.ClientEvent.Paste("a5b5c5"))
+        fp_key(mut s2, typo.core.KeyEvent.meta_ch("<"))
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s2, "2")
+        fp_key(mut s2, typo.core.KeyEvent.meta_ch("z"))
+        fp_key(mut s2, typo.core.KeyEvent.ch("5"))
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "c5"
+
+        // Cancelling C-u 3 M-z with Esc or C-g clears pending op and never leaks prefix_arg
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s2, "3")
+        fp_key(mut s2, typo.core.KeyEvent.meta_ch("z"))
+        fp_key(mut s2, typo.core.KeyEvent.plain(.Escape))
+        fp_type(mut s2, "x")
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "xc5"
+
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("u"))
+        fp_type(mut s2, "3")
+        fp_key(mut s2, typo.core.KeyEvent.meta_ch("z"))
+        fp_key(mut s2, typo.core.KeyEvent.ctrl_ch("g"))
+        fp_type(mut s2, "y")
+        assert s2.buffers[s2.active_buffer_index()].rope.to_str() == "xyc5"
+    }
+}

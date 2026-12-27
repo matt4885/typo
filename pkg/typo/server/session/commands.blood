@@ -468,7 +468,7 @@ priv fn dispatch_workspace_ui_command(
         run_copy_current_file_path(mut s, .RelativeLine)
         return .Done
     } else if name == "edit.zap-to-char" {
-        start_pending_op(mut s, .ZapToChar)
+        start_pending_op(mut s, .ZapToChar { count: 1 })
         return .Done
     } else if name == "edit.transpose-words" {
         run_transpose_words(mut s)
@@ -1550,6 +1550,10 @@ priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
         }
         if name == "edit.decrement-number" {
             run_adjust_numbers(mut s, -signed_count)
+            return
+        }
+        if name == "edit.zap-to-char" {
+            start_pending_op(mut s, .ZapToChar { count: signed_count })
             return
         }
         let eff_name = if signed_count < 0 { opposite_directional_command(name) } else { name.clone() }

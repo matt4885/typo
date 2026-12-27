@@ -226,7 +226,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "edit.capitalize-word", title: "Capitalize word / region", doc: "Capitalize active region or word at point", category: "Edit" })
     out.push(CommandInfo { name: "edit.transpose-chars", title: "Transpose characters", doc: "Swap the two graphemes around point", category: "Edit" })
     out.push(CommandInfo { name: "edit.transpose-words", title: "Transpose words", doc: "Swap the two words around each cursor", category: "Edit" })
-    out.push(CommandInfo { name: "edit.zap-to-char", title: "Zap to character", doc: "Kill forward from cursor(s) through the next typed character into the kill ring", category: "Edit" })
+    out.push(CommandInfo { name: "edit.zap-to-char", title: "Zap to character", doc: "Kill from cursor(s) through the Nth occurrence of a typed character into the kill ring (supports C-u N and M--)", category: "Edit" })
     out.push(CommandInfo { name: "edit.cycle-case", title: "Cycle identifier case", doc: "Cycle identifier(s) through snake_case, camelCase, PascalCase, kebab-case, and SCREAMING_SNAKE", category: "Edit" })
     out.push(CommandInfo { name: "edit.increment-number", title: "Increment number", doc: "Increment the integer under or after each cursor (supports C-u N step)", category: "Edit" })
     out.push(CommandInfo { name: "edit.decrement-number", title: "Decrement number", doc: "Decrement the integer under or after each cursor (supports C-u N step)", category: "Edit" })

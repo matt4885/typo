@@ -140,3 +140,21 @@ test "TUI live chrome sync emits DECSET mouse toggle and resets/restores OSC win
         assert ui2.rt.title == ""
     }
 }
+
+test "help_text documents current CLI subcommands, flags, and keybindings" {
+    let h = help_text()
+    assert h.contains("--health")
+    assert h.contains("--daemon")
+    assert h.contains("attach")
+    assert h.contains("--stop")
+    assert h.contains("-s | --session")
+    assert h.contains("+LINE[:COL]")
+    assert h.contains("C-u, M-0..9, M--")
+    assert h.contains("M-z zap-to-char")
+    assert h.contains("m manual page")
+    assert h.contains("C-x d/C-j dired")
+    assert h.contains("o recent files")
+    assert h.contains("C-x ' repeat picker")
+    assert h.contains("F file at point")
+    assert h.contains("C cycle case")
+}

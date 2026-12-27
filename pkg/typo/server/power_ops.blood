@@ -12,7 +12,7 @@ priv enum PendingOp {
     RegisterJump
     RegisterCopyText
     RegisterInsertText
-    ZapToChar
+    ZapToChar { count: i64 }
 }
 
 pub struct BookmarkEntry {
@@ -976,9 +976,19 @@ priv fn build_pending_op_hint(s: Session, op: PendingOp) -> typo.proto.PrefixHin
             }
             typo.proto.PrefixHintOverlay { title: "Insert Text from Register", trail: "C-x r i", entries: move entries }
         }
-        PendingOp.ZapToChar => {
-            entries.push(hint_entry("any", "Press target character to kill through (Esc/C-g to cancel)"))
-            typo.proto.PrefixHintOverlay { title: "Zap to Character", trail: "M-z", entries: move entries }
+        PendingOp.ZapToChar { count } => {
+            if count < 0 {
+                let n = -count
+                let suffix = if n == 1 { "" } else { " (${n}x)" }
+                entries.push(hint_entry("any", "Press target character to kill backward through${suffix} (Esc/C-g to cancel)"))
+                typo.proto.PrefixHintOverlay { title: "Zap to Character Backward${suffix}", trail: "M-- M-z", entries: move entries }
+            } else if count > 1 {
+                entries.push(hint_entry("any", "Press target character to kill through occurrence #${count} (Esc/C-g to cancel)"))
+                typo.proto.PrefixHintOverlay { title: "Zap to Character (${count}x)", trail: "C-u ${count} M-z", entries: move entries }
+            } else {
+                entries.push(hint_entry("any", "Press target character to kill through (Esc/C-g to cancel)"))
+                typo.proto.PrefixHintOverlay { title: "Zap to Character", trail: "M-z", entries: move entries }
+            }
         }
     }
 }
@@ -997,7 +1007,20 @@ priv fn start_pending_op(mut s: Session, op: PendingOp) {
         PendingOp.RegisterJump => "Jump to bookmark register: press key"
         PendingOp.RegisterCopyText => "Copy region to register: press key"
         PendingOp.RegisterInsertText => "Insert text from register: press key"
-        PendingOp.ZapToChar => "Zap to char: press target character (Esc/C-g to cancel)"
+        PendingOp.ZapToChar { count } => {
+            if count < 0 {
+                let n = -count
+                if n == 1 {
+                    "Zap to char backward: press target character (Esc/C-g to cancel)"
+                } else {
+                    "Zap to char (${n}x backward): press target character (Esc/C-g to cancel)"
+                }
+            } else if count > 1 {
+                "Zap to char (${count}x): press target character (Esc/C-g to cancel)"
+            } else {
+                "Zap to char: press target character (Esc/C-g to cancel)"
+            }
+        }
     }
 }
 
@@ -1008,11 +1031,13 @@ priv fn handle_pending_op_key(mut s: Session, key: typo.core.KeyEvent) needs { s
     }
     if key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape) {
         s.ui.pending_op = .None
+        s.ui.prefix_arg = .None
         s.message = "Quit"
         return
     }
     if key.mods.ctrl || key.mods.meta || key.mods.super_key {
         s.ui.pending_op = .None
+        s.ui.prefix_arg = .None
         s.message = "Cancelled"
         return
     }
@@ -1020,11 +1045,13 @@ priv fn handle_pending_op_key(mut s: Session, key: typo.core.KeyEvent) needs { s
         typo.core.KeyCode.Char(c) => c
         _ => {
             s.ui.pending_op = .None
+            s.ui.prefix_arg = .None
             s.message = "Cancelled"
             return
         }
     }
     s.ui.pending_op = .None
+    s.ui.prefix_arg = .None
     match op {
         PendingOp.SurroundAdd => apply_surround_add(mut s, ch)
         PendingOp.SurroundDelete => apply_surround_delete(mut s, ch)
@@ -1039,6 +1066,6 @@ priv fn handle_pending_op_key(mut s: Session, key: typo.core.KeyEvent) needs { s
         PendingOp.RegisterJump => apply_register_jump(mut s, ch)
         PendingOp.RegisterCopyText => apply_register_copy_text(mut s, ch)
         PendingOp.RegisterInsertText => apply_register_insert_text(mut s, ch)
-        PendingOp.ZapToChar => apply_zap_to_char(mut s, ch)
+        PendingOp.ZapToChar { count } => apply_zap_to_char(mut s, ch, count)
     }
 }
