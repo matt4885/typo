@@ -370,3 +370,69 @@ test "Prefix arg & Repeat Picker safety: C-u C-x C-g clears C-u, Dired consumes 
         assert requeued
     }
 }
+
+test "ffap skips URLs (http/https/ftp/mailto) and supports quoted paths with spaces and :line[:col]" {
+    provide { std.sys.MemFs } {
+        // URL schemes are skipped cleanly (not treated as relative paths or :port line numbers)
+        let r_https = typo.core.Rope.from_str("Visit https://example.com:8080/docs/guide.md today")
+        assert extract_path_at_point(r_https, typo.core.Selection.caret(12)).is_none()
+        assert extract_path_at_point(r_https, typo.core.Selection.caret(30)).is_none()
+
+        let r_http = typo.core.Rope.from_str("See http://localhost:3000/api and ftp://files.example.org/pub/a.tgz")
+        assert extract_path_at_point(r_http, typo.core.Selection.caret(10)).is_none()
+        assert extract_path_at_point(r_http, typo.core.Selection.caret(40)).is_none()
+
+        let r_mailto = typo.core.Rope.from_str("Contact mailto:alice@example.com for info")
+        assert extract_path_at_point(r_mailto, typo.core.Selection.caret(15)).is_none()
+
+        let r_quoted_url = typo.core.Rope.from_str("url = \"https://example.com/my page:80\"")
+        assert extract_path_at_point(r_quoted_url, typo.core.Selection.caret(14)).is_none()
+
+        // file:// URI is still accepted
+        let r_file_uri = typo.core.Rope.from_str("Open file:///tmp/demo.txt:5")
+        assert extract_path_at_point(r_file_uri, typo.core.Selection.caret(12)) == .Some("/tmp/demo.txt:5")
+
+        // Quoted paths with spaces (double and single quotes, with :line / :line:col inside or right after quote)
+        let r_dq = typo.core.Rope.from_str("Read \"docs/my file.md\" and \"other/two words.txt\"")
+        assert extract_path_at_point(r_dq, typo.core.Selection.caret(12)) == .Some("docs/my file.md")
+        // Word between two quoted strings is NOT mistaken for a quoted path
+        assert extract_path_at_point(r_dq, typo.core.Selection.caret(24)) == .Some("and")
+        assert extract_path_at_point(r_dq, typo.core.Selection.caret(35)) == .Some("other/two words.txt")
+
+        let r_sq = typo.core.Rope.from_str("Check 'foo bar/baz.txt:12' here")
+        assert extract_path_at_point(r_sq, typo.core.Selection.caret(14)) == .Some("foo bar/baz.txt:12")
+
+        let r_after = typo.core.Rope.from_str("Error in \"docs/my file.md\":12:5 failed")
+        assert extract_path_at_point(r_after, typo.core.Selection.caret(15)) == .Some("docs/my file.md:12:5")
+        assert extract_path_at_point(r_after, typo.core.Selection.caret(28)) == .Some("docs/my file.md:12:5")
+
+        // End-to-end open_file_at_point with quoted space path + :line:col and URL skip
+        std.sys.Fs.make_dir_all("/ws/docs")?
+        std.sys.write_text("/ws/docs/my file.md", "line1\nhello world\nline3\n")?
+        std.sys.write_text("/ws/notes.md", "See \"docs/my file.md\":2:7 and https://example.com:8080/x\n")?
+
+        let s = Session.new()
+        s.workspace_root = "/ws"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.open_file("/ws/notes.md")?
+        let notes_bid = s.active_buffer_id()
+
+        // Cursor on quoted space path -> opens /ws/docs/my file.md at line 2 col 7
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(10)
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("g"))
+        fp_key(mut s, typo.core.KeyEvent.ch("F"))
+        assert s.buffers[s.active_buffer_index()].path == .Some("/ws/docs/my file.md")
+        let snap = s.snapshot()
+        assert snap.status.cursor.line == 2
+        assert snap.status.cursor.col == 7
+
+        // Jump back and run ffap on the https:// URL -> skipped cleanly, stays on notes.md
+        fp_key(mut s, typo.core.KeyEvent.meta_ch(","))
+        assert s.active_buffer_id() == notes_bid
+        s.layout.panes[s.layout.active_index()].selections = typo.core.Selections.single(38)
+        fp_key(mut s, typo.core.KeyEvent.meta_ch("g"))
+        fp_key(mut s, typo.core.KeyEvent.ch("F"))
+        assert s.active_buffer_id() == notes_bid
+        assert s.message.contains("No path")
+    }
+}

@@ -74,30 +74,178 @@ priv fn normalize_hash_line_anchor(token: str) -> str {
     token.clone()
 }
 
-/// Extract a candidate file/directory path under the cursor (or from a single-line active selection).
-pub fn extract_path_at_point(rope: typo.core.Rope, sel: typo.core.Selection) -> Option<str> {
-    if sel.active && sel.start() < sel.end() {
-        let lo = sel.start()
-        let hi = sel.end()
-        let selected = rope.slice(lo, hi) ?? ""
-        if !selected.contains("\n") {
-            let cleaned = trim_path_delimiters(selected)
-            if !cleaned.is_empty() {
-                return .Some(normalize_hash_line_anchor(cleaned))
+/// Returns true when `token` is a non-`file://` URL (`http://`, `https://`, `ftp://`, `mailto:`,
+/// or any `<scheme>://` URI other than `file://`) that `ffap` should skip.
+priv fn is_non_file_url(token: str) -> bool {
+    let s = token.trim()
+    let n = s.len()
+    if n < 4 {
+        return false
+    }
+    let b0 = s.byte(0)
+    let first_alpha = (b0 >= 65u8 && b0 <= 90u8) || (b0 >= 97u8 && b0 <= 122u8)
+    if !first_alpha {
+        return false
+    }
+    let i: u64 = 1
+    while i < n {
+        let b = s.byte(i)
+        if b == 58u8 {
+            let scheme = ascii_lower(typo.core.slice_str(s, 0, i))
+            if i + 2 < n && s.byte(i + 1) == 47u8 && s.byte(i + 2) == 47u8 {
+                return scheme != "file"
+            }
+            if scheme == "mailto" && i + 1 < n {
+                return true
+            }
+            return false
+        }
+        let ok = typo.core.is_ascii_alnum_byte(b) || b == 43u8 || b == 45u8 || b == 46u8
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn strip_file_uri_prefix(token: str) -> str {
+    if token.len() >= 7 && ascii_lower(typo.core.slice_str(token, 0, 7)) == "file://" {
+        typo.core.slice_str(token, 7, token.len())
+    } else {
+        token.clone()
+    }
+}
+
+/// Scan an optional `:line`, `:line:col`, or `#L123[-L145]` suffix immediately starting at `start`.
+priv fn scan_line_col_suffix_end(line_str: str, start: u64) -> u64 {
+    let n = line_str.len()
+    if start >= n {
+        return start
+    }
+    let b = line_str.byte(start)
+    if b == 58u8 {
+        let p = start + 1
+        let d1: u64 = 0
+        while p < n && typo.core.is_ascii_digit_byte(line_str.byte(p)) {
+            p = p + 1
+            d1 = d1 + 1
+        }
+        if d1 == 0 {
+            return start
+        }
+        if p < n && line_str.byte(p) == 58u8 {
+            let p2 = p + 1
+            let d2: u64 = 0
+            while p2 < n && typo.core.is_ascii_digit_byte(line_str.byte(p2)) {
+                p2 = p2 + 1
+                d2 = d2 + 1
+            }
+            if d2 > 0 {
+                return p2
+            }
+        }
+        return p
+    }
+    if b == 35u8 && start + 2 < n {
+        let next = line_str.byte(start + 1)
+        if next == 76u8 || next == 108u8 {
+            let p = start + 2
+            let d1: u64 = 0
+            while p < n && typo.core.is_ascii_digit_byte(line_str.byte(p)) {
+                p = p + 1
+                d1 = d1 + 1
+            }
+            if d1 > 0 {
+                if p + 2 < n && line_str.byte(p) == 45u8
+                    && (line_str.byte(p + 1) == 76u8 || line_str.byte(p + 1) == 108u8)
+                {
+                    let p2 = p + 2
+                    let d2: u64 = 0
+                    while p2 < n && typo.core.is_ascii_digit_byte(line_str.byte(p2)) {
+                        p2 = p2 + 1
+                        d2 = d2 + 1
+                    }
+                    if d2 > 0 {
+                        return p2
+                    }
+                }
+                return p
             }
         }
     }
+    start
+}
 
-    let line = rope.byte_to_line(sel.head) ?? 0
-    let ls = rope.line_to_byte(line) ?? 0
-    let le = rope.line_end_byte(line) ?? ls
-    if le <= ls {
-        return .None
-    }
-    let line_str = rope.slice(ls, le) ?? ""
+priv enum QuotedPathExtract {
+    NotQuoted
+    SkipUrl
+    Path(str)
+}
+
+/// Pair `"..."` and `'...'` spans left-to-right on `line_str` and extract the quoted path
+/// (plus any immediately-following `:line[:col]` or `#L...` suffix) if `probe` falls within one.
+priv fn extract_quoted_path_in_line(line_str: str, probe: u64) -> QuotedPathExtract {
     let n = line_str.len()
-    let rel = if sel.head >= ls && sel.head <= le { sel.head - ls } else { 0 }
+    let active_quote: u8 = 0u8
+    let open_idx: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = line_str.byte(i)
+        if active_quote == 0u8 {
+            if b == 34u8 {
+                active_quote = 34u8
+                open_idx = i
+            } else if b == 39u8 {
+                // Skip apostrophes inside contractions like `don't`
+                let prev_alnum = i > 0 && typo.core.is_ascii_alnum_byte(line_str.byte(i - 1))
+                if !prev_alnum {
+                    active_quote = 39u8
+                    open_idx = i
+                }
+            }
+            i = i + 1
+        } else {
+            if b == 92u8 && i + 1 < n {
+                let nb = line_str.byte(i + 1)
+                if nb == active_quote || nb == 92u8 {
+                    i = i + 2
+                    continue
+                }
+            }
+            if b == active_quote {
+                let close_idx = i
+                let suffix_end = scan_line_col_suffix_end(line_str, close_idx + 1)
+                let max_hit = if suffix_end > close_idx + 1 { suffix_end - 1 } else { close_idx }
+                if probe >= open_idx && probe <= max_hit {
+                    let inner = typo.core.slice_str(line_str, open_idx + 1, close_idx).trim()
+                    if inner.is_empty() || is_non_file_url(inner) {
+                        return .SkipUrl
+                    }
+                    let no_uri = strip_file_uri_prefix(inner)
+                    if no_uri.is_empty() {
+                        return .SkipUrl
+                    }
+                    let suffix = if suffix_end > close_idx + 1 {
+                        typo.core.slice_str(line_str, close_idx + 1, suffix_end)
+                    } else {
+                        ""
+                    }
+                    let combined = if suffix.is_empty() { move no_uri } else { "${no_uri}${suffix}" }
+                    return .Path(normalize_hash_line_anchor(combined))
+                }
+                active_quote = 0u8
+                i = i + 1
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    .NotQuoted
+}
 
+priv fn extract_unquoted_path_in_line(line_str: str, rel: u64) -> Option<str> {
+    let n = line_str.len()
     let probe = rel
     if probe >= n && n > 0 {
         probe = n - 1
@@ -122,13 +270,55 @@ pub fn extract_path_at_point(rope: typo.core.Rope, sel: typo.core.Selection) -> 
         return .None
     }
     let raw = typo.core.slice_str(line_str, start, end)
-    // Strip file:// URI prefix if present
-    let no_uri = raw.strip_prefix("file://") ?? raw
+    let trimmed = trim_path_delimiters(raw)
+    if trimmed.is_empty() || is_non_file_url(trimmed) {
+        return .None
+    }
+    let no_uri = strip_file_uri_prefix(trimmed)
     let cleaned = trim_path_delimiters(no_uri)
     if cleaned.is_empty() {
         .None
     } else {
         .Some(normalize_hash_line_anchor(cleaned))
+    }
+}
+
+/// Extract a candidate file/directory path under the cursor (or from a single-line active selection).
+/// Skips non-`file://` URLs (`http://`, `https://`, `ftp://`, `mailto:`, etc.) and supports
+/// quoted paths containing spaces (`"docs/my file.md"`, `'foo bar/baz.txt:12'`, `"a b.txt":12:5`).
+pub fn extract_path_at_point(rope: typo.core.Rope, sel: typo.core.Selection) -> Option<str> {
+    if sel.active && sel.start() < sel.end() {
+        let lo = sel.start()
+        let hi = sel.end()
+        let selected = rope.slice(lo, hi) ?? ""
+        if !selected.contains("\n") {
+            let trimmed = trim_path_delimiters(selected)
+            if trimmed.is_empty() || is_non_file_url(trimmed) {
+                return .None
+            }
+            let no_uri = strip_file_uri_prefix(trimmed)
+            let cleaned = trim_path_delimiters(no_uri)
+            if !cleaned.is_empty() {
+                return .Some(normalize_hash_line_anchor(cleaned))
+            }
+        }
+    }
+
+    let line = rope.byte_to_line(sel.head) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    if le <= ls {
+        return .None
+    }
+    let line_str = rope.slice(ls, le) ?? ""
+    let n = line_str.len()
+    let rel = if sel.head >= ls && sel.head <= le { sel.head - ls } else { 0 }
+    let probe = if rel >= n && n > 0 { n - 1 } else { rel }
+
+    match extract_quoted_path_in_line(line_str, probe) {
+        QuotedPathExtract.Path(p) => .Some(move p)
+        QuotedPathExtract.SkipUrl => .None
+        QuotedPathExtract.NotQuoted => extract_unquoted_path_in_line(line_str, rel)
     }
 }
 
@@ -211,7 +401,23 @@ pub fn open_file_at_point(mut s: Session, split: Option<typo.core.SplitAxis>) ne
             return
         }
     }
-    let resolved = match resolve_path_at_point(s, token) {
+    let resolved_opt = resolve_path_at_point(s, token)
+    if resolved_opt.is_none() && token.contains(" ") && !(prim.active && prim.start() < prim.end()) {
+        // Fallback when cursor sits on a token inside a quoted prose string (e.g. `"See src/a.blood here"`)
+        let line = s.buffers[bidx].rope.byte_to_line(prim.head) ?? 0
+        let ls = s.buffers[bidx].rope.line_to_byte(line) ?? 0
+        let le = s.buffers[bidx].rope.line_end_byte(line) ?? ls
+        if le > ls {
+            let line_str = s.buffers[bidx].rope.slice(ls, le) ?? ""
+            let rel = if prim.head >= ls && prim.head <= le { prim.head - ls } else { 0 }
+            if extract_unquoted_path_in_line(line_str, rel) is .Some(unq) {
+                if unq != token {
+                    resolved_opt = resolve_path_at_point(s, unq)
+                }
+            }
+        }
+    }
+    let resolved = match move resolved_opt {
         .Some(r) => r
         .None => {
             s.message = "No file found at point: ${token}"
