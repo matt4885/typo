@@ -57,7 +57,7 @@ priv fn maybe_auto_trigger_completion(mut s: Session, bidx: u64, pidx: u64, inse
         return
     }
     let lang = s.buffer_lang(bidx).mode_name
-    if !s.lsp_ready_langs.contains(lang) || s.config.lsp_for_lang(lang).is_none() {
+    if !s.lsp_ready_langs.contains(lang) || !s.config.has_lsp_for_lang(lang) {
         return
     }
     let head = s.layout.panes[pidx].selections.primary_sel().head
@@ -152,7 +152,7 @@ priv fn maybe_auto_trigger_signature_help(mut s: Session, bidx: u64, pidx: u64, 
         .None => return
     }
     let lang = s.buffer_lang(bidx).mode_name
-    if s.config.lsp_for_lang(lang).is_none() {
+    if !s.config.has_lsp_for_lang(lang) {
         return
     }
     flush_lsp_dirty_for_buffer(mut s, bidx, false)

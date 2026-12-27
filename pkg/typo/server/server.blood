@@ -1238,7 +1238,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
     let eff = s.buffer_config(bidx)
     if !skip_format_on_save && eff.format_on_save && !s.buffers[bidx].read_only {
         let lang = s.buffer_lang(bidx).mode_name
-        if s.config.lsp_for_lang(lang).is_some() {
+        if s.config.has_lsp_for_lang(lang) {
             if s.pending_format_save.get_view(bid.raw).is_none() {
                 flush_lsp_dirty_for_buffer(mut s, bidx, false)
                 s.pending_format_save.insert(bid.raw, s.buffers[bidx].rev.value)
@@ -1285,7 +1285,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
         let _ = s.flush_workspace_memory()
         let lang = s.buffer_lang(bidx).mode_name
-        if s.config.lsp_for_lang(lang).is_some() {
+        if s.config.has_lsp_for_lang(lang) {
             s.lsp_outbox.push(LspDocSync.DidSave { lang: move lang, path: target.clone() })
         }
         if is_active_config_file(s, target) {

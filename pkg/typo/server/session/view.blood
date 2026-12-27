@@ -1366,8 +1366,13 @@ priv fn build_pane_view(
         let w_start = buf.rope.line_to_byte(w_line) ?? 0
         let w_end = buf.rope.line_end_byte(w_line) ?? w_start
         if w_end - w_start <= MAX_HIGHLIGHT_LINE_BYTES {
-            let ltxt = buf.rope.slice(w_start, w_end) ?? ""
-            hl.step_line(ltxt, false, mut tones)
+            match buf.rope.try_leaf_view(w_start, w_end) {
+                .Some(lv) => hl.step_line(lv, false, mut tones)
+                .None => {
+                    let ltxt = buf.rope.slice(w_start, w_end) ?? ""
+                    hl.step_line(ltxt, false, mut tones)
+                }
+            }
         }
         w_line = w_line + 1
     }
@@ -1448,7 +1453,14 @@ priv fn build_pane_view(
         }
 
         if line_len <= MAX_HIGHLIGHT_LINE_BYTES {
-            let ltxt = buf.rope.slice(line_start, line_end) ?? ""
+            let fallback_ltxt = ""
+            let ltxt: view str = match buf.rope.try_leaf_view(line_start, line_end) {
+                .Some(lv) => lv
+                .None => {
+                    fallback_ltxt = buf.rope.slice(line_start, line_end) ?? ""
+                    fallback_ltxt
+                }
+            }
             if s.config.whitespace == .Trailing {
                 line_meta.trailing_ws_byte = line_start + trailing_whitespace_start_in_slice(ltxt)
             }
@@ -1804,7 +1816,14 @@ priv fn build_simple_cached_line(
     if line_end - line_start > MAX_HIGHLIGHT_LINE_BYTES {
         return .None
     }
-    let ltxt = buf.rope.slice(line_start, line_end) ?? ""
+    let fallback_ltxt = ""
+    let ltxt: view str = match buf.rope.try_leaf_view(line_start, line_end) {
+        .Some(lv) => lv
+        .None => {
+            fallback_ltxt = buf.rope.slice(line_start, line_end) ?? ""
+            fallback_ltxt
+        }
+    }
     let trailing_ws_byte = if s.config.whitespace == .Trailing {
         line_start + trailing_whitespace_start_in_slice(ltxt)
     } else {
@@ -2148,8 +2167,13 @@ priv fn build_pane_view_cached(
         let w_start = buf.rope.line_to_byte(w_line) ?? 0
         let w_end = buf.rope.line_end_byte(w_line) ?? w_start
         if w_end - w_start <= MAX_HIGHLIGHT_LINE_BYTES {
-            let ltxt = buf.rope.slice(w_start, w_end) ?? ""
-            hl.step_line(ltxt, false, mut tones)
+            match buf.rope.try_leaf_view(w_start, w_end) {
+                .Some(lv) => hl.step_line(lv, false, mut tones)
+                .None => {
+                    let ltxt = buf.rope.slice(w_start, w_end) ?? ""
+                    hl.step_line(ltxt, false, mut tones)
+                }
+            }
         }
         w_line = w_line + 1
     }
