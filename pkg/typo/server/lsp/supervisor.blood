@@ -14,6 +14,11 @@ pub enum LspSupervisorCmd {
         args: Vec<str>
         workspace_abs: str
     }
+    /// Shut down all running language servers and clear cached spawn failures when switching
+    /// workspace roots so servers respawn cleanly with the new `rootUri`.
+    ResetWorkspace {
+        workspace_abs: str
+    }
     Send {
         lang: str
         msg: LspOutgoing
@@ -705,6 +710,9 @@ pub fn run_lsp_supervisor(
                         slots.push(move slot)
                     }
                 }
+                LspSupervisorCmd.ResetWorkspace { workspace_abs: _ } => {
+                    failed_langs.clear()
+                }
                 LspSupervisorCmd.Send { lang, msg } => {
                     notify_unavailable_lsp_send(move lang, msg, failed_langs, events_tx, on_wake)
                 }
@@ -721,7 +729,19 @@ pub fn run_lsp_supervisor(
                     break
                 }
                 .Ok(LspSupervisorCmd.EnsureStarted { lang, program, args, workspace_abs }) => {
-                    if find_lsp_slot_idx(slots, lang).is_none() && failed_langs.get_view(lang).is_none() {
+                    if find_lsp_slot_idx(slots, lang) is .Some(old_i) {
+                        if slots[old_i].workspace_abs != workspace_abs {
+                            had_activity = true
+                            let old_opt: Option<LiveLspSlot> = try { .Some(slots.swap_remove(old_i)?) } catch { NotFound => .None }
+                            if move old_opt is .Some(old_slot) {
+                                abort_lsp_slot(move old_slot)
+                            }
+                            let _ = failed_langs.remove(lang)
+                            if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
+                                slots.push(move slot)
+                            }
+                        }
+                    } else if failed_langs.get_view(lang).is_none() {
                         had_activity = true
                         if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
                             slots.push(move slot)
@@ -740,6 +760,12 @@ pub fn run_lsp_supervisor(
                     if spawn_lsp_slot(lang, program, move args, workspace_abs, mut failed_langs, events_tx, on_wake) is .Some(slot) {
                         slots.push(move slot)
                     }
+                }
+                .Ok(LspSupervisorCmd.ResetWorkspace { workspace_abs: _ }) => {
+                    had_activity = true
+                    failed_langs.clear()
+                    let old_slots = std.mem.take(mut slots)
+                    abort_all_lsp_slots(move old_slots)
                 }
                 .Ok(LspSupervisorCmd.Send { lang, msg }) => {
                     if find_lsp_slot_idx(slots, lang) is .Some(si) {

@@ -485,3 +485,149 @@ test "DaemonHub: per-client isolated Dired marks, dotfiles, compact mode, wdired
         }
     }
 }
+
+test "DaemonHub + ActorSinks: project.switch re-attaches watcher, resets LSP workspace root, and re-opens buffers in new root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj_a")?
+        std.sys.write_text("/proj_a/workspace.blood", "workspace\n")?
+        std.sys.write_text("/proj_a/a.blood", "fn a() {}\n")?
+
+        std.sys.Fs.make_dir_all("/proj_b")?
+        std.sys.write_text("/proj_b/workspace.blood", "workspace\n")?
+        std.sys.write_text("/proj_b/b.blood", "fn b() {}\n")?
+
+        let hub = DaemonHub.new(EditorConfig.default_config(), "")
+        hub.session.workspace_root = "/proj_a"
+        hub.session.watch_root = "/proj_a"
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/proj_a/a.blood"))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/proj_b/b.blood"))
+
+        // Seed stale LSP state from /proj_a
+        let _ = hub.session.lsp_ready_langs.insert("blood")
+        hub.session.lsp_active_lang = "blood"
+        let stale_diags: Vec<Diagnostic> = []
+        stale_diags.push(Diagnostic {
+            uri: "file:///proj_a/a.blood"
+            path: "/proj_a/a.blood"
+            start_line: 0
+            start_col_u16: 0
+            end_line: 0
+            end_col_u16: 2
+            severity: .Error
+            message: "stale error from proj_a"
+            source: "blood"
+        })
+        hub.session.diagnostics.insert("/proj_a/a.blood", move stale_diags)
+        let _ = hub.session.drain_lsp_outbox()
+
+        let lsp_ch = std.sync.Channel.new<LspSupervisorCmd>(32)
+        defer std.sync.Channel.release(move lsp_ch)
+        let watch_ch = std.sync.Channel.new<WatchCmd>(16)
+        defer std.sync.Channel.release(move watch_ch)
+        let picker_ch = std.sync.Channel.new<PickerSearchReq>(16)
+        defer std.sync.Channel.release(move picker_ch)
+        let compile_ch = std.sync.Channel.new<CompileReq>(16)
+        defer std.sync.Channel.release(move compile_ch)
+        let term_ch = std.sync.Channel.new<TermReq>(16)
+        defer std.sync.Channel.release(move term_ch)
+        let debounce_ch = std.sync.Channel.new<u64>(8)
+        defer std.sync.Channel.release(move debounce_ch)
+
+        let sinks = ActorSinks {
+            lsp_tx: lsp_ch.sink()
+            watch_tx: watch_ch.sink()
+            picker_tx: picker_ch.sink()
+            compile_tx: compile_ch.sink()
+            term_tx: term_ch.sink()
+            debounce_tx: debounce_ch.sink()
+            workspace_abs: "/proj_a"
+            home_dir: ""
+            enable_lsp: true
+        }
+        defer release_actor_sinks(move sinks)
+
+        // Before switching, forward_all_outboxes does not emit spurious re-attach commands
+        sinks.forward_all_outboxes(mut hub.session)
+        let init_watch: Vec<WatchCmd> = []
+        let _ = watch_ch.drain(mut init_watch)
+        assert init_watch.is_empty()
+        let init_lsp: Vec<LspSupervisorCmd> = []
+        let _ = lsp_ch.drain(mut init_lsp)
+        assert init_lsp.is_empty()
+
+        // Client 1 invokes project.switch (C-x p p), types "/proj_b", presses Enter
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("p")))
+        hub_type(mut hub, 1, "/proj_b")
+        let sw_deliv = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        // Both Client 1 and Client 2 receive broadcast because workspace_root changed
+        assert sw_deliv.len() == 2
+        assert hub.session.workspace_root == "/proj_b"
+        assert hub.session.watch_root == "/proj_b"
+        assert hub.session.diagnostics.len() == 0
+        assert hub.session.lsp_ready_langs.len() == 0
+        assert hub.session.lsp_active_lang.is_empty()
+
+        // Forwarding outboxes updates sinks.workspace_abs, re-attaches watcher, resets LSP, and opens /proj_b/b.blood!
+        sinks.forward_all_outboxes(mut hub.session)
+        assert sinks.workspace_abs == "/proj_b"
+
+        let watch_cmds: Vec<WatchCmd> = []
+        let _ = watch_ch.drain(mut watch_cmds)
+        assert watch_cmds.len() == 1
+        match watch_cmds[0] {
+            WatchCmd.Reattach { workspace_root, .. } => assert workspace_root == "/proj_b"
+            _ => assert false
+        }
+
+        let lsp_cmds: Vec<LspSupervisorCmd> = []
+        let _ = lsp_ch.drain(mut lsp_cmds)
+        assert lsp_cmds.len() >= 3
+        match lsp_cmds[0] {
+            LspSupervisorCmd.ResetWorkspace { workspace_abs } => assert workspace_abs == "/proj_b"
+            _ => assert false
+        }
+        let saw_ensure_b = false
+        let saw_open_b = false
+        let saw_open_a = false
+        for cmd in lsp_cmds {
+            match cmd {
+                LspSupervisorCmd.EnsureStarted { lang, workspace_abs, .. } => {
+                    if lang == "blood" && workspace_abs == "/proj_b" {
+                        saw_ensure_b = true
+                    }
+                }
+                LspSupervisorCmd.Send { lang, msg } => {
+                    if lang == "blood" {
+                        if msg is LspOutgoing.RawJson(body) {
+                            if body.contains("didOpen") && body.contains("/proj_b/b.blood") {
+                                saw_open_b = true
+                            }
+                            if body.contains("didOpen") && body.contains("/proj_a/a.blood") {
+                                saw_open_a = true
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert saw_ensure_b
+        assert saw_open_b
+        assert !saw_open_a
+
+        // Subsequent forward_all_outboxes with unchanged workspace_root emits zero extra re-attach commands
+        sinks.forward_all_outboxes(mut hub.session)
+        let extra_watch: Vec<WatchCmd> = []
+        let _ = watch_ch.drain(mut extra_watch)
+        assert extra_watch.is_empty()
+        let extra_lsp: Vec<LspSupervisorCmd> = []
+        let _ = lsp_ch.drain(mut extra_lsp)
+        assert extra_lsp.is_empty()
+    }
+}

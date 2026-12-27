@@ -1007,6 +1007,8 @@ pub fn Session.open_directory(mut s: Session, dir_path: str, open_picker: bool) 
     if !is_dir {
         return false
     }
+    let prev_root = std.path.normalize(if s.workspace_root.is_empty() { "." } else { s.workspace_root })
+    let root_changed = norm != prev_root
     s.workspace_root = norm.clone()
     s.watch_root = norm.clone()
     s.cached_workspace_files = .None
@@ -1022,6 +1024,9 @@ pub fn Session.open_directory(mut s: Session, dir_path: str, open_picker: bool) 
     s.git_ctx.refresh(s.workspace_root)
     refresh_all_editorconfigs(mut s)
     refresh_visible_git_diffs(mut s)
+    if root_changed {
+        reset_session_lsp_for_workspace_switch(mut s, norm)
+    }
     if open_picker {
         open_file_picker(mut s, .ProjectFiles, "Project Files (C-x p f)")
     }

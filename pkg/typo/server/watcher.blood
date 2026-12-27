@@ -18,6 +18,16 @@ pub enum WatchEvent {
     }
 }
 
+/// Commands sent from `ActorSinks` / `run_actor_supervisor` to the supervised filesystem watcher.
+pub enum WatchCmd {
+    Reattach {
+        workspace_root: str
+        extra_watch_dir: Option<str>
+        extra_ignore: Vec<str>
+    }
+    Shutdown
+}
+
 /// Default `watch.Config` for typo: skips noisy build/cache/VCS-object directories and temp files
 /// while keeping `.git/HEAD`, `.git/index`, and `.git/refs/` visible for live Git refresh.
 pub fn default_watch_config() -> watch.Config {
@@ -402,6 +412,201 @@ priv fn run_watch_actor_with_ready(
                     .Err(std.sync.SendError.Closed { .. }) => break
                     .Err(std.sync.SendError.Full { .. }) => on_wake()
                 }
+            }
+        }
+    }
+}
+
+priv enum WatchSessionExit {
+    Stop
+    NeedNextCmd
+    Reattach {
+        workspace_root: str
+        extra_watch_dir: Option<str>
+        extra_ignore: Vec<str>
+    }
+}
+
+priv fn drain_watch_cmds_nonblocking(cmd_ch: std.sync.Channel<WatchCmd>) -> Option<WatchSessionExit> {
+    let latest: Option<WatchSessionExit> = .None
+    loop {
+        match cmd_ch.try_recv() {
+            .Ok(WatchCmd.Shutdown) => return .Some(WatchSessionExit.Stop)
+            .Ok(WatchCmd.Reattach { workspace_root, extra_watch_dir, extra_ignore }) => {
+                latest = .Some(WatchSessionExit.Reattach {
+                    workspace_root: move workspace_root
+                    extra_watch_dir: move extra_watch_dir
+                    extra_ignore: move extra_ignore
+                })
+            }
+            .Err(std.sync.TryRecvError.Empty) => return latest
+            .Err(std.sync.TryRecvError.Closed) => return .Some(WatchSessionExit.Stop)
+        }
+    }
+}
+
+priv fn run_single_watch_session(
+    workspace_root: str,
+    extra_watch_dir: Option<str>,
+    extra_ignore: Vec<str>,
+    cmd_ch: std.sync.Channel<WatchCmd>,
+    stop_token: std.tasks.CancelToken,
+    ev_tx: std.sync.Sink<WatchEvent>,
+    on_ready: |str| -> (),
+    on_wake: || -> (),
+) -> WatchSessionExit needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    if stop_token.is_cancelled() {
+        return WatchSessionExit.Stop
+    }
+    let root_to_watch = if workspace_root.is_empty() { "." } else { workspace_root }
+    let cfg = watch_config_with_extra_ignore(extra_ignore.view_of())
+    let w_opt: Option<watch.Watch> = try {
+        .Some(watch.Watch.open(move cfg)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let w = match move w_opt {
+        .Some(opened) => opened
+        .None => {
+            let _ = ev_tx.try_send(WatchEvent.Unavailable {
+                reason: "OS filesystem watcher unavailable"
+            })
+            on_wake()
+            return WatchSessionExit.NeedNextCmd
+        }
+    }
+    defer watch.Watch.close(move w)
+
+    if w.attach(root_to_watch).is_none() {
+        let _ = ev_tx.try_send(WatchEvent.Unavailable {
+            reason: "Could not watch ${root_to_watch}"
+        })
+        on_wake()
+        return WatchSessionExit.NeedNextCmd
+    }
+
+    if extra_watch_dir is .Some(extra_dir) {
+        if !extra_dir.is_empty() {
+            let _ = w.attach(extra_dir)
+        }
+    }
+
+    on_ready(root_to_watch)
+
+    let raw_batch: Vec<watch.Event> = []
+    let overflows: Vec<watch.Overflow> = []
+
+    while !stop_token.is_cancelled() {
+        if drain_watch_cmds_nonblocking(cmd_ch) is .Some(exit_cmd) {
+            return exit_cmd
+        }
+        raw_batch.clear()
+        overflows.clear()
+        let batch_ok = try {
+            let _ = w.next_batch(mut raw_batch, 35u64)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !batch_ok {
+            let _ = ev_tx.try_send(WatchEvent.Unavailable {
+                reason: "Filesystem watcher stopped after I/O error"
+            })
+            on_wake()
+            return WatchSessionExit.NeedNextCmd
+        }
+        if stop_token.is_cancelled() {
+            return WatchSessionExit.Stop
+        }
+        // Re-check for a root switch or shutdown before forwarding events from the old watcher root
+        if drain_watch_cmds_nonblocking(cmd_ch) is .Some(exit_cmd) {
+            return exit_cmd
+        }
+        let ov_count = w.take_overflow(mut overflows)
+        if ov_count > 0 {
+            let _ = w.rescan()
+            match ev_tx.try_send(WatchEvent.Overflow) {
+                .Ok(()) => on_wake()
+                .Err(std.sync.SendError.Closed { .. }) => return WatchSessionExit.Stop
+                .Err(std.sync.SendError.Full { .. }) => on_wake()
+            }
+            continue
+        }
+        if !raw_batch.is_empty() {
+            if classify_watch_events_with_extra(raw_batch.view_of(), root_to_watch, extra_ignore.view_of()) is .Some(wev) {
+                match ev_tx.try_send(move wev) {
+                    .Ok(()) => on_wake()
+                    .Err(std.sync.SendError.Closed { .. }) => return WatchSessionExit.Stop
+                    .Err(std.sync.SendError.Full { .. }) => on_wake()
+                }
+            }
+        }
+    }
+    WatchSessionExit.Stop
+}
+
+/// Long-lived supervised filesystem watcher actor that supports live re-attachment to a new
+/// workspace root (closing the old OS watcher and opening a new one with updated ignore rules).
+pub fn run_watch_supervisor(
+    cmd_ch: std.sync.Channel<WatchCmd>,
+    stop_token: std.tasks.CancelToken,
+    ev_tx: std.sync.Sink<WatchEvent>,
+    on_wake: || -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    run_watch_supervisor_with_ready(cmd_ch, stop_token, ev_tx, { _ => () }, on_wake)
+}
+
+priv fn run_watch_supervisor_with_ready(
+    cmd_ch: std.sync.Channel<WatchCmd>,
+    stop_token: std.tasks.CancelToken,
+    ev_tx: std.sync.Sink<WatchEvent>,
+    on_ready: |str| -> (),
+    on_wake: || -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let pending: Option<(str, Option<str>, Vec<str>)> = .None
+    while !stop_token.is_cancelled() {
+        let next_target: Option<(str, Option<str>, Vec<str>)> = match std.mem.take(mut pending) {
+            .Some(t) => .Some(move t)
+            .None => {
+                let cmd_opt: Option<WatchCmd> = try {
+                    .Some(cmd_ch.recv()?)
+                } catch {
+                    std.sync.ChannelClosed => .None
+                }
+                match move cmd_opt {
+                    .Some(WatchCmd.Reattach { workspace_root, extra_watch_dir, extra_ignore }) => {
+                        match drain_watch_cmds_nonblocking(cmd_ch) {
+                            .Some(WatchSessionExit.Stop) => .None
+                            .Some(WatchSessionExit.Reattach {
+                                workspace_root: newer_root,
+                                extra_watch_dir: newer_extra,
+                                extra_ignore: newer_ignore,
+                            }) => .Some((move newer_root, move newer_extra, move newer_ignore))
+                            _ => .Some((move workspace_root, move extra_watch_dir, move extra_ignore))
+                        }
+                    }
+                    .Some(WatchCmd.Shutdown) | .None => .None
+                }
+            }
+        }
+        let target = match move next_target {
+            .Some(t) => t
+            .None => break
+        }
+        match run_single_watch_session(
+            target.0,
+            target.1,
+            target.2,
+            cmd_ch,
+            stop_token,
+            ev_tx,
+            on_ready,
+            on_wake,
+        ) {
+            WatchSessionExit.Stop => break
+            WatchSessionExit.NeedNextCmd => {}
+            WatchSessionExit.Reattach { workspace_root, extra_watch_dir, extra_ignore } => {
+                pending = .Some((move workspace_root, move extra_watch_dir, move extra_ignore))
             }
         }
     }

@@ -137,6 +137,35 @@ pub fn Session.sync_open_buffers_to_lsp(mut s: Session, lang: str) {
     }
 }
 
+/// Clear stale LSP state from the previous workspace root and re-queue `didOpen` for any
+/// currently open file buffers belonging to `new_workspace_root`.
+priv fn reset_session_lsp_for_workspace_switch(mut s: Session, new_workspace_root: str) {
+    s.diagnostics.clear()
+    s.lsp_ready_langs.clear()
+    s.lsp_resolve_langs.clear()
+    s.lsp_active_lang = ""
+    s.lsp_dirty_buffers.clear()
+    s.lsp_diag_dirty_buffers.clear()
+    s.pending_format_save.clear()
+    s.lsp_outbox.clear()
+    s.ui.doc_highlights.clear()
+    s.ui.doc_highlights_path = ""
+    s.ui.pending_comp_req = .None
+
+    if !s.config.lsp_enabled {
+        return
+    }
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].path is .Some(p) {
+            if is_under_workspace_root(normalize_file_path(p), new_workspace_root) {
+                queue_lsp_sync_for_buffer(mut s, i, true)
+            }
+        }
+        i = i + 1
+    }
+}
+
 priv fn current_jump_mark(s: Session) -> JumpMark {
     let pidx = s.layout.active_index()
     let pid = s.layout.active

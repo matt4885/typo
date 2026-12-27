@@ -784,3 +784,122 @@ test "Session suppresses RequestError for silent auto-complete but clears Reques
         assert session.message.contains("Failed to spawn rust-analyzer")
     }
 }
+
+test "LSP supervisor ResetWorkspace shuts down old root server and restarts cleanly on new workspace root" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp_a = std.r#test.TempDir.with_prefix("typo-lsp-sw-a")?
+        defer { std.r#test.TempDir.close(move tmp_a) ?? () }
+        let tmp_b = std.r#test.TempDir.with_prefix("typo-lsp-sw-b")?
+        defer { std.r#test.TempDir.close(move tmp_b) ?? () }
+
+        let root_a = tmp_a.path()
+        let root_b = tmp_b.path()
+        std.sys.write_text(tmp_a.join("package.blood")?, "Package {\n    name: \"lspa\"\n    version: \"0.1.0\"\n}\n")?
+        let main_a = tmp_a.join("main.blood")?
+        let src_a = "namespace lspa\npub fn fa() -> u64 {\n    err_from_proj_a\n}\n"
+        std.sys.write_text(main_a, src_a)?
+
+        std.sys.write_text(tmp_b.join("package.blood")?, "Package {\n    name: \"lspb\"\n    version: \"0.1.0\"\n}\n")?
+        let main_b = tmp_b.join("main.blood")?
+        let src_b = "namespace lspb\npub fn fb() -> u64 {\n    err_from_proj_b\n}\n"
+        std.sys.write_text(main_b, src_b)?
+
+        let cfg = EditorConfig.default_config()
+        let spec = cfg.lsp_for_lang("blood") ?? LspServerConfig { lang: "blood", program: "blood", args: [] }
+        let home_dir = std.sys.Env.var("HOME") ?? ""
+        let prog = resolve_lsp_program_with_home(spec, home_dir)
+        let args_a: Vec<str> = []
+        let args_b: Vec<str> = []
+        for a in spec.args {
+            args_a.push(a.clone())
+            args_b.push(a.clone())
+        }
+
+        let to_lsp = std.sync.Channel.new<LspSupervisorCmd>(32)
+        defer std.sync.Channel.release(move to_lsp)
+        let from_lsp = std.sync.Channel.new<LspEvent>(64)
+        defer std.sync.Channel.release(move from_lsp)
+        let from_tx = from_lsp.sink()
+        defer std.sync.Sink.release(move from_tx)
+
+        scope {
+            let actor = fork {
+                let tx = from_tx.share()
+                defer std.sync.Sink.release(move tx)
+                run_lsp_supervisor(to_lsp, tx) {}
+            }
+            defer std.tasks.Task.join_ok(move actor)
+
+            // 1. Start blood LSP in root_a and verify diagnostics for err_from_proj_a
+            let _ = to_lsp.send(LspSupervisorCmd.EnsureStarted {
+                lang: "blood"
+                program: prog.clone()
+                args: move args_a
+                workspace_abs: root_a.clone()
+            })
+            assert from_lsp.recv()? is LspEvent.Ready { .. }
+
+            let uri_a = path_to_file_uri(main_a)
+            let _ = to_lsp.send(LspSupervisorCmd.Send {
+                lang: "blood"
+                msg: LspOutgoing.RawJson(build_did_open_json(uri_a, "blood", 1, src_a))
+            })
+            let saw_err_a = false
+            let tries_a: u64 = 0
+            while tries_a < 10 {
+                match from_lsp.recv()? {
+                    LspEvent.Diagnostics { diagnostics, .. } => {
+                        for d in diagnostics {
+                            if d.message.contains("err_from_proj_a") {
+                                saw_err_a = true
+                            }
+                        }
+                        if saw_err_a { break }
+                    }
+                    _ => {}
+                }
+                tries_a = tries_a + 1
+            }
+            assert saw_err_a
+
+            // 2. ResetWorkspace to root_b, start blood LSP in root_b, and verify diagnostics for err_from_proj_b!
+            let _ = to_lsp.send(LspSupervisorCmd.ResetWorkspace { workspace_abs: root_b.clone() })
+            let _ = to_lsp.send(LspSupervisorCmd.EnsureStarted {
+                lang: "blood"
+                program: move prog
+                args: move args_b
+                workspace_abs: root_b.clone()
+            })
+            let uri_b = path_to_file_uri(main_b)
+            let _ = to_lsp.send(LspSupervisorCmd.Send {
+                lang: "blood"
+                msg: LspOutgoing.RawJson(build_did_open_json(uri_b, "blood", 1, src_b))
+            })
+
+            let saw_ready_b = false
+            let saw_err_b = false
+            let tries_b: u64 = 0
+            while tries_b < 16 {
+                match from_lsp.recv()? {
+                    LspEvent.Ready { lang, .. } => {
+                        if lang == "blood" { saw_ready_b = true }
+                    }
+                    LspEvent.Diagnostics { diagnostics, .. } => {
+                        for d in diagnostics {
+                            if d.message.contains("err_from_proj_b") {
+                                saw_err_b = true
+                            }
+                        }
+                        if saw_ready_b && saw_err_b { break }
+                    }
+                    _ => {}
+                }
+                tries_b = tries_b + 1
+            }
+            assert saw_ready_b
+            assert saw_err_b
+
+            let _ = to_lsp.send(LspSupervisorCmd.Shutdown)
+        }
+    }
+}

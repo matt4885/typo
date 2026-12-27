@@ -200,7 +200,7 @@ priv fn run_standalone_actor_loop(
         watch_ignore.push(pat.clone())
     }
     let status: i32 = 0
-    typo.server.run_actor_supervisor(workspace_abs, user_cfg_watch, home_dir, true, move blood_lsp, move watch_ignore, actor_ev_tx) { sinks =>
+    typo.server.run_actor_supervisor(workspace_abs, user_cfg_watch, home_dir, true, move blood_lsp, move watch_ignore, actor_ev_tx) { mut sinks =>
         sinks.forward_all_outboxes(mut session)
 
         scope {

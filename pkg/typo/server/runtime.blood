@@ -15,6 +15,7 @@ pub enum ActorEvent {
 /// Outbound command sinks for all background server actors managed by `run_actor_supervisor`.
 pub struct ActorSinks {
     pub lsp_tx: std.sync.Sink<LspSupervisorCmd>
+    pub watch_tx: std.sync.Sink<WatchCmd>
     pub picker_tx: std.sync.Sink<PickerSearchReq>
     pub compile_tx: std.sync.Sink<CompileReq>
     pub term_tx: std.sync.Sink<TermReq>
@@ -27,6 +28,7 @@ pub struct ActorSinks {
 priv fn release_actor_sinks(move sinks: ActorSinks) {
     let ActorSinks {
         lsp_tx,
+        watch_tx,
         picker_tx,
         compile_tx,
         term_tx,
@@ -36,22 +38,72 @@ priv fn release_actor_sinks(move sinks: ActorSinks) {
         enable_lsp: _,
     } = move sinks
     std.sync.Sink.release(move lsp_tx)
+    std.sync.Sink.release(move watch_tx)
     std.sync.Sink.release(move picker_tx)
     std.sync.Sink.release(move compile_tx)
     std.sync.Sink.release(move term_tx)
     std.sync.Sink.release(move debounce_tx)
 }
 
-/// Forward every pending actor outbox on `session` (LSP, async picker, compile/shell-pipe,
-/// PTY terminal) and arm the 150ms debounce timer when `session.has_pending_debounce()`.
-pub fn ActorSinks.forward_all_outboxes(sinks: ActorSinks, mut session: Session) needs { std.sys.Fs } {
+priv fn effective_workspace_root(session: Session, fallback_abs: str) -> str {
+    if !session.workspace_root.is_empty() && session.workspace_root != "." {
+        std.path.normalize(session.workspace_root)
+    } else {
+        std.path.normalize(fallback_abs)
+    }
+}
+
+/// Detect when `session.workspace_root` has changed (e.g. via `project.switch` / `open_directory`),
+/// update `sinks.workspace_abs`, re-attach the filesystem watcher to the new root, and reset
+/// running LSP servers so they restart cleanly with the new workspace `rootUri`.
+pub fn ActorSinks.sync_workspace_root(mut sinks: ActorSinks, mut session: Session) -> bool needs { std.sys.Fs } {
+    let target_abs = effective_workspace_root(session, sinks.workspace_abs)
+    let current_abs = std.path.normalize(sinks.workspace_abs)
+    if target_abs == current_abs || target_abs.is_empty() {
+        return false
+    }
+    sinks.workspace_abs = target_abs.clone()
+    session.watch_root = target_abs.clone()
+
+    let extra_ignore: Vec<str> = []
+    for pat in session.config.watch_ignore {
+        extra_ignore.push(pat.clone())
+    }
+    let _ = sinks.watch_tx.try_send(WatchCmd.Reattach {
+        workspace_root: target_abs.clone()
+        extra_watch_dir: watch_config_dir_for(session.user_config_path, target_abs)
+        extra_ignore: move extra_ignore
+    })
+
     if sinks.enable_lsp {
-        let eff_ws = if !session.workspace_root.is_empty() && session.workspace_root != "." {
-            session.workspace_root.clone()
-        } else {
-            sinks.workspace_abs.clone()
+        let _ = sinks.lsp_tx.try_send(LspSupervisorCmd.ResetWorkspace {
+            workspace_abs: target_abs.clone()
+        })
+        if session.config.lsp_enabled
+            && ((std.sys.Fs.exists(std.path.join(target_abs, "workspace.blood")) ?? false)
+                || (std.sys.Fs.exists(std.path.join(target_abs, "package.blood")) ?? false))
+        {
+            if session.config.lsp_for_lang("blood") is .Some(spec) {
+                let prog = resolve_lsp_program_with_home(spec, sinks.home_dir)
+                let _ = sinks.lsp_tx.try_send(LspSupervisorCmd.EnsureStarted {
+                    lang: "blood"
+                    program: move prog
+                    args: move spec.args
+                    workspace_abs: target_abs.clone()
+                })
+            }
         }
-        forward_session_lsp_outbox(mut session, eff_ws, sinks.home_dir, sinks.lsp_tx)
+    }
+    true
+}
+
+/// Forward every pending actor outbox on `session` (LSP, async picker, compile/shell-pipe,
+/// PTY terminal), re-attach watcher & LSP if `session.workspace_root` changed, and arm the
+/// 150ms debounce timer when `session.has_pending_debounce()`.
+pub fn ActorSinks.forward_all_outboxes(mut sinks: ActorSinks, mut session: Session) needs { std.sys.Fs } {
+    let _ = sinks.sync_workspace_root(mut session)
+    if sinks.enable_lsp {
+        forward_session_lsp_outbox(mut session, sinks.workspace_abs, sinks.home_dir, sinks.lsp_tx)
     } else {
         let _ = session.drain_lsp_outbox()
     }
@@ -233,7 +285,7 @@ pub fn run_actor_supervisor(
     move prewarm_blood_lsp: Option<LspServerConfig>,
     move watch_ignore: Vec<str>,
     ev_tx: std.sync.Sink<ActorEvent>,
-    body: |ActorSinks| -> (),
+    body: |mut ActorSinks| -> (),
 ) needs {
     std.sys.Fs,
     std.sys.Process,
@@ -242,9 +294,15 @@ pub fn run_actor_supervisor(
     std.os.Libc,
     std.tasks.Tasks,
 } {
-    let watch_init_ch = std.sync.Channel.new<(str, Option<str>, Vec<str>)>(1)
-    defer std.sync.Channel.release(move watch_init_ch)
-    let _ = watch_init_ch.try_send((workspace_abs.clone(), watch_config_dir_for(user_cfg_path, workspace_abs), move watch_ignore))
+    let to_watch_ch = std.sync.Channel.new<WatchCmd>(16)
+    defer std.sync.Channel.release(move to_watch_ch)
+    let to_watch_tx = to_watch_ch.sink()
+    defer std.sync.Sink.release(move to_watch_tx)
+    let _ = to_watch_tx.try_send(WatchCmd.Reattach {
+        workspace_root: workspace_abs.clone()
+        extra_watch_dir: watch_config_dir_for(user_cfg_path, workspace_abs)
+        extra_ignore: move watch_ignore
+    })
 
     let watch_cancel = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move watch_cancel)
@@ -293,6 +351,7 @@ pub fn run_actor_supervisor(
 
     let sinks = ActorSinks {
         lsp_tx: to_lsp_tx.share()
+        watch_tx: to_watch_tx.share()
         picker_tx: to_picker_tx.share()
         compile_tx: to_compile_tx.share()
         term_tx: to_term_tx.share()
@@ -328,23 +387,17 @@ pub fn run_actor_supervisor(
             defer std.sync.Sink.release(move local_tx)
             let out_tx = ev_tx.share()
             defer std.sync.Sink.release(move out_tx)
-            let init_opt: Option<(str, Option<str>, Vec<str>)> = try {
-                .Some(watch_init_ch.recv()?)
-            } catch {
-                std.sync.ChannelClosed => .None
-            }
-            if init_opt is .Some(triple) {
-                run_watch_actor_with_ignore(triple.0, triple.1, triple.2, watch_stop_tok, local_tx) {
-                    let drained: Vec<WatchEvent> = []
-                    let _ = local_ch.drain(mut drained)
-                    for wev in move drained {
-                        let _ = out_tx.try_send(ActorEvent.Watch(move wev))
-                    }
+            run_watch_supervisor(to_watch_ch, watch_stop_tok, local_tx) {
+                let drained: Vec<WatchEvent> = []
+                let _ = local_ch.drain(mut drained)
+                for wev in move drained {
+                    let _ = out_tx.try_send(ActorEvent.Watch(move wev))
                 }
             }
         }
         defer std.tasks.Task.join_ok(move watch_task)
         defer watch_cancel.cancel()
+        defer { let _ = to_watch_tx.try_send(WatchCmd.Shutdown) }
 
         let compile_task = fork {
             let local_ch = std.sync.Channel.unbounded<CompileEvent>()
@@ -404,12 +457,13 @@ pub fn run_actor_supervisor(
         }
         defer std.tasks.Task.join_ok(move debounce_task)
 
-        body(sinks)
+        body(mut sinks)
 
         let _ = to_picker_tx.try_send(PickerSearchReq.Shutdown)
         let _ = to_compile_tx.try_send(CompileReq.Shutdown)
         let _ = to_term_tx.try_send(TermReq.Shutdown)
         let _ = to_lsp_tx.try_send(LspSupervisorCmd.Shutdown)
+        let _ = to_watch_tx.try_send(WatchCmd.Shutdown)
         let _ = debounce_arm_tx.try_send(0u64)
     }
 }
