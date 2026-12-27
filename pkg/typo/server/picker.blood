@@ -326,8 +326,8 @@ priv fn resolve_workspace_path(root: str, rel: str) -> str {
 }
 
 priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) -> Vec<RankedCandidate> {
-    let out: Vec<RankedCandidate> = []
     if query.is_empty() {
+        let out = Vec.with_capacity<RankedCandidate>(candidates.len())
         let has_boost = false
         let i: u64 = 0
         while i < candidates.len() {
@@ -355,12 +355,14 @@ priv fn fuzzy_filter_candidates(candidates: Vec<PickerCandidate>, query: str) ->
         }
         return out
     }
+    let out: Vec<RankedCandidate> = []
     let matcher = fuzzy.Matcher.new(.Smart)
-    let needle = std.bytes.of_str(query)
+    let needle_bytes: [u8] = query
+    let fold = fuzzy.fold_of(.Smart, needle_bytes)
     let i: u64 = 0
     for cand in candidates {
-        let hay = std.bytes.of_str(cand.search_text)
-        if matcher.score_only(needle.view_of(), hay.view_of()) is .Some(sc) {
+        let hay: [u8] = cand.search_text
+        if matcher.score_only_folded(needle_bytes, hay, fold) is .Some(sc) {
             let exact_bonus: i64 = if cand.detail == query || cand.label == query { 10000 } else { 0 }
             out.push(RankedCandidate { index: i, score: sc + cand.frecency_bonus + exact_bonus })
         }
@@ -529,7 +531,7 @@ priv fn build_highlighted_preview_spans(
     is_highlight: bool,
 ) -> Vec<typo.proto.StyledSpan> {
     let tw = if tab_width == 0 { 4 } else { tab_width }
-    let spans: Vec<typo.proto.StyledSpan> = []
+    let spans = Vec.with_capacity<typo.proto.StyledSpan>(tones.len() * 2 + 2)
     let kind: typo.proto.SpanKind = if is_highlight { .SearchMatch } else { .Normal }
     let col: u64 = 0
     let pos: u64 = 0
@@ -553,10 +555,8 @@ priv fn build_highlighted_preview_spans(
             if !spans.is_empty() && spans[spans.len() - 1].tone == tone && spans[spans.len() - 1].kind == kind {
                 spans[spans.len() - 1].text.push(g)
             } else {
-                let buf = std.bytes.Bytes.with_capacity(next - pos)
-                buf.push_str(g)
                 spans.push(typo.proto.StyledSpan {
-                    text: std.text.from_utf8_lossy(buf.view_of())
+                    text: g.to_owned()
                     kind: kind
                     tone: tone
                 })
@@ -667,7 +667,7 @@ priv fn build_text_preview(title: str, text: str, target_line: u64, max_lines: u
 /// delegating fenced code blocks to their language highlighter while hiding raw ``` fence markers.
 pub fn build_markdown_hover_overlay(title: str, markdown: str, max_lines: u64, tab_width: u64) -> typo.proto.HoverOverlay {
     let raw_lines = markdown.lines()
-    let lang_info = detect_language("${title}.md")
+    let lang_info = LangInfo { mode_name: "markdown", lang: .Markdown, syntax_key: "" }
     let hl = LineHighlighter.new(lang_info)
     let tones: Vec<ToneSpan> = []
     let out: Vec<typo.proto.PreviewLine> = []
@@ -704,23 +704,26 @@ pub fn build_picker_overlay(
     tab_width: u64,
 ) -> typo.proto.PickerOverlay {
     let vis = if visible_rows == 0 { 1 } else { visible_rows }
-    let rows: Vec<typo.proto.PickerRow> = []
+    let remaining = if p.filtered.len() > p.scroll_offset {
+        p.filtered.len() - p.scroll_offset
+    } else {
+        0u64
+    }
+    let vis_n = if remaining < vis { remaining } else { vis }
+    let rows = Vec.with_capacity<typo.proto.PickerRow>(vis_n)
     let matcher = fuzzy.Matcher.new(.Smart)
-    let needle_bytes = std.bytes.of_str(p.query)
+    let needle_bytes: [u8] = p.query
+    let fold = fuzzy.fold_of(.Smart, needle_bytes)
     let has_query = !p.query.is_empty() && p.kind != .ProjectGrep
     let start = p.scroll_offset
     let i = start
     while i < p.filtered.len() && rows.len() < vis {
         let cand_idx = p.filtered[i].index
         let cand = p.candidates[cand_idx]
-        let positions: Vec<u64> = if has_query {
-            let hay = std.bytes.of_str(cand.label)
-            match matcher.match_indices(needle_bytes.view_of(), hay.view_of()) {
-                .Some(m) => m.positions
-                .None => []
-            }
-        } else {
-            []
+        let positions: Vec<u64> = []
+        if has_query {
+            let hay: [u8] = cand.label
+            let _ = matcher.match_indices_folded_into(needle_bytes, hay, fold, mut positions)
         }
         rows.push(typo.proto.PickerRow {
             label: cand.label.clone()
