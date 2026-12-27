@@ -163,6 +163,20 @@ pub fn WorkspaceMemory.recent_projects(m: WorkspaceMemory) -> Vec<(str, i64)> {
     out
 }
 
+/// Return all recorded file paths sorted by most-recently-used (`last_tick`) descending.
+pub fn WorkspaceMemory.recent_files(m: WorkspaceMemory) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    m.file_frecency.for_each { path, entry =>
+        out.push((path.clone(), entry.last_tick))
+    }
+    out.sort_by { a, b =>
+        if a.1 > b.1 { Ordering.Less }
+        else if a.1 < b.1 { Ordering.Greater }
+        else { a.0.cmp(b.0) }
+    }
+    out
+}
+
 pub fn WorkspaceMemory.record_cursor(
     mut m: WorkspaceMemory,
     workspace_root: str,

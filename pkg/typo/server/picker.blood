@@ -55,6 +55,7 @@ pub enum PickerKind {
     Commands
     Buffers
     FindFile
+    RecentFiles
     ProjectFiles
     ProjectGrep
     BufferOccur

@@ -5,6 +5,8 @@ All notable changes to Typo are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Recent Files Picker (`C-x p o` / `file.recent` / `M-x recentf`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/memory.blood`, `pkg/typo/server/picker.blood`, `pkg/typo/server/session/`):
+  - Added cross-project MRU recent-files picker powered by `memory.kv` (sorted most-recently-used first, skipping deleted files, showing workspace-relative paths or `~/` external badges with live syntax-highlighted previews, `C-o`/`M-o` split open, and `C-x '` repeat support).
 - **Repeat Last Picker (`C-x '` / `picker.repeat`) & `M-x grep` Alias** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`):
   - Added `picker.repeat` (`C-x '`) to reopen the most recent search or navigation picker (`M-s g` grep, Occur, diagnostics, references, symbols, project files, Find File, Git status/log, buffers, registers) with its exact query, candidates, and cursor selection preserved (client-isolated in daemon mode).
   - Aliased `M-x grep` / `M-x rgrep` to `project.grep` (`M-s g`) so Emacs muscle memory lands directly on the parallel fuzzy grep picker.

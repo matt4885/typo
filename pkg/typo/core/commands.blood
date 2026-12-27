@@ -44,6 +44,8 @@ pub fn resolve_command_alias(name: str) -> str {
         "file.find-at-point"
     } else if name == "grep" || name == "rgrep" {
         "project.grep"
+    } else if name == "recentf" {
+        "file.recent"
     } else {
         name.clone()
     }
@@ -54,6 +56,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
 
     // File & Project
     out.push(CommandInfo { name: "file.find", title: "Find file", doc: "Browse directories interactively (ido-style) or create a file with live preview", category: "File" })
+    out.push(CommandInfo { name: "file.recent", title: "Recent files (recentf)", doc: "Fuzzy-browse recently opened files across all projects with live preview", category: "File" })
     out.push(CommandInfo { name: "file.find-at-point", title: "Find file at point (ffap)", doc: "Open the file or directory path under cursor (supports relative, ~/, absolute, and :line:col)", category: "File" })
     out.push(CommandInfo { name: "dired.open", title: "Dired (directory editor)", doc: "Open an interactive directory buffer to browse, create, rename, copy, delete, or batch-edit (wdired via C-x C-q)", category: "File" })
     out.push(CommandInfo { name: "dired.jump", title: "Dired jump to current file", doc: "Open Dired on the current buffer's directory with cursor on the current file", category: "File" })

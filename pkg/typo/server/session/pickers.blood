@@ -53,6 +53,7 @@ priv fn is_repeatable_picker_kind(kind: PickerKind) -> bool {
     kind == .ProjectGrep
         || kind == .ProjectFiles
         || kind == .FindFile
+        || kind == .RecentFiles
         || kind == .BufferOccur
         || kind == .Diagnostics
         || kind == .Locations
@@ -502,6 +503,62 @@ priv fn open_ido_find_file_picker(mut s: Session, split: Option<typo.core.SplitA
         scroll_offset: 0
         open_in_split: split
         browse_dir: move start_dir
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+priv fn format_recent_file_label(path: str, workspace_root: str, home_dir: str) -> (str, str) {
+    let norm_ws = std.path.normalize(if workspace_root.is_empty() { "." } else { workspace_root })
+    if norm_ws != "." && path.starts_with("${norm_ws}/") {
+        let rel = path.strip_prefix("${norm_ws}/") ?? path.clone()
+        return (move rel, "")
+    }
+    if !home_dir.is_empty() && path.starts_with("${home_dir}/") {
+        let sub = path.strip_prefix("${home_dir}/") ?? ""
+        return ("~/${sub}", "[external]")
+    }
+    (path.clone(), "[external]")
+}
+
+priv fn open_recent_files_picker(mut s: Session) needs { std.sys.Fs } {
+    cancel_active_picker_search(mut s, false)
+    let recents = s.memory.recent_files()
+    let cands: Vec<PickerCandidate> = []
+    for pair in move recents {
+        let full = pair.0
+        if !(std.sys.Fs.exists(full) ?? false) {
+            continue
+        }
+        let is_dir = try { std.sys.Fs.stat(full)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+        if is_dir {
+            continue
+        }
+        let (lbl, badge) = format_recent_file_label(full, s.workspace_root, s.home_dir)
+        cands.push(PickerCandidate {
+            label: lbl.clone()
+            detail: ""
+            badge: move badge
+            search_text: "${lbl} ${full}"
+            target: PickerTarget.File { path: move full }
+        })
+        if cands.len() >= 200 {
+            break
+        }
+    }
+    if cands.is_empty() {
+        s.message = "No recent files recorded yet"
+        return
+    }
+    let p = PickerState {
+        kind: .RecentFiles
+        title: "Recent Files (C-x p o · C-o vsplit · M-o hsplit)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
     }
     p.refilter()
     s.ui.picker = .Some(move p)

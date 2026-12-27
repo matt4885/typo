@@ -549,6 +549,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     // Nested C-x p Project, Compile & Terminal submenu
     let cxp = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cxp.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "project.find-file", title: "Find project file" })
+    cxp.insert(KeyEvent.ch("o"), KeyBinding.Command { name: "file.recent", title: "Recent files" })
     cxp.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "project.grep", title: "Project grep" })
     cxp.insert(KeyEvent.ch("R"), KeyBinding.Command { name: "project.replace", title: "Project replace" })
     cxp.insert(KeyEvent.ch("p"), KeyBinding.Command { name: "project.switch", title: "Switch project" })

@@ -65,3 +65,54 @@ test "Repeat Last Picker (C-x ') and M-x grep alias preserve grep query and sele
         assert s.snapshot().status.cursor.line == 2
     }
 }
+
+test "Recent Files picker (C-x p o / recentf): MRU order, external ~/ badge, skips deleted files, and C-o split open" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/src")?
+        std.sys.Fs.make_dir_all("/home/dev/notes")?
+        std.sys.write_text("/ws/src/first.blood", "fn first() {}\n")?
+        std.sys.write_text("/ws/src/second.blood", "fn second() {}\n")?
+        std.sys.write_text("/ws/src/gone.blood", "fn gone() {}\n")?
+        std.sys.write_text("/home/dev/notes/todo.md", "# Todo\n")?
+
+        assert typo.core.resolve_command_alias("recentf") == "file.recent"
+
+        let s = Session.new()
+        s.workspace_root = "/ws"
+        s.home_dir = "/home/dev"
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+
+        // Open files in sequence so MRU order is: todo.md, gone.blood, second.blood, first.blood
+        s.open_file("/ws/src/first.blood")?
+        s.open_file("/ws/src/second.blood")?
+        s.open_file("/ws/src/gone.blood")?
+        s.open_file("/home/dev/notes/todo.md")?
+
+        // Delete gone.blood so Recent Files filters it out automatically
+        std.sys.Fs.remove("/ws/src/gone.blood")?
+
+        // Open Recent Files via C-x p o
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("x"))
+        fp_key(mut s, typo.core.KeyEvent.ch("p"))
+        fp_key(mut s, typo.core.KeyEvent.ch("o"))
+
+        let snap = s.snapshot()
+        match snap.picker {
+            .Some(ov) => {
+                assert ov.total_count == 3
+                assert ov.rows[0].label == "~/notes/todo.md"
+                assert ov.rows[0].badge == "[external]"
+                assert ov.rows[1].label == "src/second.blood"
+                assert ov.rows[2].label == "src/first.blood"
+                assert ov.preview.is_some()
+            }
+            .None => assert false
+        }
+
+        // Move to src/second.blood and open in vertical split via C-o
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("n"))
+        fp_key(mut s, typo.core.KeyEvent.ctrl_ch("o"))
+        assert s.layout.pane_count() == 2
+        assert s.buffers[s.active_buffer_index()].path == .Some("/ws/src/second.blood")
+    }
+}

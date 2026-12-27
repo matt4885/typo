@@ -482,6 +482,9 @@ priv fn dispatch_workspace_ui_command(
     } else if name == "file.find" {
         open_ido_find_file_picker(mut s, .None)
         return .Done
+    } else if name == "file.recent" {
+        open_recent_files_picker(mut s)
+        return .Done
     } else if name == "file.find-at-point" {
         open_file_at_point(mut s, .None)
         return .Done
