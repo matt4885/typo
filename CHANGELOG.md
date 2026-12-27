@@ -4,6 +4,12 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-27
+
+### Changed
+- **Blood `0.0.25` Toolchain & Dependency Upgrade (`package.lock`, `README.md`)**:
+  - Upgraded the workspace toolchain and all 20 `.Blood` dependencies in `package.lock` from `v0.0.24` to `v0.0.25` (picking up Blood `0.0.25`'s ThinLTO cold trap-section, ownership, and cold-check performance fixes).
+
 ## [0.5.0] - 2026-12-26
 
 ### Added
