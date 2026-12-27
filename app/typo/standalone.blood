@@ -48,37 +48,32 @@ priv fn run_live_tui(initial_files: Vec<str>, read_stdin: bool, move extensions:
         .None
     }
 
-    let pwd = std.sys.Env.var("PWD") ?? "."
+    let pwd = resolve_cli_cwd()
     let initial_dir: Option<str> = .None
     let file_specs: Vec<str> = []
     for raw in initial_files {
-        let resolved = if raw.starts_with("/") {
-            std.path.normalize(raw)
-        } else {
-            std.path.normalize(std.path.join(pwd, raw))
-        }
+        let abs_spec = resolve_cli_file_spec_against_pwd(raw, pwd)
         let is_dir = try {
-            std.sys.Fs.stat(resolved)?.kind == .Dir
+            std.sys.Fs.stat(abs_spec)?.kind == .Dir
         } catch {
             std.sys.IoError { .. } => false
         }
         if is_dir {
-            initial_dir = .Some(move resolved)
+            initial_dir = .Some(move abs_spec)
         } else {
-            file_specs.push(raw.clone())
+            file_specs.push(move abs_spec)
         }
     }
 
-    let detected_root: Option<str> = if initial_dir.is_none() && !file_specs.is_empty() {
-        let first_raw = file_specs[0]
-        let first_lit_exists = try { std.sys.Fs.exists(first_raw)? } catch { std.sys.IoError { .. } => false }
-        let first_path = typo.server.parse_file_target(first_raw, first_lit_exists).path
-        let first_abs = if first_path.starts_with("/") {
-            std.path.normalize(first_path)
+    let detected_root: Option<str> = if initial_dir.is_none() {
+        if !file_specs.is_empty() {
+            let first_raw = file_specs[0]
+            let first_lit_exists = try { std.sys.Fs.exists(first_raw)? } catch { std.sys.IoError { .. } => false }
+            let first_path = typo.server.parse_file_target(first_raw, first_lit_exists).path
+            typo.server.detect_project_root(first_path)
         } else {
-            std.path.normalize(std.path.join(pwd, first_path))
+            typo.server.detect_project_root(pwd)
         }
-        typo.server.detect_project_root(first_abs)
     } else {
         .None
     }
@@ -87,7 +82,7 @@ priv fn run_live_tui(initial_files: Vec<str>, read_stdin: bool, move extensions:
         .Some(ref_dir) => ref_dir.clone()
         .None => match detected_root {
             .Some(dr) => dr.clone()
-            .None => pwd
+            .None => pwd.clone()
         }
     }
     let open_project_picker_on_start = initial_dir.is_some() && file_specs.is_empty() && stdin_content.is_none()
@@ -97,12 +92,12 @@ priv fn run_live_tui(initial_files: Vec<str>, read_stdin: bool, move extensions:
     let session = typo.server.Session.new_with_config_and_extensions(move cfg_res.config, move extensions)
     let user_cfg_watch = user_cfg.clone()
     session.user_config_path = move user_cfg
-    session.workspace_root = if initial_dir.is_some() || detected_root.is_some() { workspace_abs.clone() } else { "." }
+    session.workspace_root = workspace_abs.clone()
     session.home_dir = std.sys.Env.var("HOME") ?? ""
     session.shell_program = std.sys.Env.var("SHELL") ?? ""
     session.memory_dir = typo.server.default_memory_dir()
     let _ = session.load_workspace_memory()
-    if initial_dir.is_some() || detected_root.is_some() {
+    if !workspace_abs.is_empty() && workspace_abs != "." {
         session.memory.record_project(workspace_abs)
     }
     session.state_dir = typo.server.default_state_dir()

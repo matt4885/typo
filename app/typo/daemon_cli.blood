@@ -1,5 +1,49 @@
 namespace typo
 
+/// Resolve the current working directory to a canonical absolute path when available.
+priv fn resolve_cli_cwd() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("PWD") is .Some(p) {
+        let norm = std.path.normalize(p)
+        if !norm.is_empty() && norm.starts_with("/") {
+            return norm
+        }
+    }
+    let resolved_opt: Option<str> = try {
+        .Some(std.sys.Fs.resolve(".")?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match move resolved_opt {
+        .Some(r) => if !r.is_empty() { std.path.normalize(r) } else { "." }
+        .None => "."
+    }
+}
+
+/// Resolve a CLI file/dir argument (`file`, `file:line`, `file:line:col`, or `dir`) against `pwd`,
+/// preserving any `:line[:col]` suffix so standalone and `typo attach` always target the client's CWD.
+pub fn resolve_cli_file_spec_against_pwd(raw: str, pwd: str) -> str needs { std.sys.Fs } {
+    if raw.is_empty() || raw.starts_with("/") {
+        return raw.clone()
+    }
+    if pwd.is_empty() || pwd == "." {
+        return std.path.normalize(raw)
+    }
+    let lit_joined = std.path.normalize(std.path.join(pwd, raw))
+    let lit_exists = try { std.sys.Fs.exists(lit_joined)? } catch { std.sys.IoError { .. } => false }
+    if lit_exists {
+        return lit_joined
+    }
+    let spec = typo.server.parse_file_target(raw, false)
+    let abs_path = std.path.normalize(std.path.join(pwd, spec.path))
+    match spec.line {
+        .Some(l) => match spec.col {
+            .Some(c) => "${abs_path}:${l}:${c}"
+            .None => "${abs_path}:${l}"
+        }
+        .None => abs_path
+    }
+}
+
 /// Start the background-ready TCP loopback daemon (`typo --daemon [--session NAME]`).
 priv fn run_daemon_cli(session_name: str, move extensions: typo.std.ExtensionRegistry) -> u8 needs {
     std.sys.Fs,
@@ -38,7 +82,8 @@ priv fn run_daemon_cli(session_name: str, move extensions: typo.std.ExtensionReg
 
     let token = typo.server.generate_auth_token()
     let user_cfg = typo.server.user_config_path()
-    let workspace_abs = std.sys.Env.var("PWD") ?? "."
+    let pwd = resolve_cli_cwd()
+    let workspace_abs = typo.server.detect_project_root(pwd) ?? pwd
     let home_dir = std.sys.Env.var("HOME") ?? ""
     let shell_prog = std.sys.Env.var("SHELL") ?? ""
     let state_dir = typo.server.default_state_dir()
@@ -229,6 +274,12 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
     defer terminal.WakeChannel.close(move wch)
     let waker = wch.waker()
 
+    let client_pwd = resolve_cli_cwd()
+    let resolved_files: Vec<str> = []
+    for path in initial_files {
+        resolved_files.push(resolve_cli_file_spec_against_pwd(path, client_pwd))
+    }
+
     let _ = shared_fd.with { sock =>
         try {
             typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.Hello {
@@ -236,7 +287,7 @@ priv fn run_attach_tui(session_name: str, initial_files: Vec<str>) -> u8 needs {
                 cols: ui.last_cols
                 rows: ui.last_rows
             })?
-            for path in initial_files {
+            for path in resolved_files {
                 typo.server.send_client_event_fd(sock, typo.proto.ClientEvent.OpenFile(path.clone()))?
             }
             true

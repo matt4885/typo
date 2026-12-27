@@ -67,3 +67,15 @@ test "TUI renders LSP SignatureHelpOverlay cleanly above cursor" {
         assert app.contains("first value")
     }
 }
+
+test "resolve_cli_file_spec_against_pwd resolves client-relative paths and preserves :line:col suffixes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/pkg/typo/core")?
+        std.sys.write_text("/repo/pkg/typo/core/rope.blood", "namespace typo.core\n")?
+
+        assert resolve_cli_file_spec_against_pwd("core/rope.blood", "/repo/pkg/typo") == "/repo/pkg/typo/core/rope.blood"
+        assert resolve_cli_file_spec_against_pwd("core/rope.blood:42:7", "/repo/pkg/typo") == "/repo/pkg/typo/core/rope.blood:42:7"
+        assert resolve_cli_file_spec_against_pwd("../typo/core/rope.blood:10", "/repo/pkg/typo") == "/repo/pkg/typo/core/rope.blood:10"
+        assert resolve_cli_file_spec_against_pwd("/abs/path.blood:3", "/repo/pkg/typo") == "/abs/path.blood:3"
+    }
+}
