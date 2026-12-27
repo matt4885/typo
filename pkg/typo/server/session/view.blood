@@ -946,6 +946,63 @@ priv fn emit_line_cluster(
     }
 }
 
+priv fn next_style_boundary_abs(
+    pane: typo.core.Pane,
+    is_active_pane: bool,
+    search: Option<SearchState>,
+    bracket_pair: Option<(u64, u64)>,
+    diag_ranges: Vec<(u64, u64, typo.proto.DiagSeverity)>,
+    highlight_ranges: Vec<(u64, u64)>,
+    abs_byte: u64,
+    limit_abs: u64,
+) -> u64 {
+    let lim = limit_abs
+    for sel in pane.selections.items {
+        if sel.head == abs_byte {
+            return abs_byte + 1
+        }
+        if sel.head > abs_byte && sel.head < lim {
+            lim = sel.head
+        }
+        if sel.active {
+            let ss = sel.start()
+            let se = sel.end()
+            if ss < se {
+                if ss > abs_byte && ss < lim { lim = ss }
+                if se > abs_byte && se < lim { lim = se }
+            }
+        }
+    }
+    if is_active_pane {
+        if search is .Some(st) {
+            if st.active_match is .Some((ms, me)) {
+                if ms > abs_byte && ms < lim { lim = ms }
+                if me > abs_byte && me < lim { lim = me }
+            }
+        }
+        if bracket_pair is .Some((b1, b2)) {
+            if b1 == abs_byte || b2 == abs_byte {
+                return abs_byte + 1
+            }
+            if b1 > abs_byte && b1 < lim { lim = b1 }
+            if b2 > abs_byte && b2 < lim { lim = b2 }
+        }
+        for hr in highlight_ranges {
+            if hr.0 < hr.1 {
+                if hr.0 > abs_byte && hr.0 < lim { lim = hr.0 }
+                if hr.1 > abs_byte && hr.1 < lim { lim = hr.1 }
+            }
+        }
+    }
+    for dr in diag_ranges {
+        if dr.0 < dr.1 {
+            if dr.0 > abs_byte && dr.0 < lim { lim = dr.0 }
+            if dr.1 > abs_byte && dr.1 < lim { lim = dr.1 }
+        }
+    }
+    lim
+}
+
 priv fn build_visible_line_slice(
     pane: typo.core.Pane,
     search: Option<SearchState>,
@@ -965,15 +1022,103 @@ priv fn build_visible_line_slice(
     let col = slice_start_col
     let pos: u64 = 0
     let text_len = text.len()
+    let raw: [u8] = text
     let tw = if cfg.tab_width == 0 { 4 } else { cfg.tab_width }
     let slice_tone_off = if slice_start_byte >= tone_base_byte { slice_start_byte - tone_base_byte } else { 0 }
     let tone_idx: u64 = 0
     let jump_idx: u64 = 0
     let skip_cols: u64 = 0
+    let no_jump_labels = meta.jump_labels.is_empty()
 
     while pos < text_len && col < win_end {
-        let b = text.byte(pos)
-        let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == text_len || text.byte(pos + 1) < 128u8)
+        // Fast-skip leading plain ASCII bytes before horizontal scroll window start.
+        if col < win_start {
+            let b0 = raw[pos]
+            if b0 >= 32u8 && b0 < 127u8 && (pos + 1 == text_len || raw[pos + 1] < 128u8) {
+                col = col + 1
+                pos = pos + 1
+                continue
+            }
+        } else if no_jump_labels && skip_cols == 0 {
+            // Fast path: emit contiguous printable ASCII runs sharing identical (SpanKind, SyntaxTone)
+            // in a single `push_styled_piece` call instead of one byte at a time.
+            let abs_byte = slice_start_byte + pos
+            let space_is_ws = !cfg.jump_active
+                && (cfg.whitespace == .All
+                    || (cfg.whitespace == .Trailing && abs_byte >= meta.trailing_ws_byte))
+            let min_b: u8 = if space_is_ws { 33u8 } else { 32u8 }
+            let b0 = raw[pos]
+            if b0 >= min_b && b0 < 127u8 && (pos + 1 == text_len || raw[pos + 1] < 128u8) {
+                let raw_kind = style_at_cluster(
+                    pane,
+                    cfg.is_active,
+                    search,
+                    cfg.bracket_pair,
+                    meta.diag_ranges,
+                    meta.highlight_ranges,
+                    abs_byte,
+                    abs_byte + 1,
+                )
+                let kind = if cfg.jump_active && raw_kind == .Normal {
+                    typo.proto.SpanKind.JumpDim
+                } else {
+                    raw_kind
+                }
+                let tone_byte = slice_tone_off + pos
+                let tone = tone_at_byte_cursor(tones, tone_byte, mut tone_idx)
+
+                let rem_cols = win_end - col
+                let limit_pos = if pos + rem_cols < text_len { pos + rem_cols } else { text_len }
+                if tone_idx < tones.len() {
+                    let tsp = tones[tone_idx]
+                    let tone_end_rel = if tone_byte < tsp.start {
+                        pos + (tsp.start - tone_byte)
+                    } else {
+                        pos + (tsp.end - tone_byte)
+                    }
+                    if tone_end_rel < limit_pos {
+                        limit_pos = tone_end_rel
+                    }
+                }
+                let limit_abs = next_style_boundary_abs(
+                    pane,
+                    cfg.is_active,
+                    search,
+                    cfg.bracket_pair,
+                    meta.diag_ranges,
+                    meta.highlight_ranges,
+                    abs_byte,
+                    slice_start_byte + limit_pos,
+                )
+                if !cfg.jump_active && cfg.whitespace == .Trailing && meta.trailing_ws_byte > abs_byte && meta.trailing_ws_byte < limit_abs {
+                    limit_abs = meta.trailing_ws_byte
+                }
+                let style_limit_pos = limit_abs - slice_start_byte
+                if style_limit_pos < limit_pos {
+                    limit_pos = style_limit_pos
+                }
+
+                let run_end = pos + 1
+                while run_end < limit_pos {
+                    let rb = raw[run_end]
+                    if rb < min_b || rb >= 127u8 {
+                        break
+                    }
+                    if run_end + 1 < text_len && raw[run_end + 1] >= 128u8 {
+                        break
+                    }
+                    run_end = run_end + 1
+                }
+                let run_slice: view str = text[pos..run_end]
+                push_styled_piece(mut spans, run_slice, kind, tone)
+                col = col + (run_end - pos)
+                pos = run_end
+                continue
+            }
+        }
+
+        let b = raw[pos]
+        let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == text_len || raw[pos + 1] < 128u8)
         let is_tab = !is_plain_ascii && b == 9u8
         let next = if is_plain_ascii || is_tab {
             pos + 1
@@ -1454,6 +1599,664 @@ priv fn build_pane_view(
     }
 }
 
+priv fn opt_pair_eq(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some((a1, a2)), .Some((b1, b2))) => a1 == b1 && a2 == b2
+        _ => false
+    }
+}
+
+priv fn cache_key_eq(a: PaneRenderCacheKey, b: PaneRenderCacheKey) -> bool {
+    a.buf_id == b.buf_id
+        && a.line_count == b.line_count
+        && a.read_only == b.read_only
+        && a.scroll_line == b.scroll_line
+        && a.scroll_col == b.scroll_col
+        && a.max_cols == b.max_cols
+        && a.pane_rows == b.pane_rows
+        && a.is_active == b.is_active
+        && a.tab_width == b.tab_width
+        && a.indent_guides == b.indent_guides
+        && a.whitespace == b.whitespace
+        && a.whitespace_space == b.whitespace_space
+        && a.whitespace_tab == b.whitespace_tab
+        && opt_pair_eq(a.bracket_pair, b.bracket_pair)
+        && a.lang == b.lang
+        && a.syntax_key == b.syntax_key
+}
+
+priv fn capture_hl_state(hl: LineHighlighter) -> HighlighterState {
+    HighlighterState {
+        lang: hl.lang
+        code_lexer: hl.code_lexer
+        in_md_fence: hl.in_md_fence
+        md_fence_lexer: hl.md_fence_lexer
+        md_fence_lang: hl.md_fence_lang
+    }
+}
+
+priv fn restore_hl_state(mut hl: LineHighlighter, st: HighlighterState) {
+    hl.lang = st.lang
+    hl.code_lexer = st.code_lexer
+    hl.in_md_fence = st.in_md_fence
+    hl.md_fence_lexer = st.md_fence_lexer
+    hl.md_fence_lang = st.md_fence_lang
+}
+
+priv fn clone_visible_line(vl: typo.proto.VisibleLine) -> typo.proto.VisibleLine {
+    let spans = Vec.with_capacity<typo.proto.StyledSpan>(vl.spans.len())
+    for sp in vl.spans {
+        spans.push(typo.proto.StyledSpan {
+            text: sp.text.clone()
+            kind: sp.kind
+            tone: sp.tone
+        })
+    }
+    let inline_diag: Option<typo.proto.InlineDiag> = match vl.inline_diag {
+        .Some(id) => .Some(typo.proto.InlineDiag { severity: id.severity, message: id.message.clone() })
+        .None => .None
+    }
+    typo.proto.VisibleLine {
+        line_number: vl.line_number
+        is_continuation: vl.is_continuation
+        is_cursor_line: vl.is_cursor_line
+        indent_cols: vl.indent_cols
+        gutter: vl.gutter
+        diag: vl.diag
+        inline_diag: move inline_diag
+        spans: move spans
+    }
+}
+
+priv fn capture_single_line_edit_pre(s: Session, key: typo.core.KeyEvent) -> Option<SingleLineEditPre> {
+    if s.ui.macro_repeat_e_armed
+        || s.ui.macro_playing
+        || !s.pending_keys.is_empty()
+        || s.ui.prefix_arg.is_some()
+        || s.ui.describe_key_mode
+        || s.ui.picker.is_some()
+        || s.ui.completion.is_some()
+        || s.ui.prompt.is_some()
+        || s.ui.query_replace.is_some()
+        || s.ui.search.is_some()
+        || s.ui.jump.is_some()
+        || s.ui.pending_op.is_some()
+        || s.ui.snippet.is_some()
+    {
+        return .None
+    }
+    let pidx = s.layout.active_index()
+    let pane = s.layout.panes[pidx]
+    if pane.selections.items.len() != 1 || pane.selections.items[0].active {
+        return .None
+    }
+    let bidx = s.find_buffer_index(pane.buffer_id) ?? 0
+    let buf = s.buffers[bidx]
+    if buf.read_only
+        || s.ui.dired_buffers.get_view(buf.id.raw).is_some()
+        || buf.name.starts_with("*man ")
+        || find_term_index_by_buffer(s, buf.id).is_some()
+    {
+        return .None
+    }
+    let key_ok = if !key.mods.ctrl && !key.mods.meta && !key.mods.super_key {
+        match key.code {
+            typo.core.KeyCode.Char(c) => {
+                if c == 10u32 || c == 13u32 {
+                    false
+                } else {
+                    let probe: Vec<typo.core.KeyEvent> = [key]
+                    s.keymap.resolve(probe.view_of()) is typo.core.KeyLookup.Unbound
+                }
+            }
+            typo.core.KeyCode.Backspace | typo.core.KeyCode.Delete => {
+                let probe: Vec<typo.core.KeyEvent> = [key]
+                match s.keymap.resolve(probe.view_of()) {
+                    typo.core.KeyLookup.Command { name, title: _ } =>
+                        name == "edit.delete-backward" || name == "edit.delete-forward"
+                    _ => false
+                }
+            }
+            _ => false
+        }
+    } else if key.mods.ctrl && !key.mods.meta && !key.mods.super_key && !key.mods.shift {
+        match key.code {
+            typo.core.KeyCode.Char(c) if c == 100u32 || c == 107u32 => {
+                let probe: Vec<typo.core.KeyEvent> = [key]
+                match s.keymap.resolve(probe.view_of()) {
+                    typo.core.KeyLookup.Command { name, title: _ } =>
+                        name == "edit.delete-forward" || name == "edit.kill-line"
+                    _ => false
+                }
+            }
+            _ => false
+        }
+    } else {
+        false
+    }
+    if !key_ok {
+        return .None
+    }
+    let cursor_line = buf.rope.byte_to_line(pane.selections.items[0].head) ?? 0
+    .Some(SingleLineEditPre {
+        pane_id: pane.id.raw
+        buf_id: buf.id.raw
+        buf_rev: buf.rev.value
+        line_count: buf.rope.line_count()
+        cursor_line: cursor_line
+    })
+}
+
+priv fn record_single_line_edit_post(mut s: Session, pre: Option<SingleLineEditPre>) {
+    let .Some(p) = pre else { return }
+    if s.closed {
+        return
+    }
+    let pidx = s.layout.active_index()
+    if s.layout.panes[pidx].id.raw != p.pane_id {
+        return
+    }
+    let bid = s.layout.panes[pidx].buffer_id
+    if bid.raw != p.buf_id {
+        return
+    }
+    let .Some(bidx) = s.find_buffer_index(bid) else { return }
+    let buf = s.buffers[bidx]
+    if buf.rev.value != p.buf_rev + 1 {
+        return
+    }
+    if buf.rope.line_count() != p.line_count {
+        return
+    }
+    let sels = s.layout.panes[pidx].selections
+    if sels.items.len() != 1 || sels.items[0].active {
+        return
+    }
+    let cur_line = buf.rope.byte_to_line(sels.items[0].head) ?? 0
+    if cur_line != p.cursor_line {
+        return
+    }
+    s.ui.last_single_line_edit = .Some(SingleLineEditStamp {
+        pane_id: p.pane_id
+        buf_id: p.buf_id
+        from_rev: p.buf_rev
+        to_rev: buf.rev.value
+        line_idx: p.cursor_line
+    })
+}
+
+priv fn build_simple_cached_line(
+    s: Session,
+    pane: typo.core.Pane,
+    buf: typo.core.Buffer,
+    render_cfg: PaneRenderCfg,
+    mut hl: LineHighlighter,
+    mut tones: Vec<ToneSpan>,
+    line_idx: u64,
+    is_cur_line: bool,
+    show_indent_guides: bool,
+    tw: u64,
+    max_cols: u64,
+) -> Option<CachedLineEntry> {
+    let line_start = buf.rope.line_to_byte(line_idx) ?? 0
+    let line_end = buf.rope.line_end_byte(line_idx) ?? line_start
+    if line_end - line_start > MAX_HIGHLIGHT_LINE_BYTES {
+        return .None
+    }
+    let ltxt = buf.rope.slice(line_start, line_end) ?? ""
+    let trailing_ws_byte = if s.config.whitespace == .Trailing {
+        line_start + trailing_whitespace_start_in_slice(ltxt)
+    } else {
+        line_end
+    }
+    let line_indent = if show_indent_guides { leading_indent_cols(ltxt, tw) } else { 0 }
+    let start_st = capture_hl_state(hl)
+    hl.step_line(ltxt, true, mut tones)
+    let end_st = capture_hl_state(hl)
+    let gutter = s.git_ctx.cached_mark_at(buf.id.raw, line_idx)
+    let line_meta = LineRenderMeta {
+        line_idx: line_idx
+        line_end: line_end
+        trailing_ws_byte: trailing_ws_byte
+        ws_space: s.config.whitespace_space.clone()
+        ws_tab: s.config.whitespace_tab.clone()
+        is_cursor_line: is_cur_line
+        gutter: gutter
+        diag_sev: .None
+        diag_ranges: []
+        highlight_ranges: []
+        inline_diag_msg: ""
+        jump_labels: []
+    }
+    let vl = build_visible_line_slice(
+        pane,
+        .None,
+        render_cfg,
+        line_meta,
+        tones,
+        line_start,
+        line_start,
+        0,
+        ltxt,
+        max_cols,
+        line_indent,
+    )
+    .Some(CachedLineEntry {
+        line_idx: line_idx
+        start_state: move start_st
+        end_state: move end_st
+        line: move vl
+    })
+}
+
+priv fn build_pane_view_cached(
+    s: Session,
+    pane_id: typo.core.PaneId,
+    active_bidx: u64,
+    active_eff: EffectiveBufferConfig,
+    edit_stamp: Option<SingleLineEditStamp>,
+    mut caches: Map<u64, PaneRenderCache>,
+    mut stats: RenderCacheStats,
+) -> typo.proto.PaneView {
+    let pidx = s.layout.find_pane_index(pane_id) ?? 0
+    let pane = s.layout.panes[pidx]
+    let bidx = s.find_buffer_index(pane.buffer_id) ?? 0
+    let buf = s.buffers[bidx]
+    let is_active = pane_id == s.layout.active
+
+    if find_term_index_by_buffer(s, buf.id) is .Some(ti) {
+        if !s.terminals[ti].line_mode {
+            let _ = caches.remove(pane_id.raw)
+            let tv = build_term_pane_view(s.terminals[ti], is_active)
+            let cur_pos = typo.core.TextPos { line: tv.cursor_row, col: tv.cursor_col }
+            return typo.proto.PaneView {
+                id: pane_id
+                active: is_active
+                buffer_name: buf.name.clone()
+                dirty: false
+                cursor: cur_pos
+                selection_count: 1
+                gutter_width: 0
+                scroll_col: 0
+                lines: []
+                terminal: .Some(move tv)
+            }
+        }
+    }
+
+    let eff = if bidx == active_bidx { active_eff } else { s.buffer_config(bidx) }
+    let jump_active = match s.ui.jump {
+        .Some(js) => !js.add_cursor || is_active
+        .None => false
+    }
+    let is_single_caret = pane.selections.items.len() == 1 && !pane.selections.items[0].active
+    let has_buf_diags = !s.diagnostics.is_empty() && match buf.path {
+        .Some(p) => match s.diagnostics.get_view(normalize_file_path(p)) {
+            .Some(ds) => !ds.is_empty()
+            .None => false
+        }
+        .None => false
+    }
+    let cache_eligible = !eff.soft_wrap
+        && is_single_caret
+        && s.ui.search.is_none()
+        && !jump_active
+        && (!is_active || s.ui.doc_highlights.is_empty())
+        && !has_buf_diags
+
+    if !cache_eligible {
+        let _ = caches.remove(pane_id.raw)
+        stats.misses = stats.misses + 1
+        return build_pane_view(s, pane_id, active_bidx, active_eff)
+    }
+
+    let lc = buf.rope.line_count()
+    let gutter_digits = if s.config.line_numbers != .None {
+        compute_gutter_digits(lc, s.config.min_gutter_width)
+    } else {
+        0
+    }
+    let max_cols = pane_text_cols(s, pidx, bidx)
+    let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
+    let tw = eff.tab_width
+    let primary = pane.selections.primary_sel()
+    let primary_head = primary.head
+    let cursor_line_0 = buf.rope.byte_to_line(primary_head) ?? 0
+    let bracket_pair: Option<(u64, u64)> = if is_active && s.config.match_brackets {
+        find_matching_bracket(buf.rope, primary_head)
+    } else {
+        .None
+    }
+    let lang_info = buffer_language_for_config(buf, s.config)
+    let show_indent_guides = eff.indent_guides && !buf.read_only
+    let ruler_col = if buf.read_only { 0 } else { eff.ruler_column }
+    let render_cfg = PaneRenderCfg {
+        is_active: is_active
+        bracket_pair: bracket_pair
+        jump_active: false
+        tab_width: tw
+        whitespace: s.config.whitespace
+    }
+    let cur_key = PaneRenderCacheKey {
+        buf_id: buf.id.raw
+        line_count: lc
+        read_only: buf.read_only
+        scroll_line: pane.scroll_line
+        scroll_col: pane.scroll_col
+        max_cols: max_cols
+        pane_rows: pane_rows
+        is_active: is_active
+        tab_width: tw
+        indent_guides: show_indent_guides
+        whitespace: s.config.whitespace
+        whitespace_space: s.config.whitespace_space.clone()
+        whitespace_tab: s.config.whitespace_tab.clone()
+        bracket_pair: bracket_pair
+        lang: lang_info.lang
+        syntax_key: lang_info.syntax_key.clone()
+    }
+
+    if caches.remove(pane_id.raw) is .Some(cache) {
+        if cache_key_eq(cache.key, cur_key) {
+            let can_incremental = false
+            let edit_row_opt: Option<u64> = .None
+            if buf.rev.value == cache.buf_rev {
+                can_incremental = true
+            } else if edit_stamp is .Some(st) {
+                if st.pane_id == pane_id.raw
+                    && st.buf_id == buf.id.raw
+                    && st.from_rev == cache.buf_rev
+                    && st.to_rev == buf.rev.value
+                    && bracket_pair.is_none()
+                    && cache.key.bracket_pair.is_none()
+                    && st.line_idx >= pane.scroll_line
+                    && st.line_idx < pane.scroll_line + cache.entries.len()
+                {
+                    can_incremental = true
+                    edit_row_opt = .Some(st.line_idx - pane.scroll_line)
+                }
+            }
+
+            if can_incremental {
+                let aborted = false
+                let rebuilt_count: u64 = 0
+                let hl = LineHighlighter.new(lang_info)
+                let tones = Vec.with_capacity<ToneSpan>(24)
+
+                if edit_row_opt is .Some(edit_row) {
+                    restore_hl_state(mut hl, cache.entries[edit_row].start_state)
+                    let r = edit_row
+                    while r < cache.entries.len() {
+                        if r > edit_row && capture_hl_state(hl) == cache.entries[r].start_state {
+                            break
+                        }
+                        let row_line_idx = pane.scroll_line + r
+                        let is_cur = is_active && row_line_idx == cursor_line_0
+                        match build_simple_cached_line(
+                            s,
+                            pane,
+                            buf,
+                            render_cfg,
+                            mut hl,
+                            mut tones,
+                            row_line_idx,
+                            is_cur,
+                            show_indent_guides,
+                            tw,
+                            max_cols,
+                        ) {
+                            .Some(new_entry) => {
+                                cache.entries[r] = move new_entry
+                                rebuilt_count = rebuilt_count + 1
+                                r = r + 1
+                            }
+                            .None => {
+                                aborted = true
+                                break
+                            }
+                        }
+                    }
+                } else {
+                    // Buffer text is unchanged: only rebuild old/new cursor line(s) if cursor moved.
+                    if cache.cursor_line != cursor_line_0 {
+                        if cache.cursor_line >= pane.scroll_line
+                            && cache.cursor_line < pane.scroll_line + cache.entries.len()
+                        {
+                            let old_r = cache.cursor_line - pane.scroll_line
+                            restore_hl_state(mut hl, cache.entries[old_r].start_state)
+                            match build_simple_cached_line(
+                                s,
+                                pane,
+                                buf,
+                                render_cfg,
+                                mut hl,
+                                mut tones,
+                                cache.cursor_line,
+                                false,
+                                show_indent_guides,
+                                tw,
+                                max_cols,
+                            ) {
+                                .Some(new_entry) => {
+                                    cache.entries[old_r] = move new_entry
+                                    rebuilt_count = rebuilt_count + 1
+                                }
+                                .None => { aborted = true }
+                            }
+                        }
+                        if !aborted
+                            && cursor_line_0 >= pane.scroll_line
+                            && cursor_line_0 < pane.scroll_line + cache.entries.len()
+                        {
+                            let new_r = cursor_line_0 - pane.scroll_line
+                            restore_hl_state(mut hl, cache.entries[new_r].start_state)
+                            match build_simple_cached_line(
+                                s,
+                                pane,
+                                buf,
+                                render_cfg,
+                                mut hl,
+                                mut tones,
+                                cursor_line_0,
+                                is_active,
+                                show_indent_guides,
+                                tw,
+                                max_cols,
+                            ) {
+                                .Some(new_entry) => {
+                                    cache.entries[new_r] = move new_entry
+                                    rebuilt_count = rebuilt_count + 1
+                                }
+                                .None => { aborted = true }
+                            }
+                        }
+                    } else if cache.cursor_head != primary_head {
+                        if cursor_line_0 >= pane.scroll_line
+                            && cursor_line_0 < pane.scroll_line + cache.entries.len()
+                        {
+                            let cur_r = cursor_line_0 - pane.scroll_line
+                            restore_hl_state(mut hl, cache.entries[cur_r].start_state)
+                            match build_simple_cached_line(
+                                s,
+                                pane,
+                                buf,
+                                render_cfg,
+                                mut hl,
+                                mut tones,
+                                cursor_line_0,
+                                is_active,
+                                show_indent_guides,
+                                tw,
+                                max_cols,
+                            ) {
+                                .Some(new_entry) => {
+                                    cache.entries[cur_r] = move new_entry
+                                    rebuilt_count = rebuilt_count + 1
+                                }
+                                .None => { aborted = true }
+                            }
+                        }
+                    }
+                }
+
+                if !aborted {
+                    let lines = Vec.with_capacity<typo.proto.VisibleLine>(cache.entries.len())
+                    let k: u64 = 0
+                    while k < cache.entries.len() {
+                        let g = s.git_ctx.cached_mark_at(buf.id.raw, cache.entries[k].line_idx)
+                        cache.entries[k].line.gutter = g
+                        lines.push(clone_visible_line(cache.entries[k].line))
+                        k = k + 1
+                    }
+                    let total_lines = lines.len()
+                    cache.buf_rev = buf.rev.value
+                    cache.cursor_line = cursor_line_0
+                    cache.cursor_head = primary_head
+                    caches.insert(pane_id.raw, move cache)
+                    stats.hits = stats.hits + 1
+                    stats.rebuilt_lines = stats.rebuilt_lines + rebuilt_count
+                    stats.reused_lines = stats.reused_lines + (if total_lines >= rebuilt_count { total_lines - rebuilt_count } else { 0 })
+
+                    let disp_col = buf.rope.byte_to_display_col(primary_head, tw)
+                    return typo.proto.PaneView {
+                        id: pane_id
+                        active: is_active
+                        buffer_name: buf.name.clone()
+                        dirty: buf.is_dirty()
+                        cursor: typo.core.TextPos { line: cursor_line_0 + 1, col: disp_col + 1 }
+                        selection_count: pane.selections.len()
+                        gutter_width: gutter_digits
+                        scroll_col: pane.scroll_col
+                        tab_width: tw
+                        ruler_column: ruler_col
+                        indent_guides: show_indent_guides
+                        lines: move lines
+                    }
+                }
+            }
+        }
+    }
+
+    // Cache miss: run full warmup + viewport render and populate cache if all visible lines are cacheable.
+    stats.misses = stats.misses + 1
+    let hl = LineHighlighter.new(lang_info)
+    let tones = Vec.with_capacity<ToneSpan>(24)
+    let warmup_from = if pane.scroll_line > 800 { pane.scroll_line - 800 } else { 0 }
+    let w_line = warmup_from
+    while w_line < pane.scroll_line && w_line < lc {
+        let w_start = buf.rope.line_to_byte(w_line) ?? 0
+        let w_end = buf.rope.line_end_byte(w_line) ?? w_start
+        if w_end - w_start <= MAX_HIGHLIGHT_LINE_BYTES {
+            let ltxt = buf.rope.slice(w_start, w_end) ?? ""
+            hl.step_line(ltxt, false, mut tones)
+        }
+        w_line = w_line + 1
+    }
+
+    let entries = Vec.with_capacity<CachedLineEntry>(pane_rows)
+    let lines = Vec.with_capacity<typo.proto.VisibleLine>(pane_rows)
+    let all_cacheable = true
+    let line_idx = pane.scroll_line
+    while lines.len() < pane_rows && line_idx < lc {
+        let is_cur = is_active && line_idx == cursor_line_0
+        match build_simple_cached_line(
+            s,
+            pane,
+            buf,
+            render_cfg,
+            mut hl,
+            mut tones,
+            line_idx,
+            is_cur,
+            show_indent_guides,
+            tw,
+            max_cols,
+        ) {
+            .Some(entry) => {
+                lines.push(clone_visible_line(entry.line))
+                entries.push(move entry)
+            }
+            .None => {
+                all_cacheable = false
+                break
+            }
+        }
+        line_idx = line_idx + 1
+    }
+
+    if !all_cacheable {
+        return build_pane_view(s, pane_id, active_bidx, active_eff)
+    }
+
+    caches.insert(
+        pane_id.raw,
+        PaneRenderCache {
+            key: move cur_key
+            buf_rev: buf.rev.value
+            cursor_line: cursor_line_0
+            cursor_head: primary_head
+            entries: move entries
+        },
+    )
+
+    let disp_col = buf.rope.byte_to_display_col(primary_head, tw)
+    typo.proto.PaneView {
+        id: pane_id
+        active: is_active
+        buffer_name: buf.name.clone()
+        dirty: buf.is_dirty()
+        cursor: typo.core.TextPos { line: cursor_line_0 + 1, col: disp_col + 1 }
+        selection_count: pane.selections.len()
+        gutter_width: gutter_digits
+        scroll_col: pane.scroll_col
+        tab_width: tw
+        ruler_column: ruler_col
+        indent_guides: show_indent_guides
+        lines: move lines
+    }
+}
+
+priv fn build_layout_view_cached(
+    s: Session,
+    node: typo.core.PaneNode,
+    active_bidx: u64,
+    active_eff: EffectiveBufferConfig,
+    edit_stamp: Option<SingleLineEditStamp>,
+    mut caches: Map<u64, PaneRenderCache>,
+    mut stats: RenderCacheStats,
+) -> typo.proto.LayoutView {
+    match node {
+        typo.core.PaneNode.Leaf(pid) => typo.proto.LayoutView.Leaf(
+            build_pane_view_cached(s, pid, active_bidx, active_eff, edit_stamp, mut caches, mut stats)
+        )
+        typo.core.PaneNode.Split { id, axis, children, weights } => {
+            let built: Vec<typo.proto.LayoutView> = []
+            for child in children {
+                built.push(build_layout_view_cached(s, child, active_bidx, active_eff, edit_stamp, mut caches, mut stats))
+            }
+            let w_copy: Vec<u16> = []
+            for w in weights {
+                w_copy.push(w)
+            }
+            typo.proto.LayoutView.Split { id: id, axis: axis, children: move built, weights: move w_copy }
+        }
+    }
+}
+
+priv fn prune_pane_render_caches(
+    move caches: Map<u64, PaneRenderCache>,
+    panes: Vec<typo.core.Pane>,
+) -> Map<u64, PaneRenderCache> {
+    let kept = Map.new<u64, PaneRenderCache>()
+    for p in panes {
+        if caches.remove(p.id.raw) is .Some(entry) {
+            kept.insert(p.id.raw, move entry)
+        }
+    }
+    kept
+}
+
 priv fn build_layout_view(
     s: Session,
     node: typo.core.PaneNode,
@@ -1581,13 +2384,66 @@ priv fn build_lsp_status(s: Session, active_bidx: u64) -> str {
     }
 }
 
+/// Return `(hits, misses, reused_lines, rebuilt_lines)` for the per-pane render cache.
+pub fn Session.render_cache_stats(s: Session) -> (u64, u64, u64, u64) {
+    (
+        s.ui.render_cache_hits,
+        s.ui.render_cache_misses,
+        s.ui.render_cache_reused_lines,
+        s.ui.render_cache_rebuilt_lines,
+    )
+}
+
+pub fn Session.snapshot_cached(mut s: Session) -> typo.proto.ViewFrame {
+    let active_pidx = s.layout.active_index()
+    let active_bid = s.layout.panes[active_pidx].buffer_id
+    let active_bidx = s.find_buffer_index(active_bid) ?? 0
+    let active_eff = s.buffer_config(active_bidx)
+    let edit_stamp = std.mem.take(mut s.ui.last_single_line_edit)
+    let caches = std.mem.take(mut s.ui.pane_render_caches)
+    let stats = RenderCacheStats {
+        hits: s.ui.render_cache_hits
+        misses: s.ui.render_cache_misses
+        reused_lines: s.ui.render_cache_reused_lines
+        rebuilt_lines: s.ui.render_cache_rebuilt_lines
+    }
+    let layout_view = build_layout_view_cached(
+        s,
+        s.layout.root,
+        active_bidx,
+        active_eff,
+        edit_stamp,
+        mut caches,
+        mut stats,
+    )
+    if caches.len() > s.layout.panes.len() + 4 {
+        caches = prune_pane_render_caches(move caches, s.layout.panes)
+    }
+    s.ui.pane_render_caches = move caches
+    s.ui.render_cache_hits = stats.hits
+    s.ui.render_cache_misses = stats.misses
+    s.ui.render_cache_reused_lines = stats.reused_lines
+    s.ui.render_cache_rebuilt_lines = stats.rebuilt_lines
+    finish_snapshot(s, move layout_view, active_pidx, active_bid, active_bidx, active_eff)
+}
+
 pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
     let active_pidx = s.layout.active_index()
     let active_bid = s.layout.panes[active_pidx].buffer_id
     let active_bidx = s.find_buffer_index(active_bid) ?? 0
     let active_eff = s.buffer_config(active_bidx)
     let layout_view = build_layout_view(s, s.layout.root, active_bidx, active_eff)
+    finish_snapshot(s, move layout_view, active_pidx, active_bid, active_bidx, active_eff)
+}
 
+priv fn finish_snapshot(
+    s: Session,
+    move layout_view: typo.proto.LayoutView,
+    active_pidx: u64,
+    active_bid: typo.core.BufferId,
+    active_bidx: u64,
+    active_eff: EffectiveBufferConfig,
+) -> typo.proto.ViewFrame {
     let active_buf = s.buffers[active_bidx]
     let active_pane = s.layout.panes[active_pidx]
     let primary = active_pane.selections.primary_sel()

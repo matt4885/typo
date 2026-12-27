@@ -99,6 +99,75 @@ priv struct SnippetSession {
     current: u64
 }
 
+@derive(Eq)
+priv struct HighlighterState {
+    lang: HighlightLang
+    code_lexer: syntax.Lexer
+    in_md_fence: bool
+    md_fence_lexer: syntax.Lexer
+    md_fence_lang: HighlightLang
+}
+
+@derive(Copy, Eq)
+priv struct SingleLineEditPre {
+    pane_id: u64
+    buf_id: u64
+    buf_rev: u64
+    line_count: u64
+    cursor_line: u64
+}
+
+@derive(Copy, Eq)
+priv struct SingleLineEditStamp {
+    pane_id: u64
+    buf_id: u64
+    from_rev: u64
+    to_rev: u64
+    line_idx: u64
+}
+
+@derive(Copy, Eq)
+priv struct RenderCacheStats {
+    hits: u64
+    misses: u64
+    reused_lines: u64
+    rebuilt_lines: u64
+}
+
+priv struct PaneRenderCacheKey {
+    buf_id: u64
+    line_count: u64
+    read_only: bool
+    scroll_line: u64
+    scroll_col: u64
+    max_cols: u64
+    pane_rows: u64
+    is_active: bool
+    tab_width: u64
+    indent_guides: bool
+    whitespace: typo.proto.WhitespaceMode
+    whitespace_space: str
+    whitespace_tab: str
+    bracket_pair: Option<(u64, u64)>
+    lang: HighlightLang
+    syntax_key: str
+}
+
+priv struct CachedLineEntry {
+    line_idx: u64
+    start_state: HighlighterState
+    end_state: HighlighterState
+    line: typo.proto.VisibleLine
+}
+
+priv struct PaneRenderCache {
+    key: PaneRenderCacheKey
+    buf_rev: u64
+    cursor_line: u64
+    cursor_head: u64
+    entries: Vec<CachedLineEntry>
+}
+
 /// Client-local modal, overlay, macro, navigation, and confirmation state embedded in both
 /// `Session` and `ClientViewState` so `swap_client_view` swaps all per-client state atomically.
 priv struct ClientUiState {
@@ -144,6 +213,12 @@ priv struct ClientUiState {
     stashed_dired_buffers: Vec<typo.core.Buffer>
     manual_req_id: u64
     pending_clipboard: Option<str>
+    pane_render_caches: Map<u64, PaneRenderCache>
+    last_single_line_edit: Option<SingleLineEditStamp>
+    render_cache_hits: u64
+    render_cache_misses: u64
+    render_cache_reused_lines: u64
+    render_cache_rebuilt_lines: u64
 }
 
 priv fn ClientUiState.new() -> ClientUiState {
@@ -190,6 +265,12 @@ priv fn ClientUiState.new() -> ClientUiState {
         stashed_dired_buffers: []
         manual_req_id: 0
         pending_clipboard: .None
+        pane_render_caches: Map.new<u64, PaneRenderCache>()
+        last_single_line_edit: .None
+        render_cache_hits: 0
+        render_cache_misses: 0
+        render_cache_reused_lines: 0
+        render_cache_rebuilt_lines: 0
     }
 }
 

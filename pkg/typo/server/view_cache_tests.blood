@@ -1,0 +1,421 @@
+namespace typo.server
+
+priv fn vc_inline_diag_eq(a: Option<typo.proto.InlineDiag>, b: Option<typo.proto.InlineDiag>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => x.severity == y.severity && x.message == y.message
+        _ => false
+    }
+}
+
+priv fn assert_visible_lines_identical(a: typo.proto.VisibleLine, b: typo.proto.VisibleLine) {
+    assert a.line_number == b.line_number
+    assert a.is_continuation == b.is_continuation
+    assert a.is_cursor_line == b.is_cursor_line
+    assert a.indent_cols == b.indent_cols
+    assert a.gutter == b.gutter
+    assert a.diag == b.diag
+    assert vc_inline_diag_eq(a.inline_diag, b.inline_diag)
+    assert a.spans.len() == b.spans.len()
+    let i: u64 = 0
+    while i < a.spans.len() {
+        assert a.spans[i].text == b.spans[i].text
+        assert a.spans[i].kind == b.spans[i].kind
+        assert a.spans[i].tone == b.spans[i].tone
+        i = i + 1
+    }
+}
+
+priv fn assert_pane_views_identical(a: typo.proto.PaneView, b: typo.proto.PaneView) {
+    assert a.id == b.id
+    assert a.active == b.active
+    assert a.buffer_name == b.buffer_name
+    assert a.dirty == b.dirty
+    assert a.cursor == b.cursor
+    assert a.selection_count == b.selection_count
+    assert a.gutter_width == b.gutter_width
+    assert a.scroll_col == b.scroll_col
+    assert a.tab_width == b.tab_width
+    assert a.ruler_column == b.ruler_column
+    assert a.indent_guides == b.indent_guides
+    assert a.lines.len() == b.lines.len()
+    let i: u64 = 0
+    while i < a.lines.len() {
+        assert_visible_lines_identical(a.lines[i], b.lines[i])
+        i = i + 1
+    }
+}
+
+priv fn assert_layout_views_identical(a: typo.proto.LayoutView, b: typo.proto.LayoutView) {
+    match (a, b) {
+        (typo.proto.LayoutView.Leaf(pa), typo.proto.LayoutView.Leaf(pb)) => {
+            assert_pane_views_identical(pa, pb)
+        }
+        (
+            typo.proto.LayoutView.Split { id: ia, axis: xa, children: ca, weights: wa },
+            typo.proto.LayoutView.Split { id: ib, axis: xb, children: cb, weights: wb },
+        ) => {
+            assert ia == ib
+            assert xa == xb
+            assert ca.len() == cb.len()
+            assert wa.len() == wb.len()
+            let i: u64 = 0
+            while i < wa.len() {
+                assert wa[i] == wb[i]
+                i = i + 1
+            }
+            i = 0
+            while i < ca.len() {
+                assert_layout_views_identical(ca[i], cb[i])
+                i = i + 1
+            }
+        }
+        _ => assert false
+    }
+}
+
+priv fn vc_step_and_verify(mut s: Session, move ev: typo.proto.ClientEvent) -> typo.proto.ViewFrame needs { std.sys.Fs } {
+    let msg = s.step(move ev)
+    let cached_frame = match move msg {
+        .Some(typo.proto.ServerMsg.Frame(f)) => move f
+        _ => {
+            assert false
+            s.snapshot()
+        }
+    }
+    let fresh_frame = s.snapshot()
+    assert_layout_views_identical(cached_frame.layout, fresh_frame.layout)
+    cached_frame
+}
+
+priv fn vc_first_pane(frame: typo.proto.ViewFrame) -> typo.proto.PaneView {
+    match frame.layout {
+        typo.proto.LayoutView.Leaf(pv) => {
+            let lines: Vec<typo.proto.VisibleLine> = []
+            for l in pv.lines {
+                lines.push(clone_visible_line(l))
+            }
+            typo.proto.PaneView {
+                id: pv.id
+                active: pv.active
+                buffer_name: pv.buffer_name.clone()
+                dirty: pv.dirty
+                cursor: pv.cursor
+                selection_count: pv.selection_count
+                gutter_width: pv.gutter_width
+                scroll_col: pv.scroll_col
+                tab_width: pv.tab_width
+                ruler_column: pv.ruler_column
+                indent_guides: pv.indent_guides
+                lines: move lines
+            }
+        }
+        _ => {
+            assert false
+            typo.proto.PaneView {
+                id: typo.core.PaneId { raw: 0 }
+                active: false
+                buffer_name: ""
+                dirty: false
+                cursor: typo.core.TextPos { line: 1, col: 1 }
+                selection_count: 1
+                gutter_width: 0
+                scroll_col: 0
+                lines: []
+            }
+        }
+    }
+}
+
+priv fn vc_make_blood_source(num_lines: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(num_lines * 40)
+    let i: u64 = 0
+    while i < num_lines {
+        buf.push_str("let val_")
+        buf.push_u64(i)
+        buf.push_str(": u64 = ")
+        buf.push_u64(i * 3 + 1)
+        buf.push_str(" // item\n")
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+test "View cache: single-line typing hits cache, rebuilds only edited line, matches uncached snapshot" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("demo.blood", vc_make_blood_source(40))?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("demo.blood"))
+
+        // Move cursor to end of line 0 so typing stays inside the line and off brackets
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let (hits0, _, reused0, rebuilt0) = s.render_cache_stats()
+
+        let frame = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("a")))
+        let pv = vc_first_pane(frame)
+        let row_count = pv.lines.len()
+        assert row_count >= 20
+
+        let (hits1, _, reused1, rebuilt1) = s.render_cache_stats()
+        assert hits1 == hits0 + 1
+        assert rebuilt1 - rebuilt0 == 1
+        assert reused1 - reused0 == row_count - 1
+
+        // Type more chars and backspace: each keystroke should rebuild exactly 1 line
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("b")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("c")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace)))
+
+        let (hits2, _, reused2, rebuilt2) = s.render_cache_stats()
+        assert hits2 == hits1 + 3
+        assert rebuilt2 - rebuilt1 == 3
+        assert reused2 - reused1 == (row_count - 1) * 3
+    }
+}
+
+test "View cache: opening /* and closing */ block comment propagates across lines identically" {
+    provide { std.sys.MemFs } {
+        let src = "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nfn f() -> u64 { a + b }\n"
+        std.sys.write_text("comments.rs", src)?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 16 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("comments.rs"))
+
+        // Verify line 1 ("let b = 2") initially starts with Keyword tone
+        let init_pv = vc_first_pane(s.snapshot())
+        assert init_pv.lines[1].spans[0].tone == .Keyword
+
+        let (hits_before, _, _, rebuilt_before) = s.render_cache_stats()
+
+        // Type '/' then '*' at start of line 0 to open multiline block comment
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("/")))
+        let open_frame = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("*")))
+        let open_pv = vc_first_pane(open_frame)
+        assert open_pv.lines[1].spans[0].tone == .Comment
+        assert open_pv.lines[2].spans[0].tone == .Comment
+        assert open_pv.lines[3].spans[0].tone == .Comment
+        assert open_pv.lines[4].spans[0].tone == .Comment
+
+        // Cache hit and propagated re-lexing across all visible lines
+        let (hits_after_open, _, _, rebuilt_after_open) = s.render_cache_stats()
+        assert hits_after_open == hits_before + 2
+        assert rebuilt_after_open - rebuilt_before >= 6
+
+        // Now close the block comment with '*' '/' on line 0: lines 1..4 must restore Keyword/Function
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("*")))
+        let close_frame = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("/")))
+        let close_pv = vc_first_pane(close_frame)
+        assert close_pv.lines[1].spans[0].tone == .Keyword
+        assert close_pv.lines[2].spans[0].tone == .Keyword
+        assert close_pv.lines[4].spans[0].tone == .Keyword
+    }
+}
+
+test "View cache: markdown fenced code block toggle propagates cleanly" {
+    provide { std.sys.MemFs } {
+        let src = "``\nlet x = 1\nlet y = 2\n"
+        std.sys.write_text("notes.md", src)?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 14 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("notes.md"))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+
+        // Completing ``` opens a markdown fence, changing highlighting on lines 1 and 2
+        let f_open = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("`")))
+        let pv_open = vc_first_pane(f_open)
+        assert pv_open.lines[1].spans[0].tone == .StringLit
+
+        // Deleting the third backtick closes the fence and restores plain markdown lines
+        let f_close = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace)))
+        let pv_close = vc_first_pane(f_close)
+        assert pv_close.lines[1].spans[0].tone == .Plain
+    }
+}
+
+test "View cache: cursor movement with cursorline and relative line numbers reuses unmodified lines" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("nav.blood", vc_make_blood_source(30))?
+        let cfg = EditorConfig.default_config()
+        cfg.cursorline = true
+        cfg.line_numbers = .Relative
+        let s = Session.new_with_config(move cfg)
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 90, rows: 20 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("nav.blood"))
+
+        let (hits0, _, reused0, rebuilt0) = s.render_cache_stats()
+        // Move down one line: only old cursor line (0) and new cursor line (1) should rebuild
+        let f1 = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let pv1 = vc_first_pane(f1)
+        assert !pv1.lines[0].is_cursor_line
+        assert pv1.lines[1].is_cursor_line
+        let (hits1, _, reused1, rebuilt1) = s.render_cache_stats()
+        assert hits1 == hits0 + 1
+        assert rebuilt1 - rebuilt0 == 2
+        assert reused1 - reused0 == pv1.lines.len() - 2
+
+        // Move right one char on line 1: only line 1 should rebuild
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+        let (hits2, _, reused2, rebuilt2) = s.render_cache_stats()
+        assert hits2 == hits1 + 1
+        assert rebuilt2 - rebuilt1 == 1
+        assert reused2 - reused1 == pv1.lines.len() - 1
+    }
+}
+
+test "View cache: scrolling, resizing, newline insertion, undo, and deep-scroll warmup match uncached" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("big.blood", vc_make_blood_source(950))?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("big.blood"))
+
+        // Scroll viewport down
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.PaneScroll { pane: .None, delta_lines: 10 })
+        // Resize terminal
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Resize { cols: 70, rows: 18 })
+        // Insert newline (changes line_count -> cache miss + rebuild)
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        // Undo newline
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("/")))
+
+        // Jump past line 900 (> 800-line warmup boundary), type, and confirm cache hits cleanly
+        let active_pidx = s.layout.active_index()
+        let active_bidx = s.active_buffer_index()
+        let off_900 = s.buffers[active_bidx].rope.line_to_byte(900) ?? 0
+        s.layout.panes[active_pidx].selections = typo.core.Selections.single(off_900)
+        s.layout.panes[active_pidx].scroll_line = 895
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let (hits0, _, _, rebuilt0) = s.render_cache_stats()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("z")))
+        let (hits1, _, _, rebuilt1) = s.render_cache_stats()
+        assert hits1 == hits0 + 1
+        assert rebuilt1 - rebuilt0 == 1
+    }
+}
+
+test "View cache: whitespace, indent guides, git gutter, selections, brackets, and search stay exact" {
+    provide { std.sys.MemFs } {
+        let src = "fn main() {\n    let msg = \"hi\"   \n    let n = (1 + 2)\n}\n"
+        std.sys.write_text("opts.blood", src)?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 90, rows: 20 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("opts.blood"))
+
+        // Toggle whitespace modes
+        s.config.whitespace = .Trailing
+        let f_ws1 = s.snapshot_cached()
+        assert_layout_views_identical(f_ws1.layout, s.snapshot().layout)
+        s.config.whitespace = .All
+        let f_ws2 = s.snapshot_cached()
+        assert_layout_views_identical(f_ws2.layout, s.snapshot().layout)
+        s.config.whitespace = .None
+        let f_ws3 = s.snapshot_cached()
+        assert_layout_views_identical(f_ws3.layout, s.snapshot().layout)
+
+        // Toggle indent_guides and git_gutter
+        s.config.indent_guides = false
+        assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
+        s.config.indent_guides = true
+        s.config.git_gutter = false
+        assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
+        s.config.git_gutter = true
+        assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
+
+        // Active selection (C-Space then move right)
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch(" ")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+        // Clear selection with C-g
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("g")))
+
+        // Move onto '(' for bracket matching, then away
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("b")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("a")))
+
+        // Activate incremental search (C-s) and type query, then cancel (C-g)
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("s")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("e")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("g")))
+    }
+}
+
+test "View cache: split panes sharing one buffer never render stale inactive cursor or syntax" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("shared.rs", "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4\n")?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 20 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("shared.rs"))
+
+        // Split vertically (C-x 3) so both panes view shared.rs
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("3")))
+
+        // Move cursor in pane 2 to line 2, then focus back to pane 1 (C-x o)
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("o")))
+
+        // Type '/*' on line 0 in pane 1: pane 2's inactive cursor AND comment syntax must match fresh snapshot
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("/")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("*")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("*")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("/")))
+    }
+}
+
+test "Run-based slicing & short_tab_label: unicode, tabs, horizontal scroll, and tab collisions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("dir_a")?
+        std.sys.Fs.make_dir_all("dir_b")?
+        let src = "\tlet café = \"héllo 🚀 世界\"  \n\tlet x = e\u{0301} + 42\n"
+        std.sys.write_text("dir_a/mod.blood", src)?
+        std.sys.write_text("dir_b/mod.blood", "let other = 1\n")?
+        std.sys.write_text("unique.blood", "let u = 2\n")?
+
+        let cfg = EditorConfig.default_config()
+        cfg.tab_bar = .Always
+        cfg.whitespace = .Trailing
+        let s = Session.new_with_config(move cfg)
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 30, rows: 12 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("dir_a/mod.blood"))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("dir_b/mod.blood"))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("unique.blood"))
+
+        // Verify short_tab_label disambiguates colliding basenames and keeps unique basename short
+        let snap = s.snapshot()
+        let saw_a = false
+        let saw_b = false
+        let saw_u = false
+        for t in snap.tabs {
+            if t.name == "dir_a/mod.blood" { saw_a = true }
+            if t.name == "dir_b/mod.blood" { saw_b = true }
+            if t.name == "unique.blood" { saw_u = true }
+        }
+        assert saw_a
+        assert saw_b
+        assert saw_u
+
+        // Switch back to dir_a/mod.blood and horizontally scroll across tabs + unicode + combining marks
+        let target_id = for b in s.buffers {
+            if b.name.ends_with("dir_a/mod.blood") { break b.id }
+        } else {
+            s.buffers[0].id
+        }
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.SelectTab(target_id))
+        let pidx = s.layout.active_index()
+        s.layout.panes[pidx].scroll_col = 2
+        assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
+        s.layout.panes[pidx].scroll_col = 10
+        assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
+
+        // Switch to All whitespace mode and verify tabs/spaces + unicode match fresh snapshot
+        s.config.whitespace = .All
+        s.layout.panes[pidx].scroll_col = 0
+        assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
+    }
+}
