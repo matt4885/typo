@@ -238,3 +238,72 @@ test "DaemonHub routes client-local LSP hover, broadcasts shared LSP diagnostics
         assert !hub.session.has_pending_debounce()
     }
 }
+
+test "DaemonHub routes ManualReady, ShellPipeDone, interactive LSP replies, and Dired rev broadcasts to the right clients" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dwork")?
+        std.sys.write_text("/dwork/a.blood", "fn alpha() -> u64 { 1 }\n")?
+        std.sys.write_text("/dwork/b.blood", "fn beta() -> u64 { 2 }\n")?
+
+        let cfg = EditorConfig.default_config()
+        let hub = DaemonHub.new(move cfg, "")
+        hub.session.workspace_root = "/dwork"
+        hub.connect_client(1)
+        hub.connect_client(2)
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/dwork/a.blood"))
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.OpenFile("/dwork/b.blood"))
+
+        // 1. Client 1 triggers M-x manual (C-h m ls Ret); ManualReady routes ONLY to Client 1
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("h")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("m")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("u")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("s")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let outbox = hub.session.drain_compile_outbox()
+        assert outbox.len() == 1
+        let man_rid: u64 = match outbox[0] {
+            CompileReq.RunManual { req_id, .. } => req_id
+            _ => { assert false; 0 }
+        }
+        let man_deliv = hub.apply_compile_event(CompileEvent.ManualReady {
+            req_id: man_rid
+            topic: "ls"
+            text: .Some("NAME\n  ls - list directory contents\n")
+            error: .None
+        })
+        assert man_deliv.len() == 1
+        assert man_deliv[0].client_id == 1
+        match man_deliv[0].msg {
+            typo.proto.ServerMsg.Frame(f) => assert f.status.buffer_name == "*man ls*"
+            _ => assert false
+        }
+
+        // 2. Client 1 opens Dired and marks a file; monotonic rev ensures Client 2 also receives broadcast when viewing it
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("d")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let mark_deliv = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("m")))
+        // Both Client 1 (direct reply) and Client 2 (broadcast on shared_fingerprint change) get fresh frames!
+        assert mark_deliv.len() == 2
+
+        // 3. Client 1 requests LSP references; Client 2 types a char (queuing DidChange); ReferencesResult still goes to Client 1!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.OpenFile("/dwork/a.blood"))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("g")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("r")))
+        // Client 2 types a char (queues DidChange, NOT an interactive references request)
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("x")))
+        let locs: Vec<LspLocation> = []
+        locs.push(LspLocation { path: "/dwork/a.blood", line: 0, col_u16: 3 })
+        locs.push(LspLocation { path: "/dwork/b.blood", line: 0, col_u16: 3 })
+        let ref_deliv = hub.apply_lsp_event(LspEvent.ReferencesResult { lang: "blood", locations: move locs })
+        assert ref_deliv.len() == 1
+        assert ref_deliv[0].client_id == 1
+        match ref_deliv[0].msg {
+            typo.proto.ServerMsg.Frame(f) => assert f.picker.is_some()
+            _ => assert false
+        }
+    }
+}

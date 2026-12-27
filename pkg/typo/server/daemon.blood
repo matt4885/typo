@@ -33,6 +33,9 @@ pub struct DaemonHub {
     pub stopped: bool
     priv authed: Set<u64>
     priv last_lsp_client: Option<u64>
+    priv lsp_kind_owners: Map<str, u64>
+    priv manual_req_owners: Map<u64, u64>
+    priv shell_pipe_owners: Map<u64, u64>
 }
 
 pub fn DaemonHub.new(move config: EditorConfig, move auth_token: str) -> DaemonHub {
@@ -45,6 +48,9 @@ pub fn DaemonHub.new(move config: EditorConfig, move auth_token: str) -> DaemonH
         stopped: false
         authed: Set.new<u64>()
         last_lsp_client: .None
+        lsp_kind_owners: Map.new<str, u64>()
+        manual_req_owners: Map.new<u64, u64>()
+        shell_pipe_owners: Map.new<u64, u64>()
     }
 }
 
@@ -62,6 +68,47 @@ pub fn DaemonHub.new_with_extensions(
         stopped: false
         authed: Set.new<u64>()
         last_lsp_client: .None
+        lsp_kind_owners: Map.new<str, u64>()
+        manual_req_owners: Map.new<u64, u64>()
+        shell_pipe_owners: Map.new<u64, u64>()
+    }
+}
+
+priv fn lsp_request_owner_kind(sync: LspDocSync) -> Option<str> {
+    match sync {
+        LspDocSync.RequestHover { .. } => .Some("hover")
+        LspDocSync.RequestDefinition { .. }
+        | LspDocSync.RequestTypeDefinition { .. }
+        | LspDocSync.RequestImplementation { .. }
+        | LspDocSync.RequestDeclaration { .. } => .Some("def")
+        LspDocSync.RequestSignatureHelp { .. } => .Some("sig")
+        LspDocSync.RequestDocumentHighlight { .. } => .Some("highlights")
+        LspDocSync.RequestReferences { .. } => .Some("refs")
+        LspDocSync.RequestDocumentSymbols { .. }
+        | LspDocSync.RequestWorkspaceSymbols { .. } => .Some("sym")
+        LspDocSync.RequestCompletion { .. }
+        | LspDocSync.RequestCompletionResolve { .. } => .Some("comp")
+        LspDocSync.RequestCodeActions { .. } => .Some("actions")
+        _ => .None
+    }
+}
+
+priv fn lsp_event_owner_kind(ev: LspEvent) -> Option<str> {
+    match ev {
+        LspEvent.HoverResult { .. } => .Some("hover")
+        LspEvent.DefinitionResult { .. }
+        | LspEvent.TypeDefinitionResult { .. }
+        | LspEvent.ImplementationResult { .. }
+        | LspEvent.DeclarationResult { .. } => .Some("def")
+        LspEvent.SignatureHelpResult { .. } => .Some("sig")
+        LspEvent.DocumentHighlightResult { .. } => .Some("highlights")
+        LspEvent.ReferencesResult { .. } => .Some("refs")
+        LspEvent.DocumentSymbolsResult { .. }
+        | LspEvent.WorkspaceSymbolsResult { .. } => .Some("sym")
+        LspEvent.CompletionResult { .. }
+        | LspEvent.CompletionResolved { .. } => .Some("comp")
+        LspEvent.CodeActionsResult { .. } => .Some("actions")
+        _ => .None
     }
 }
 
@@ -129,16 +176,34 @@ pub fn DaemonHub.handle_event(
 
     let fp_before = hub.session.shared_fingerprint()
     let lsp_out_before = hub.session.lsp_outbox.len()
+    let compile_out_before = hub.session.compile_outbox.len()
     hub.session.swap_client_view(mut view)
     hub.session.reconcile_active_view()
     let reply = hub.session.step(move ev)
     let shutdown_all = hub.session.shutdown_requested
-    let queued_lsp = hub.session.lsp_outbox.len() > lsp_out_before
+    let li = lsp_out_before
+    while li < hub.session.lsp_outbox.len() {
+        if lsp_request_owner_kind(hub.session.lsp_outbox[li]) is .Some(kind_key) {
+            hub.lsp_kind_owners.insert(move kind_key, client_id)
+            hub.last_lsp_client = .Some(client_id)
+        }
+        li = li + 1
+    }
+    let ci = compile_out_before
+    while ci < hub.session.compile_outbox.len() {
+        match hub.session.compile_outbox[ci] {
+            CompileReq.RunManual { req_id, .. } => {
+                hub.manual_req_owners.insert(req_id, client_id)
+            }
+            CompileReq.ShellPipe { buffer_id, .. } => {
+                hub.shell_pipe_owners.insert(buffer_id.raw, client_id)
+            }
+            _ => {}
+        }
+        ci = ci + 1
+    }
     hub.session.swap_client_view(mut view)
     let fp_after = hub.session.shared_fingerprint()
-    if queued_lsp {
-        hub.last_lsp_client = .Some(client_id)
-    }
 
     if shutdown_all {
         hub.stopped = true
@@ -295,8 +360,20 @@ pub fn DaemonHub.apply_watch_event(
     hub.broadcast_to_authed(msg_opt)
 }
 
-/// Apply an asynchronous `CompileEvent` to shared session state and broadcast fresh `ViewFrame`s
-/// to every authenticated attached client so `*compilation*` streams live across all clients.
+priv fn DaemonHub.first_authed_client(hub: DaemonHub) -> Option<u64> {
+    let first: Option<u64> = .None
+    hub.clients.for_each { cid, _ =>
+        if first.is_none() && hub.authed.contains(cid) {
+            first = .Some(cid)
+        }
+    }
+    first
+}
+
+/// Apply an asynchronous `CompileEvent` in daemon mode:
+/// - `ManualReady` routes strictly to the requesting client's view state.
+/// - `ShellPipeDone` applies against the requesting client's selections/pane and broadcasts buffer updates to others.
+/// - `OutputChunk` / `Finished` stream into shared `*compilation*` and tail-scroll every client pane following it.
 pub fn DaemonHub.apply_compile_event(
     mut hub: DaemonHub,
     move ev: CompileEvent,
@@ -304,12 +381,151 @@ pub fn DaemonHub.apply_compile_event(
     if hub.stopped {
         return []
     }
-    let prev_msg = hub.session.message.clone()
-    if !hub.session.apply_compile_event(move ev) {
-        return []
+    match move ev {
+        CompileEvent.ManualReady { req_id, topic, text, error } => {
+            let owner_cid: Option<u64> = match hub.manual_req_owners.remove(req_id) {
+                .Some(cid) => if hub.authed.contains(cid) && hub.clients.get_view(cid).is_some() { .Some(cid) } else { hub.first_authed_client() }
+                .None => hub.first_authed_client()
+            }
+            let deliveries: Vec<ClientDelivery> = []
+            if owner_cid is .Some(cid) {
+                if hub.clients.remove(cid) is .Some(view) {
+                    hub.session.swap_client_view(mut view)
+                    hub.session.reconcile_active_view()
+                    let changed = hub.session.apply_compile_event(CompileEvent.ManualReady {
+                        req_id: req_id
+                        topic: move topic
+                        text: move text
+                        error: move error
+                    })
+                    let frame_opt: Option<typo.proto.ViewFrame> = if changed {
+                        .Some(hub.session.snapshot())
+                    } else {
+                        .None
+                    }
+                    hub.session.swap_client_view(mut view)
+                    hub.clients.insert(cid, move view)
+                    if frame_opt is .Some(fresh) {
+                        deliveries.push(ClientDelivery {
+                            client_id: cid
+                            msg: typo.proto.ServerMsg.Frame(move fresh)
+                        })
+                    }
+                }
+            }
+            return deliveries
+        }
+        CompileEvent.ShellPipeDone { buffer_id, buffer_rev, command, slices, outputs, error, insert_only } => {
+            let owner_cid: Option<u64> = match hub.shell_pipe_owners.remove(buffer_id.raw) {
+                .Some(cid) => if hub.authed.contains(cid) && hub.clients.get_view(cid).is_some() { .Some(cid) } else { hub.first_authed_client() }
+                .None => hub.first_authed_client()
+            }
+            let deliveries: Vec<ClientDelivery> = []
+            let changed = false
+            if owner_cid is .Some(cid) {
+                if hub.clients.remove(cid) is .Some(view) {
+                    hub.session.swap_client_view(mut view)
+                    hub.session.reconcile_active_view()
+                    changed = hub.session.apply_compile_event(CompileEvent.ShellPipeDone {
+                        buffer_id: buffer_id
+                        buffer_rev: buffer_rev
+                        command: move command
+                        slices: move slices
+                        outputs: move outputs
+                        error: move error
+                        insert_only: insert_only
+                    })
+                    let owner_frame: Option<typo.proto.ViewFrame> = if changed {
+                        .Some(hub.session.snapshot())
+                    } else {
+                        .None
+                    }
+                    hub.session.swap_client_view(mut view)
+                    hub.clients.insert(cid, move view)
+                    if owner_frame is .Some(fresh) {
+                        deliveries.push(ClientDelivery {
+                            client_id: cid
+                            msg: typo.proto.ServerMsg.Frame(move fresh)
+                        })
+                    }
+                }
+                if changed {
+                    let other_ids: Vec<u64> = []
+                    hub.clients.for_each { ocid, _ =>
+                        if ocid != cid && hub.authed.contains(ocid) {
+                            other_ids.push(ocid)
+                        }
+                    }
+                    for ocid in other_ids {
+                        if hub.clients.remove(ocid) is .Some(oview) {
+                            hub.session.swap_client_view(mut oview)
+                            hub.session.reconcile_active_view()
+                            let fresh = hub.session.snapshot()
+                            hub.session.swap_client_view(mut oview)
+                            hub.clients.insert(ocid, move oview)
+                            deliveries.push(ClientDelivery {
+                                client_id: ocid
+                                msg: typo.proto.ServerMsg.Frame(move fresh)
+                            })
+                        }
+                    }
+                }
+                return deliveries
+            }
+            let prev_msg = hub.session.message.clone()
+            if !hub.session.apply_compile_event(CompileEvent.ShellPipeDone {
+                buffer_id: buffer_id
+                buffer_rev: buffer_rev
+                command: move command
+                slices: move slices
+                outputs: move outputs
+                error: move error
+                insert_only: insert_only
+            }) {
+                return []
+            }
+            let m2 = changed_session_message(prev_msg, hub.session.message)
+            return hub.broadcast_to_authed(m2)
+        }
+        other => {
+            let prev_comp: Option<(typo.core.BufferId, u64)> = match find_compilation_buffer_index(hub.session) {
+                .Some(cbidx) => .Some((hub.session.buffers[cbidx].id, hub.session.buffers[cbidx].rope.line_count()))
+                .None => .None
+            }
+            let prev_msg = hub.session.message.clone()
+            if !hub.session.apply_compile_event(move other) {
+                return []
+            }
+            let msg_opt = changed_session_message(prev_msg, hub.session.message)
+            let deliveries: Vec<ClientDelivery> = []
+            let cids: Vec<u64> = []
+            hub.clients.for_each { cid, _ =>
+                if hub.authed.contains(cid) {
+                    cids.push(cid)
+                }
+            }
+            for cid in cids {
+                if hub.clients.remove(cid) is .Some(view) {
+                    hub.session.swap_client_view(mut view)
+                    hub.session.reconcile_active_view()
+                    if prev_comp is .Some((comp_id, old_lines)) {
+                        tail_scroll_compilation_panes_in_layout(mut hub.session, comp_id, old_lines)
+                    }
+                    if msg_opt is .Some(msg) {
+                        hub.session.message = msg.clone()
+                    }
+                    let fresh = hub.session.snapshot()
+                    hub.session.swap_client_view(mut view)
+                    hub.clients.insert(cid, move view)
+                    deliveries.push(ClientDelivery {
+                        client_id: cid
+                        msg: typo.proto.ServerMsg.Frame(move fresh)
+                    })
+                }
+            }
+            deliveries
+        }
     }
-    let msg_opt = changed_session_message(prev_msg, hub.session.message)
-    hub.broadcast_to_authed(msg_opt)
 }
 
 /// Apply an asynchronous `TermEvent` to shared terminal state and broadcast fresh `ViewFrame`s
@@ -366,21 +582,23 @@ pub fn DaemonHub.apply_lsp_event(
     }
 
     if client_local {
-        let target_cid: Option<u64> = match hub.last_lsp_client {
-            .Some(cid) => if hub.authed.contains(cid) && hub.clients.get_view(cid).is_some() { .Some(cid) } else { .None }
+        let kind_cid: Option<u64> = match lsp_event_owner_kind(ev) {
+            .Some(k) => match hub.lsp_kind_owners.get_cloned(k) {
+                .Some(c) => if hub.authed.contains(c) && hub.clients.get_view(c).is_some() { .Some(c) } else { .None }
+                .None => .None
+            }
             .None => .None
+        }
+        let target_cid: Option<u64> = match kind_cid {
+            .Some(cid) => .Some(cid)
+            .None => match hub.last_lsp_client {
+                .Some(cid) => if hub.authed.contains(cid) && hub.clients.get_view(cid).is_some() { .Some(cid) } else { .None }
+                .None => .None
+            }
         }
         let chosen_cid: Option<u64> = match target_cid {
             .Some(cid) => .Some(cid)
-            .None => {
-                let first: Option<u64> = .None
-                hub.clients.for_each { cid, _ =>
-                    if first.is_none() && hub.authed.contains(cid) {
-                        first = .Some(cid)
-                    }
-                }
-                first
-            }
+            .None => hub.first_authed_client()
         }
         if chosen_cid is .Some(cid) {
             if hub.clients.remove(cid) is .Some(view) {

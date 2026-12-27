@@ -537,8 +537,9 @@ priv fn request_manual_page(mut s: Session, raw_topic: str) {
     let pidx = s.layout.active_index()
     let pane_cols = s.layout.panes[pidx].last_cols
     let width: u32 = if pane_cols > 12 { (pane_cols - 6).to_u32() } else { 80u32 }
-    s.manual_req_id = s.manual_req_id + 1
-    let rid = s.manual_req_id
+    s.next_manual_req_id = s.next_manual_req_id + 1
+    let rid = s.next_manual_req_id
+    s.ui.manual_req_id = rid
     s.compile_outbox.push(CompileReq.RunManual {
         req_id: rid
         topic: trimmed.clone()
@@ -555,7 +556,7 @@ pub fn apply_manual_ready(
     text: Option<str>,
     error: Option<str>,
 ) -> bool {
-    if req_id != s.manual_req_id && s.manual_req_id > 0 {
+    if req_id != s.ui.manual_req_id && s.ui.manual_req_id > 0 {
         return false
     }
     match error {

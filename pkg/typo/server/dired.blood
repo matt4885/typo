@@ -289,9 +289,11 @@ priv fn render_dired_text(st: DiredBufferState) -> str {
 
 priv fn replace_buffer_text_reset_undo(mut s: Session, bidx: u64, text: str, read_only: bool) {
     let bid = s.buffers[bidx].id
+    let next_rev = typo.core.Revision.next(s.buffers[bidx].rev)
     let name = s.buffers[bidx].name.clone()
     let fresh = typo.core.Buffer.new_readonly(bid, name, text)
     fresh.read_only = read_only
+    fresh.rev = next_rev
     s.buffers[bidx] = move fresh
     s.ast_ctx.evict_buffer(bid.raw)
 }

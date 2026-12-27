@@ -140,6 +140,7 @@ priv struct ClientUiState {
     confirm_overwrite_pending: bool
     dired_pending_delete: Option<DiredPendingDelete>
     dired_prompt_target: Option<DiredPromptTarget>
+    manual_req_id: u64
     pending_clipboard: Option<str>
 }
 
@@ -183,6 +184,7 @@ priv fn ClientUiState.new() -> ClientUiState {
         confirm_overwrite_pending: false
         dired_pending_delete: .None
         dired_prompt_target: .None
+        manual_req_id: 0
         pending_clipboard: .None
     }
 }
@@ -248,7 +250,7 @@ pub struct Session {
     pub terminals: Vec<TermInstance>
     pub term_outbox: Vec<TermReq>
     pub dired_buffers: Map<u64, DiredBufferState>
-    pub manual_req_id: u64
+    priv next_manual_req_id: u64
     priv next_term_id: u64
     priv compile_parse_dir: str
     priv compile_parsed_lines: u64
@@ -341,7 +343,7 @@ pub fn Session.new_with_config_and_extensions(
         terminals: []
         term_outbox: []
         dired_buffers: Map.new<u64, DiredBufferState>()
-        manual_req_id: 0
+        next_manual_req_id: 0
         next_term_id: 0
         compile_parse_dir: ""
         compile_parsed_lines: 0

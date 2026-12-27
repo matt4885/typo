@@ -1130,7 +1130,10 @@ priv fn ensure_compilation_buffer_reset(mut s: Session, header: str) -> typo.cor
     match find_compilation_buffer_index(s) {
         .Some(idx) => {
             let bid = s.buffers[idx].id
-            s.buffers[idx] = typo.core.Buffer.new_readonly(bid, "*compilation*", header)
+            let next_rev = typo.core.Revision.next(s.buffers[idx].rev)
+            let fresh = typo.core.Buffer.new_readonly(bid, "*compilation*", header)
+            fresh.rev = next_rev
+            s.buffers[idx] = move fresh
             let end_off = s.buffers[idx].rope.byte_len()
             // Reset all panes viewing `*compilation*` to the end of the fresh header so auto-scroll engages
             let pi: u64 = 0
@@ -1271,6 +1274,34 @@ priv fn ingest_compile_output_lines(mut s: Session, chunk: str, flush_trailing: 
         s.compile_pending_line = ""
     } else {
         s.compile_pending_line = move rem
+    }
+}
+
+/// Advance any panes in the currently active layout that were following the tail of `*compilation*`
+/// (used in both standalone and daemon per-client broadcasts).
+priv fn tail_scroll_compilation_panes_in_layout(mut s: Session, comp_id: typo.core.BufferId, old_lines: u64) {
+    let cbidx = match find_compilation_buffer_index(s) {
+        .Some(idx) => idx
+        .None => return
+    }
+    let new_end = s.buffers[cbidx].rope.byte_len()
+    let new_lines = s.buffers[cbidx].rope.line_count()
+    let pi: u64 = 0
+    while pi < s.layout.panes.len() {
+        if s.layout.panes[pi].buffer_id == comp_id {
+            let head = s.layout.panes[pi].selections.primary_sel().head
+            let cur_line = s.buffers[cbidx].rope.byte_to_line(head) ?? 0
+            if cur_line + 2 >= old_lines {
+                s.layout.panes[pi].selections = typo.core.Selections.single(new_end)
+                let rows = if s.layout.panes[pi].last_rows > 0 { s.layout.panes[pi].last_rows } else { 10 }
+                if new_lines > rows {
+                    s.layout.panes[pi].scroll_line = new_lines - rows
+                } else {
+                    s.layout.panes[pi].scroll_line = 0
+                }
+            }
+        }
+        pi = pi + 1
     }
 }
 

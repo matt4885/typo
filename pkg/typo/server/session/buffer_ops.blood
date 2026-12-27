@@ -177,7 +177,10 @@ priv fn open_git_buffer_diff(mut s: Session) needs { std.sys.Fs } {
     let target_id = match existing_idx {
         .Some(idx) => {
             let bid = s.buffers[idx].id
-            s.buffers[idx] = typo.core.Buffer.new_readonly(bid, diff_name, diff_text)
+            let next_rev = typo.core.Revision.next(s.buffers[idx].rev)
+            let fresh = typo.core.Buffer.new_readonly(bid, diff_name, diff_text)
+            fresh.rev = next_rev
+            s.buffers[idx] = move fresh
             bid
         }
         .None => {
