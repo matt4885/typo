@@ -1453,14 +1453,16 @@ test "Settings picker C-s persists every [editor] setting cleanly into config.to
 }
 
 test "upsert_toml_editor_key updates nested [editor.statusline], [editor.whitespace_chars], and rulers without reload shadowing" {
-    let raw = "[editor]\nrulers = [80]\n\n[editor.statusline]\ngit_branch = true\neol = true\n\n[editor.whitespace_chars]\nspace = \"·\"\n"
+    let raw = "[editor]\nrulers = [80]\n\n[editor.statusline]\ngit_branch = true\nlsp_status = true\neol = true\n\n[editor.whitespace_chars]\nspace = \"·\"\n"
     let t1 = upsert_toml_editor_key(raw, "status_git_branch", "false")
-    let t2 = upsert_toml_editor_key(t1, "whitespace_space", "\"_\"")
+    let t1b = upsert_toml_editor_key(t1, "status_lsp", "false")
+    let t2 = upsert_toml_editor_key(t1b, "whitespace_space", "\"_\"")
     let t3 = upsert_toml_editor_key(t2, "ruler_column", "100")
 
     let cfg = EditorConfig.default_config()
     merge_config_toml(mut cfg, t3)?
     assert !cfg.status_git_branch
+    assert !cfg.status_lsp
     assert cfg.status_eol
     assert cfg.whitespace_space == "_"
     assert cfg.ruler_column == 100
@@ -1469,4 +1471,147 @@ test "upsert_toml_editor_key updates nested [editor.statusline], [editor.whitesp
     let cfg2 = EditorConfig.default_config()
     merge_config_toml(mut cfg2, t4)?
     assert cfg2.ruler_column == 0
+}
+
+test "SettingDescriptor table invariants: unique keys/commands, formatting, picker parity, toggle/cycle/bounds, and TOML round-trip" {
+    let descs = all_setting_descriptors()
+    let default_cfg = EditorConfig.default_config()
+    let cands = build_settings_candidates(default_cfg)
+    assert descs.len() == cands.len()
+    assert descs.len() >= 55
+
+    let builtin_cmd_names = Set.new<str>()
+    for cmd in typo.core.builtin_commands() {
+        let _ = builtin_cmd_names.insert(cmd.name.clone())
+    }
+
+    let seen_keys = Set.new<str>()
+    let seen_cmds = Set.new<str>()
+
+    let i: u64 = 0
+    while i < descs.len() {
+        let desc = descs[i]
+        let cand = cands[i]
+
+        // 1. Unique non-empty keys and complete picker metadata
+        assert !desc.key.is_empty()
+        assert !desc.title.is_empty()
+        assert !desc.category.is_empty()
+        assert !desc.default_display.is_empty()
+        assert !desc.doc.is_empty()
+        assert !seen_keys.contains(desc.key)
+        let _ = seen_keys.insert(desc.key.clone())
+
+        // 2. Exact 1-to-1 match with build_settings_candidates
+        assert cand.detail == desc.key
+        assert cand.label == desc.title
+        assert !cand.badge.is_empty()
+        assert cand.preview_text.is_some()
+
+        // 3. Lookup helpers resolve back to exact same descriptor
+        if find_setting_descriptor(desc.key) is .Some(found) {
+            assert found.id == desc.id
+        } else {
+            assert false
+        }
+
+        // 4. Unique non-empty set.* command names, registered in builtin_commands(), with non-None previews
+        if !desc.cmd_name.is_empty() {
+            assert !seen_cmds.contains(desc.cmd_name)
+            let _ = seen_cmds.insert(desc.cmd_name.clone())
+            assert builtin_cmd_names.contains(desc.cmd_name)
+            assert setting_value_for_command(default_cfg, desc.cmd_name).is_some()
+            if find_setting_by_command(desc.cmd_name) is .Some(found_cmd) {
+                assert found_cmd.id == desc.id
+            } else {
+                assert false
+            }
+        }
+        if !desc.toggle_cmd.is_empty() {
+            assert !seen_cmds.contains(desc.toggle_cmd)
+            let _ = seen_cmds.insert(desc.toggle_cmd.clone())
+            assert builtin_cmd_names.contains(desc.toggle_cmd)
+            assert setting_value_for_command(default_cfg, desc.toggle_cmd).is_some()
+        }
+
+        // 5. Default TOML value formatting + round-trip via upsert_toml_editor_key & parse_config_toml
+        let toml_val = match toml_value_for_editor_setting(default_cfg, desc.key) {
+            .Some(v) => v
+            .None => {
+                assert false
+                ""
+            }
+        }
+        assert !toml_val.is_empty()
+        let serialized = upsert_toml_editor_key("[editor]\n", desc.key, toml_val)
+        let parsed = parse_config_toml(serialized)?
+        assert validate_config_semantics(parsed).is_none()
+        assert toml_value_for_editor_setting(parsed, desc.key) == .Some(toml_val.clone())
+
+        // 6. Flip/cycle round-trips through TOML parser + validator
+        match desc.kind {
+            SettingKind.Bool { .. } => {
+                let flipped_toml = if toml_val == "true" { "false" } else { "true" }
+                let doc = upsert_toml_editor_key("[editor]\n", desc.key, flipped_toml)
+                let reparsed = parse_config_toml(doc)?
+                assert validate_config_semantics(reparsed).is_none()
+                assert toml_value_for_editor_setting(reparsed, desc.key) == .Some(flipped_toml)
+            }
+            SettingKind.Cycle { options, .. } => {
+                let expected_steps = options.split("|").len()
+                let probe = EditorConfig.default_config()
+                let start_toml = toml_value_for_editor_setting(probe, desc.key) ?? ""
+                let step: u64 = 0
+                while step < expected_steps {
+                    let cycled_val = match cycle_enum_setting(mut probe, desc.id) {
+                        .Some(v) => v
+                        .None => {
+                            assert false
+                            ""
+                        }
+                    }
+                    let quoted = toml_quote_str(cycled_val)
+                    let doc = upsert_toml_editor_key("[editor]\n", desc.key, quoted)
+                    let reparsed = parse_config_toml(doc)?
+                    assert validate_config_semantics(reparsed).is_none()
+                    assert toml_value_for_editor_setting(reparsed, desc.key) == .Some(quoted)
+                    step = step + 1
+                }
+                assert toml_value_for_editor_setting(probe, desc.key) == .Some(start_toml)
+            }
+            SettingKind.Int { min, max, .. } => {
+                let doc_min = upsert_toml_editor_key("[editor]\n", desc.key, "${min}")
+                let parsed_min = parse_config_toml(doc_min)?
+                assert toml_value_for_editor_setting(parsed_min, desc.key) == .Some("${min}")
+                let doc_max = upsert_toml_editor_key("[editor]\n", desc.key, "${max}")
+                let parsed_max = parse_config_toml(doc_max)?
+                assert toml_value_for_editor_setting(parsed_max, desc.key) == .Some("${max}")
+            }
+            _ => {}
+        }
+
+        i = i + 1
+    }
+
+    // 7. Live toggle/cycle & numeric prompt bounds check via Session
+    provide { std.sys.MemFs } {
+        let s = Session.new()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 28 })
+        for desc in descs {
+            match desc.kind {
+                SettingKind.Bool { .. } | SettingKind.Cycle { .. } => {
+                    assert toggle_or_cycle_setting(mut s, desc.key)
+                    assert !s.message.is_empty()
+                }
+                SettingKind.Int { min, max, .. } => {
+                    apply_setting_prompt_value(mut s, desc.key, "${min}")
+                    assert toml_value_for_editor_setting(s.config, desc.key) == .Some("${min}")
+                    apply_setting_prompt_value(mut s, desc.key, "${max + 1}")
+                    assert toml_value_for_editor_setting(s.config, desc.key) == .Some("${min}")
+                    assert s.message.contains("between ${min} and ${max}")
+                }
+                _ => {}
+            }
+        }
+    }
 }
