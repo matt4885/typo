@@ -419,3 +419,53 @@ test "Run-based slicing & short_tab_label: unicode, tabs, horizontal scroll, and
         assert_layout_views_identical(s.snapshot_cached().layout, s.snapshot().layout)
     }
 }
+
+test "View cache: typing and backspace while completion popup is open hits dirty-line cache and matches uncached" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("comp_cache.blood", vc_make_blood_source(60))?
+        let s = Session.new()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.OpenFile("comp_cache.blood"))
+
+        let bid = s.buffers[s.active_buffer_index()].id
+        let items: Vec<LspCompletionItem> = [
+            LspCompletionItem {
+                label: "alpha_one"
+                kind_label: "fn"
+                detail: "fn() -> u64"
+                documentation: ""
+                insert_text: "alpha_one"
+                filter_text: ""
+                text_edit: .None
+            },
+            LspCompletionItem {
+                label: "alpha_two"
+                kind_label: "fn"
+                detail: "fn() -> u64"
+                documentation: ""
+                insert_text: "alpha_two"
+                filter_text: ""
+                text_edit: .None
+            },
+        ]
+        s.ui.completion = .Some(CompletionState {
+            lang: "blood"
+            buffer_id: bid
+            prefix_start_byte: 0
+            user_navigated: false
+            items: move items
+            filtered: [RankedCandidate { index: 0, score: 100 }, RankedCandidate { index: 1, score: 90 }]
+            selected: 0
+            scroll_offset: 0
+        })
+
+        let (hits0, _, reused0, rebuilt0) = s.render_cache_stats()
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("a")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("l")))
+        let _ = vc_step_and_verify(mut s, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Backspace)))
+        let (hits1, _, reused1, rebuilt1) = s.render_cache_stats()
+        assert hits1 == hits0 + 3
+        assert rebuilt1 - rebuilt0 == 3
+        assert reused1 > reused0
+    }
+}

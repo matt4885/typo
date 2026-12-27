@@ -1688,7 +1688,6 @@ priv fn capture_single_line_edit_pre(s: Session, key: typo.core.KeyEvent) -> Opt
         || s.ui.prefix_arg.is_some()
         || s.ui.describe_key_mode
         || s.ui.picker.is_some()
-        || s.ui.completion.is_some()
         || s.ui.prompt.is_some()
         || s.ui.query_replace.is_some()
         || s.ui.search.is_some()
