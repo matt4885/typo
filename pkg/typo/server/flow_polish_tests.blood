@@ -436,3 +436,50 @@ test "ffap skips URLs (http/https/ftp/mailto) and supports quoted paths with spa
         assert s.message.contains("No path")
     }
 }
+
+test "man overstrike cleanup preserves base chars (underline/bold/bullet/accents/UTF-8) and xrefs support + and ::" {
+    // 1. Underline (both _\bX and X\b_) and bold (X\bX), including multi-byte UTF-8 and literal _\b_
+    assert clean_man_overstrikes("_\u{0008}o_\u{0008}p_\u{0008}e_\u{0008}n") == "open"
+    assert clean_man_overstrikes("o\u{0008}_p\u{0008}_e\u{0008}_n\u{0008}_") == "open"
+    assert clean_man_overstrikes("_\u{0008}_") == "_"
+    assert clean_man_overstrikes("N\u{0008}NA\u{0008}AM\u{0008}ME\u{0008}E") == "NAME"
+    assert clean_man_overstrikes("é\u{0008}é _\u{0008}ü ü\u{0008}_") == "é ü ü"
+
+    // 2. Roff bullet (+\bo, o\b+, bold +\b+\bo\bo) -> • (U+2022)
+    assert clean_man_overstrikes("  +\u{0008}o item1\n  o\u{0008}+ item2\n  +\u{0008}+\u{0008}o\u{0008}o item3\n") == "  • item1\n  • item2\n  • item3\n"
+
+    // 3. Accent / diacritic overstrikes preserve the base letter regardless of order
+    assert clean_man_overstrikes("caf`\u{0008}e caf'\u{0008}e cafe\u{0008}' ^\u{0008}a a\u{0008}^ ~\u{0008}n n\u{0008}~ \"\u{0008}u u\u{0008}\"") == "cafe cafe cafe a a n n u u"
+    assert clean_man_overstrikes("e\u{0008}\u{0301} e\u{0008}e\u{0008}'") == "e e"
+
+    // 4. Man xrefs allow + and :: without swallowing surrounding prose punctuation
+    let r1 = typo.core.Rope.from_str("See (g++(1)), c++filt(1), Foo::Bar(3pm): and std::vector(3).")
+    assert extract_man_xref_at_cursor(r1, 5) == .Some("g++(1)")
+    assert extract_man_xref_at_cursor(r1, 7) == .Some("g++(1)")
+    assert extract_man_xref_at_cursor(r1, 10) == .Some("g++(1)")
+    // Outer '(' and ')' around (g++(1)) are NOT swallowed
+    assert extract_man_xref_at_cursor(r1, 4).is_none()
+    assert extract_man_xref_at_cursor(r1, 11).is_none()
+
+    assert extract_man_xref_at_cursor(r1, 16) == .Some("c++filt(1)")
+    assert extract_man_xref_at_cursor(r1, 28) == .Some("Foo::Bar(3pm)")
+    assert extract_man_xref_at_cursor(r1, 33) == .Some("Foo::Bar(3pm)")
+    // Trailing ':' after Foo::Bar(3pm): is NOT swallowed
+    assert extract_man_xref_at_cursor(r1, 39).is_none()
+
+    assert extract_man_xref_at_cursor(r1, 48) == .Some("std::vector(3)")
+
+    // Single colon prefix and empty/trailing :: are not swallowed
+    let r2 = typo.core.Rope.from_str("note:open(2) ::stat(2) bad::(1)")
+    assert extract_man_xref_at_cursor(r2, 6) == .Some("open(2)")
+    assert extract_man_xref_at_cursor(r2, 16) == .Some("stat(2)")
+    assert extract_man_xref_at_cursor(r2, 26).is_none()
+
+    // Topic arg parsing works on g++(1) and Foo::Bar(3pm)
+    let (gpp_args, gpp_lbl) = parse_manual_topic_args("g++(1)")
+    assert gpp_args.len() == 2 && gpp_args[0] == "1" && gpp_args[1] == "g++"
+    assert gpp_lbl == "g++(1)"
+    let (pm_args, pm_lbl) = parse_manual_topic_args("Foo::Bar(3pm)")
+    assert pm_args.len() == 2 && pm_args[0] == "3pm" && pm_args[1] == "Foo::Bar"
+    assert pm_lbl == "Foo::Bar(3pm)"
+}
