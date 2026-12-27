@@ -13,7 +13,7 @@ priv fn queue_lsp_sync_for_buffer_opts(mut s: Session, bidx: u64, is_open: bool,
         .None => return
     }
     let lang = s.buffer_lang(bidx).mode_name
-    if s.config.lsp_for_lang(lang).is_none() {
+    if !s.config.has_lsp_for_lang(lang) {
         return
     }
     let bid_raw = s.buffers[bidx].id.raw
@@ -53,7 +53,7 @@ priv fn mark_buffer_mutated(mut s: Session, bidx: u64) needs { std.sys.Fs } {
         let bid_raw = s.buffers[bidx].id.raw
         if s.buffers[bidx].path.is_some() {
             let lang = s.buffer_lang(bidx).mode_name
-            if s.config.lsp_for_lang(lang).is_some() {
+            if s.config.has_lsp_for_lang(lang) {
                 let _ = s.lsp_dirty_buffers.insert(bid_raw)
                 let _ = s.lsp_diag_dirty_buffers.insert(bid_raw)
             }

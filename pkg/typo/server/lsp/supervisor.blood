@@ -108,7 +108,7 @@ pub fn forward_session_lsp_outbox(
                 }
             }
             LspDocSync.DidClose { lang, path } => {
-                if s.config.lsp_for_lang(lang).is_some() {
+                if s.config.has_lsp_for_lang(lang) {
                     let uri = path_to_file_uri(resolve_abs_path(workspace_abs, path))
                     let json = build_did_close_json(uri)
                     let _ = to_lsp_tx.try_send(LspSupervisorCmd.Send { lang: move lang, msg: LspOutgoing.RawJson(move json) })

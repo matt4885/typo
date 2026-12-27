@@ -617,6 +617,12 @@ test "config [lsp.<lang>] overrides and --health report" {
     }
     assert cfg.lsp_for_lang("python").is_none()
     assert cfg.lsp_for_lang("blood").is_some()
+    assert !cfg.has_lsp_for_lang("python")
+    assert cfg.has_lsp_for_lang("blood")
+    assert cfg.has_lsp_for_lang("typescript")
+    assert !cfg.has_lsp_for_lang("nonexistent-lang")
+    cfg.lsp_enabled = false
+    assert !cfg.has_lsp_for_lang("blood")
 }
 
 test "stdlib polish: Did-you-mean config suggestions, binary-safe preview, and OSC 52 clipboard emission" {
@@ -1091,11 +1097,39 @@ priv fn line_has_span(line: typo.proto.VisibleLine, needle: str, want: typo.prot
 }
 
 test "YAML syntax highlighting, .yml/.yaml auto-detection, and language_from_mode_name catalog" {
-    // Auto-detection for .yml / .yaml (case-insensitive)
+    // Auto-detection for .yml / .yaml (case-insensitive) and file_extension edge cases
     assert detect_language("config.yml").mode_name == "yaml"
     assert detect_language("config.yml").lang == .Yaml
     assert detect_language("dir/docker-compose.yaml").mode_name == "yaml"
     assert detect_language("CI.YAML").lang == .Yaml
+    assert file_extension(".gitignore") == "gitignore"
+    assert file_extension("dir/.gitignore") == "gitignore"
+    assert file_extension(".typo.toml") == "toml"
+    assert file_extension("foo.") == ""
+    assert file_extension("dir/.") == ""
+    assert file_extension("Makefile") == ""
+    assert file_extension("foo.d/bar") == ""
+    assert file_extension("foo.d/bar.RS") == "rs"
+    assert detect_language("foo.d/bar").mode_name == "fundamental"
+    assert detect_language("foo.").mode_name == "fundamental"
+    assert detect_language(".gitignore").mode_name == "fundamental"
+    assert detect_language(".typo.toml").mode_name == "toml"
+    assert detect_language("foo.d/bar.RS").mode_name == "rust"
+
+    // LineHighlighter reuses scratch buffer cleanly across multiple code & markdown fence lines
+    let hl_code = LineHighlighter.new(detect_language("main.blood"))
+    let spans: Vec<ToneSpan> = []
+    hl_code.step_line("pub fn main() {", true, mut spans)
+    assert !spans.is_empty()
+    hl_code.step_line("    let x = 42", true, mut spans)
+    assert !spans.is_empty()
+    hl_code.step_line("}", true, mut spans)
+
+    let hl_md = LineHighlighter.new(detect_language("README.md"))
+    hl_md.step_line("```blood", true, mut spans)
+    hl_md.step_line("pub fn demo() -> u64 { 1 }", true, mut spans)
+    assert !spans.is_empty()
+    hl_md.step_line("```", true, mut spans)
 
     // Canonical mode name lookups & aliases
     assert language_from_mode_name("YAML").lang == .Yaml

@@ -791,7 +791,7 @@ pub fn sync_open_buffers_after_renames(
             }
             let bid = s.buffers[bidx].id
             let old_lang = s.buffer_lang(bidx).mode_name
-            if !old_bp.is_empty() && s.config.lsp_enabled && s.config.lsp_for_lang(old_lang).is_some() {
+            if !old_bp.is_empty() && s.config.has_lsp_for_lang(old_lang) {
                 s.lsp_outbox.push(LspDocSync.DidClose { lang: move old_lang, path: move old_bp })
             }
             let display_name = display_dir_label(new_bp, s.workspace_root)

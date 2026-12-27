@@ -36,13 +36,35 @@ priv fn ascii_lower(s: str) -> str {
 }
 
 priv fn file_extension(path: str) -> str {
-    let parts = path.split("/")
-    let base = if parts.is_empty() { path } else { parts[parts.len() - 1] }
-    let dots = base.split(".")
-    if dots.len() <= 1 {
-        return ""
+    let n = path.len()
+    let i = n
+    let has_upper = false
+    while i > 0 {
+        i = i - 1
+        let b = path.byte(i)
+        if b == 47u8 {
+            return ""
+        }
+        if b == 46u8 {
+            if i + 1 >= n {
+                return ""
+            }
+            if !has_upper {
+                return path[(i + 1)..n].clone()
+            }
+            let buf = std.bytes.Bytes.with_capacity(n - (i + 1))
+            let j = i + 1
+            while j < n {
+                buf.push_byte(typo.core.ascii_lower_byte(path.byte(j)))
+                j = j + 1
+            }
+            return buf.into_str_lossy()
+        }
+        if typo.core.is_ascii_upper_byte(b) {
+            has_upper = true
+        }
     }
-    ascii_lower(dots[dots.len() - 1])
+    ""
 }
 
 /// Curated list of built-in selectable languages (including `"auto"` to reset to filename auto-detection).
@@ -742,6 +764,7 @@ pub struct LineHighlighter {
     priv in_md_fence: bool
     priv md_fence_lexer: syntax.Lexer
     priv md_fence_lang: HighlightLang
+    priv raw_scratch: Vec<syntax.Span>
 }
 
 pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
@@ -756,6 +779,7 @@ pub fn LineHighlighter.new(info: LangInfo) -> LineHighlighter {
         in_md_fence: false
         md_fence_lexer: syntax.start("")
         md_fence_lang: .Plain
+        raw_scratch: Vec.with_capacity<syntax.Span>(32)
     }
 }
 
@@ -1014,10 +1038,10 @@ pub fn LineHighlighter.step_line(
     match hl.lang {
         HighlightLang.Plain => {}
         HighlightLang.Code(_) => {
-            let raw: Vec<syntax.Span> = []
-            syntax.lex_line(mut hl.code_lexer, line, mut raw)
+            hl.raw_scratch.clear()
+            syntax.lex_line(mut hl.code_lexer, line, mut hl.raw_scratch)
             if emit {
-                for sp in raw {
+                for sp in hl.raw_scratch {
                     let tone = map_syntax_tone(sp.tone)
                     if tone != .Plain {
                         out.push(ToneSpan { start: sp.start, end: sp.end, tone: tone })
@@ -1077,10 +1101,10 @@ pub fn LineHighlighter.step_line(
             if hl.in_md_fence {
                 match hl.md_fence_lang {
                     HighlightLang.Code(_) => {
-                        let raw: Vec<syntax.Span> = []
-                        syntax.lex_line(mut hl.md_fence_lexer, line, mut raw)
+                        hl.raw_scratch.clear()
+                        syntax.lex_line(mut hl.md_fence_lexer, line, mut hl.raw_scratch)
                         if emit {
-                            for sp in raw {
+                            for sp in hl.raw_scratch {
                                 let tone = map_syntax_tone(sp.tone)
                                 if tone != .Plain {
                                     out.push(ToneSpan { start: sp.start, end: sp.end, tone: tone })

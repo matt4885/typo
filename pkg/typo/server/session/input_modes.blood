@@ -738,7 +738,7 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 }
                 PromptKind.WorkspaceSymbol => {
                     let lang = workspace_symbol_lsp_lang(s)
-                    if s.config.lsp_for_lang(lang).is_none() {
+                    if !s.config.has_lsp_for_lang(lang) {
                         s.message = "No LSP configured for ${lang}"
                     } else {
                         s.ui.pending_comp_req = .None

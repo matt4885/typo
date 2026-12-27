@@ -416,6 +416,21 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
     eff
 }
 
+pub fn EditorConfig.has_lsp_for_lang(config: EditorConfig, lang: str) -> bool {
+    if !config.lsp_enabled {
+        return false
+    }
+    // Search from the end so user overrides in config.toml take priority over built-in defaults
+    let i = config.lsp_servers.len()
+    while i > 0 {
+        i = i - 1
+        if config.lsp_servers[i].lang == lang {
+            return config.lsp_servers[i].enabled
+        }
+    }
+    false
+}
+
 pub fn EditorConfig.lsp_for_lang(config: EditorConfig, lang: str) -> Option<LspServerConfig> {
     if !config.lsp_enabled {
         return .None

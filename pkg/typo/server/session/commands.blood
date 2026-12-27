@@ -65,7 +65,7 @@ priv fn require_buffer_lsp(mut s: Session, bidx: u64, no_file_msg: str) -> Optio
         }
     }
     let lang = s.buffer_lang(bidx).mode_name
-    if s.config.lsp_for_lang(lang).is_none() {
+    if !s.config.has_lsp_for_lang(lang) {
         s.message = "No LSP configured for ${lang}"
         return .None
     }
@@ -73,7 +73,7 @@ priv fn require_buffer_lsp(mut s: Session, bidx: u64, no_file_msg: str) -> Optio
 }
 
 priv fn workspace_symbol_lsp_lang(s: Session) -> str {
-    if !s.lsp_active_lang.is_empty() && s.config.lsp_for_lang(s.lsp_active_lang).is_some() {
+    if !s.lsp_active_lang.is_empty() && s.config.has_lsp_for_lang(s.lsp_active_lang) {
         s.lsp_active_lang.clone()
     } else {
         s.buffer_lang(s.active_buffer_index()).mode_name
@@ -125,7 +125,7 @@ priv fn dispatch_lsp_command(
         if s.config.lsp_enabled {
             if s.buffers[bidx].path is .Some(p) {
                 let lang = s.buffer_lang(bidx).mode_name
-                if s.config.lsp_for_lang(lang).is_some() {
+                if s.config.has_lsp_for_lang(lang) {
                     flush_lsp_dirty_for_buffer(mut s, bidx, false)
                     let head = sels.primary_sel().head
                     let u16_pos = s.buffers[bidx].rope.byte_to_utf16_pos(head) ?? typo.core.TextPos { line: 0, col: 0 }
@@ -261,7 +261,7 @@ priv fn dispatch_lsp_command(
         return .Done
     } else if name == "lsp.workspace-symbols" {
         let lang = workspace_symbol_lsp_lang(s)
-        if s.config.lsp_for_lang(lang).is_none() {
+        if !s.config.has_lsp_for_lang(lang) {
             s.message = "No LSP configured for ${lang}"
             return .Done
         }
@@ -278,7 +278,7 @@ priv fn dispatch_lsp_command(
         return .Done
     } else if name == "lsp.restart" {
         let lang = s.buffer_lang(bidx).mode_name
-        if s.config.lsp_for_lang(lang).is_none() {
+        if !s.config.has_lsp_for_lang(lang) {
             s.message = "No LSP configured for ${lang}"
             return .Done
         }
