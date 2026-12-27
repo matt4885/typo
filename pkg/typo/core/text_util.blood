@@ -32,3 +32,10 @@ pub fn is_ascii_ws_byte(b: u8) -> bool {
 pub fn is_ascii_digit_byte(b: u8) -> bool {
     b >= 48u8 && b <= 57u8
 }
+
+/// Returns `true` for ASCII alphanumeric bytes (`[0-9A-Za-z]`).
+pub fn is_ascii_alnum_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+}

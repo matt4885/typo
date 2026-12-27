@@ -589,12 +589,15 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     // Nested C-x 4 Other-window (split) submenu
     let cx4 = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cx4.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "window.find-file-other-window", title: "Find file in split" })
+    cx4.insert(KeyEvent.ch("F"), KeyBinding.Command { name: "window.find-file-at-point-other-window", title: "File at point in split" })
     cx4.insert(KeyEvent.ch("p"), KeyBinding.Command { name: "window.find-project-file-other-window", title: "Project file in split" })
     cx4.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "window.switch-buffer-other-window", title: "Buffer in split" })
 
     // C-x global prefix
     let cx = std.OrderedMap.new<KeyEvent, KeyBinding>()
     cx.insert(KeyEvent.ctrl_ch("f"), KeyBinding.Command { name: "file.find", title: "Find file" })
+    cx.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "dired.open", title: "Dired (dir editor)" })
+    cx.insert(KeyEvent.ctrl_ch("j"), KeyBinding.Command { name: "dired.jump", title: "Dired jump" })
     cx.insert(KeyEvent.ctrl_ch("s"), KeyBinding.Command { name: "file.save", title: "Save buffer" })
     cx.insert(KeyEvent.ctrl_ch("w"), KeyBinding.Command { name: "file.save-as", title: "Save buffer as..." })
     cx.insert(KeyEvent.ch("s"), KeyBinding.Command { name: "file.save-all", title: "Save all buffers" })
@@ -638,6 +641,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     ch.insert(KeyEvent.ch("k"), KeyBinding.Command { name: "help.describe-key", title: "Describe key" })
     ch.insert(KeyEvent.ch("f"), KeyBinding.Command { name: "help.describe-command", title: "Describe command" })
     ch.insert(KeyEvent.ch("b"), KeyBinding.Command { name: "help.keybindings", title: "All keybindings" })
+    ch.insert(KeyEvent.ch("m"), KeyBinding.Command { name: "help.manual", title: "Manual page (man)" })
     km.bind_prefix(KeyEvent.ctrl_ch("h"), "Help (C-h)", move ch)
 
     // M-s search & multi-cursor prefix
@@ -664,6 +668,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     // M-g goto prefix
     let mg = std.OrderedMap.new<KeyEvent, KeyBinding>()
     mg.insert(KeyEvent.ch("g"), KeyBinding.Command { name: "goto.line", title: "Goto line" })
+    mg.insert(KeyEvent.ch("F"), KeyBinding.Command { name: "file.find-at-point", title: "Find file at point" })
     mg.insert(KeyEvent.ch("j"), KeyBinding.Command { name: "goto.word", title: "Jump to word" })
     mg.insert(KeyEvent.ch("d"), KeyBinding.Command { name: "lsp.definition", title: "Goto definition" })
     mg.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "lsp.type-definition", title: "Goto type definition" })

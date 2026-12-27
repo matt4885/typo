@@ -290,6 +290,114 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
     let ctrl_home = typo.core.KeyEvent { code: .Home, mods: typo.core.KeyMods { ctrl: true } }
     let ctrl_end = typo.core.KeyEvent { code: .End, mods: typo.core.KeyMods { ctrl: true } }
     if std.mem.take(mut s.ui.picker) is .Some(p) {
+        if p.kind == .FindFile {
+            // Ido-style C-j: force-open/create exact typed path even when fuzzy matches exist
+            if key == typo.core.KeyEvent.ctrl_ch("j") {
+                let raw_q = p.query.trim()
+                let base_dir = if p.browse_dir.is_empty() { s.workspace_root.clone() } else { p.browse_dir.clone() }
+                let split_opt = p.open_in_split
+                if raw_q.is_empty() {
+                    let _ = dired_open_dir(mut s, base_dir, .None, split_opt)
+                    return
+                }
+                let full_spec = if raw_q.starts_with("~/") || raw_q == "~" || raw_q.starts_with("/") {
+                    expand_compile_dir(raw_q, base_dir, s.home_dir)
+                } else {
+                    dired_join_child(base_dir, raw_q)
+                }
+                if split_opt is .Some(axis) {
+                    let _ = s.layout.split_active(axis)
+                    sync_pane_dimensions(mut s)
+                }
+                let _ = s.open_path_spec(full_spec, false)
+                return
+            }
+            // Ido-style C-d: jump straight from Find File into Dired for current browse_dir
+            if key == typo.core.KeyEvent.ctrl_ch("d") {
+                let target_dir = if p.browse_dir.is_empty() { s.workspace_root.clone() } else { p.browse_dir.clone() }
+                let split_opt = p.open_in_split
+                let _ = dired_open_dir(mut s, target_dir, .None, split_opt)
+                return
+            }
+            // Ido-style Backspace on empty query: step up to parent directory
+            if key == typo.core.KeyEvent.plain(.Backspace) && p.query.is_empty() {
+                if dired_parent_dir(p.browse_dir) is .Some((par, _)) {
+                    reload_ido_picker_dir(mut s, mut p, par)
+                }
+                s.ui.picker = .Some(move p)
+                apply_live_picker_preview(mut s)
+                return
+            }
+            // Ido-style Tab: descend into selected directory or complete unique/highlighted match
+            if key == typo.core.KeyEvent.plain(.Tab) {
+                if p.selected_candidate_index() is .Some(cidx) {
+                    match p.candidates[cidx].target {
+                        PickerTarget.Dir(sub_dir) => {
+                            let target = sub_dir.clone()
+                            reload_ido_picker_dir(mut s, mut p, target)
+                            s.ui.picker = .Some(move p)
+                            apply_live_picker_preview(mut s)
+                            return
+                        }
+                        PickerTarget.File { path: _, line: _, col_u16: _ } => {
+                            let lbl = p.candidates[cidx].label.clone()
+                            p.query = lbl
+                            p.query_cursor = p.query.len()
+                            p.refilter()
+                            s.ui.picker = .Some(move p)
+                            apply_live_picker_preview(mut s)
+                            return
+                        }
+                        _ => {}
+                    }
+                }
+                s.ui.picker = .Some(move p)
+                apply_live_picker_preview(mut s)
+                return
+            }
+            // Ido-style '/': root jump ('/'), home jump ('~/'), parent ('../'), or descend into dir
+            if key == typo.core.KeyEvent.ch("/") {
+                let q = p.query.trim()
+                if q.is_empty() {
+                    reload_ido_picker_dir(mut s, mut p, "/")
+                    s.ui.picker = .Some(move p)
+                    apply_live_picker_preview(mut s)
+                    return
+                } else if q == "~" && !s.home_dir.is_empty() {
+                    let hd = s.home_dir.clone()
+                    reload_ido_picker_dir(mut s, mut p, hd)
+                    s.ui.picker = .Some(move p)
+                    apply_live_picker_preview(mut s)
+                    return
+                } else if q == ".." {
+                    if dired_parent_dir(p.browse_dir) is .Some((par, _)) {
+                        reload_ido_picker_dir(mut s, mut p, par)
+                    }
+                    s.ui.picker = .Some(move p)
+                    apply_live_picker_preview(mut s)
+                    return
+                } else {
+                    // Check exact typed subdirectory first, then highlighted directory candidate
+                    let direct_sub = dired_join_child(p.browse_dir, q)
+                    let direct_is_dir = try { std.sys.Fs.stat(direct_sub)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+                    if direct_is_dir {
+                        reload_ido_picker_dir(mut s, mut p, direct_sub)
+                        s.ui.picker = .Some(move p)
+                        apply_live_picker_preview(mut s)
+                        return
+                    }
+                    if p.selected_candidate_index() is .Some(cidx) {
+                        if p.candidates[cidx].target is PickerTarget.Dir(sub_dir) {
+                            let target = sub_dir.clone()
+                            reload_ido_picker_dir(mut s, mut p, target)
+                            s.ui.picker = .Some(move p)
+                            apply_live_picker_preview(mut s)
+                            return
+                        }
+                    }
+                }
+            }
+        }
         if p.kind == .Settings && key == typo.core.KeyEvent.ctrl_ch("s") {
             let persist_key: Option<str> = if p.selected < p.filtered.len() {
                 let cidx = p.filtered[p.selected].index
@@ -507,6 +615,8 @@ priv fn handle_describe_key_mode(mut s: Session, key: typo.core.KeyEvent) {
 priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
     if key == typo.core.KeyEvent.ctrl_ch("g") || key == typo.core.KeyEvent.plain(.Escape) {
         s.ui.prompt = .None
+        s.ui.dired_pending_delete = .None
+        s.ui.dired_prompt_target = .None
         s.message = "Quit"
         return
     }
@@ -715,6 +825,32 @@ priv fn handle_prompt_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
                 }
                 PromptKind.ProjectReplaceReplacement => {
                     open_workspace_replace_picker(mut s, pr.qr_pattern, pr.input)
+                }
+                PromptKind.DiredOpen => {
+                    let target = pr.input.trim()
+                    let dir = if target.is_empty() { active_buffer_dir(s) } else { target }
+                    let _ = dired_open_dir(mut s, dir, .None, .None)
+                }
+                PromptKind.DiredMkdir => {
+                    dired_execute_mkdir(mut s, pr.input)
+                }
+                PromptKind.DiredNewFile => {
+                    dired_execute_new_file(mut s, pr.input)
+                }
+                PromptKind.DiredRename => {
+                    dired_execute_rename_or_copy(mut s, pr.input, false)
+                }
+                PromptKind.DiredCopy => {
+                    dired_execute_rename_or_copy(mut s, pr.input, true)
+                }
+                PromptKind.DiredMarkRegex => {
+                    dired_apply_mark_regex(mut s, pr.input)
+                }
+                PromptKind.DiredConfirmDelete => {
+                    dired_execute_confirmed_delete(mut s, pr.input)
+                }
+                PromptKind.ManualTopic => {
+                    request_manual_page(mut s, pr.input)
                 }
             }
         }

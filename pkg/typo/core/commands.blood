@@ -34,6 +34,14 @@ pub fn resolve_command_alias(name: str) -> str {
         "set.inline-diagnostics"
     } else if name == "edit.toggle-auto-pairs" {
         "set.auto-pairs"
+    } else if name == "man" || name == "manual" {
+        "help.manual"
+    } else if name == "dired" {
+        "dired.open"
+    } else if name == "dired-jump" {
+        "dired.jump"
+    } else if name == "ffap" || name == "find-file-at-point" {
+        "file.find-at-point"
     } else {
         name.clone()
     }
@@ -43,7 +51,10 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     let out: Vec<CommandInfo> = []
 
     // File & Project
-    out.push(CommandInfo { name: "file.find", title: "Find file", doc: "Browse or create a file by path with live preview", category: "File" })
+    out.push(CommandInfo { name: "file.find", title: "Find file", doc: "Browse directories interactively (ido-style) or create a file with live preview", category: "File" })
+    out.push(CommandInfo { name: "file.find-at-point", title: "Find file at point (ffap)", doc: "Open the file or directory path under cursor (supports relative, ~/, absolute, and :line:col)", category: "File" })
+    out.push(CommandInfo { name: "dired.open", title: "Dired (directory editor)", doc: "Open an interactive directory buffer to browse, create, rename, copy, delete, or batch-edit (wdired via C-x C-q)", category: "File" })
+    out.push(CommandInfo { name: "dired.jump", title: "Dired jump to current file", doc: "Open Dired on the current buffer's directory with cursor on the current file", category: "File" })
     out.push(CommandInfo { name: "file.save", title: "Save buffer", doc: "Write the current buffer to disk", category: "File" })
     out.push(CommandInfo { name: "file.save-as", title: "Save buffer as...", doc: "Write the current buffer to a new file path", category: "File" })
     out.push(CommandInfo { name: "file.save-all", title: "Save all buffers", doc: "Write every modified file buffer to disk", category: "File" })
@@ -94,7 +105,8 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     // Windows / Panes
     out.push(CommandInfo { name: "window.split-horizontal", title: "Split horizontal", doc: "Split active pane top/bottom", category: "Window" })
     out.push(CommandInfo { name: "window.split-vertical", title: "Split vertical", doc: "Split active pane left/right", category: "Window" })
-    out.push(CommandInfo { name: "window.find-file-other-window", title: "Find file in split", doc: "Browse or create a file and open it in a new split pane", category: "Window" })
+    out.push(CommandInfo { name: "window.find-file-other-window", title: "Find file in split", doc: "Browse directories interactively or create a file and open it in a new split pane", category: "Window" })
+    out.push(CommandInfo { name: "window.find-file-at-point-other-window", title: "Find file at point in split", doc: "Open the file or directory path under cursor in a new split pane", category: "Window" })
     out.push(CommandInfo { name: "window.find-project-file-other-window", title: "Find project file in split", doc: "Fuzzy-find a project file and open it in a new split pane", category: "Window" })
     out.push(CommandInfo { name: "window.switch-buffer-other-window", title: "Switch buffer in split", doc: "Pick an open buffer and display it in a new split pane", category: "Window" })
     out.push(CommandInfo { name: "window.enlarge-horizontal", title: "Widen pane", doc: "Make the active split pane wider", category: "Window" })
@@ -310,6 +322,7 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "help.describe-key", title: "Describe key", doc: "Press any key or prefix sequence to inspect its bound command and documentation", category: "Help" })
     out.push(CommandInfo { name: "help.describe-command", title: "Describe command", doc: "Fuzzy-browse any command to inspect its keybinding and full documentation", category: "Help" })
     out.push(CommandInfo { name: "help.keybindings", title: "Keybindings browser", doc: "Fuzzy-search every active keybinding in the current keymap with live docs", category: "Help" })
+    out.push(CommandInfo { name: "help.manual", title: "Manual page (man)", doc: "View a system manual page in a formatted read-only *man* buffer with cross-reference jumping", category: "Help" })
 
     // Editor & Config
     out.push(CommandInfo { name: "editor.command-palette", title: "Command palette (M-x)", doc: "Search and run any registered command", category: "Editor" })

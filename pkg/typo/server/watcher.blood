@@ -783,6 +783,9 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
         refresh_visible_git_diffs(mut s)
     }
 
+    // 4b. Auto-refresh open non-wdired Dired buffers whose directories changed
+    let dired_refreshed = dired_refresh_for_watch(mut s, paths.view_of(), check_all_buffers)
+
     // 5. Log subtle status message for auto-reloaded clean buffers
     if !warned_any && !config_reloaded {
         if reloaded_paths.len() == 1 {
@@ -792,7 +795,7 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
         }
     }
 
-    let ui_changed = !reloaded_paths.is_empty() || warned_any || config_reloaded || git_refreshed
+    let ui_changed = !reloaded_paths.is_empty() || warned_any || config_reloaded || git_refreshed || dired_refreshed
     if ui_changed {
         sync_pane_dimensions(mut s)
         s.rev = typo.core.Revision.next(s.rev)

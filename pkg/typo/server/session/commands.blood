@@ -24,6 +24,7 @@ priv fn kill_current_buffer(mut s: Session) {
     let _ = s.disk_base.remove(doomed_id.raw)
     let _ = s.external_warned_meta.remove(doomed_id.raw)
     let _ = s.editorconfig_cache.remove(doomed_id.raw)
+    let _ = s.dired_buffers.remove(doomed_id.raw)
     s.git_ctx.evict_buffer(doomed_id.raw)
     s.ast_ctx.evict_buffer(doomed_id.raw)
     close_terminal_for_buffer(mut s, doomed_id)
@@ -422,6 +423,9 @@ priv fn dispatch_workspace_ui_command(
         return .Done
     } else if name == "buffer.read-only-mode" {
         let bidx = s.active_buffer_index()
+        if toggle_dired_wdired(mut s, bidx) {
+            return .Done
+        }
         let next_ro = !s.buffers[bidx].read_only
         s.buffers[bidx].read_only = next_ro
         s.message = if next_ro {
@@ -442,8 +446,14 @@ priv fn dispatch_workspace_ui_command(
     } else if name == "help.keybindings" {
         open_keybindings_picker(mut s)
         return .Done
+    } else if name == "help.manual" {
+        open_manual_prompt(mut s)
+        return .Done
     } else if name == "window.find-file-other-window" {
-        open_file_picker_with_split(mut s, .FindFile, "Find File in Split (C-x 4 f)", .Some(.Vertical))
+        open_ido_find_file_picker(mut s, .Some(.Vertical))
+        return .Done
+    } else if name == "window.find-file-at-point-other-window" {
+        open_file_at_point(mut s, .Some(.Vertical))
         return .Done
     } else if name == "window.find-project-file-other-window" {
         open_file_picker_with_split(mut s, .ProjectFiles, "Project Files in Split (C-x 4 p)", .Some(.Vertical))
@@ -470,7 +480,16 @@ priv fn dispatch_workspace_ui_command(
         kill_current_buffer(mut s)
         return .Done
     } else if name == "file.find" {
-        open_file_picker(mut s, .FindFile, "Find File (C-x C-f)")
+        open_ido_find_file_picker(mut s, .None)
+        return .Done
+    } else if name == "file.find-at-point" {
+        open_file_at_point(mut s, .None)
+        return .Done
+    } else if name == "dired.open" {
+        open_dired_prompt(mut s)
+        return .Done
+    } else if name == "dired.jump" {
+        dired_jump_current(mut s)
         return .Done
     } else if name == "project.find-file" {
         open_file_picker(mut s, .ProjectFiles, "Project Files (C-x p f)")
@@ -1152,6 +1171,10 @@ priv fn dispatch_lifecycle_command(
     pidx: u64,
 ) -> CmdDispatch needs { std.sys.Fs } {
     if name == "file.save" {
+        let bidx = s.active_buffer_index()
+        if commit_wdired_changes(mut s, bidx) {
+            return .CursorMoved
+        }
         let _ = s.flush_debounced_sync()
         s.save_file()
         return .CursorMoved
@@ -1174,6 +1197,10 @@ priv fn dispatch_lifecycle_command(
         return .CursorMoved
     } else if name == "editor.quit-action" {
         dismiss_transient_modes(mut s)
+        let bidx = s.active_buffer_index()
+        if cancel_wdired_if_active(mut s, bidx) {
+            return .CursorMoved
+        }
         s.ui.macro_repeat_e_armed = false
         if s.ui.macro_recording {
             s.ui.macro_recording = false
@@ -1400,6 +1427,12 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
     }
 
     if handle_terminal_key(mut s, key) {
+        return
+    }
+    if handle_dired_key(mut s, key) {
+        return
+    }
+    if handle_man_buffer_key(mut s, key) {
         return
     }
 

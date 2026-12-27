@@ -1,0 +1,1592 @@
+namespace typo.server
+
+@derive(Copy, Eq)
+pub enum DiredMark {
+    None
+    Marked
+    FlagDelete
+}
+
+pub struct DiredEntry {
+    pub name: str
+    pub full_path: str
+    pub kind: std.sys.FileKind
+    pub size: u64
+    pub mtime_ns: i64
+    pub is_hidden: bool
+    pub symlink_target: str
+    pub git_badge: str
+    pub mark: DiredMark
+}
+
+pub struct DiredBufferState {
+    pub dir: str
+    pub entries: Vec<DiredEntry>
+    pub show_hidden: bool = true
+    pub compact: bool = false
+    pub wdired_active: bool = false
+    pub wdired_snapshot: Vec<DiredEntry> = []
+    pub header_lines: u64 = 2
+    pub wdired_prefix_len: u64 = 15
+}
+
+pub struct DiredPendingDelete {
+    pub buffer_id: typo.core.BufferId
+    pub paths: Vec<str>
+    pub kinds: Vec<std.sys.FileKind>
+    pub names: Vec<str>
+}
+
+pub struct DiredPromptTarget {
+    pub buffer_id: typo.core.BufferId
+    pub paths: Vec<str>
+    pub kinds: Vec<std.sys.FileKind>
+    pub names: Vec<str>
+    pub multi: bool
+}
+
+priv fn clone_dired_entry(e: DiredEntry) -> DiredEntry {
+    DiredEntry {
+        name: e.name.clone()
+        full_path: e.full_path.clone()
+        kind: e.kind
+        size: e.size
+        mtime_ns: e.mtime_ns
+        is_hidden: e.is_hidden
+        symlink_target: e.symlink_target.clone()
+        git_badge: e.git_badge.clone()
+        mark: e.mark
+    }
+}
+
+priv fn clone_dired_entries(entries: Vec<DiredEntry>) -> Vec<DiredEntry> {
+    let out: Vec<DiredEntry> = []
+    for e in entries {
+        out.push(clone_dired_entry(e))
+    }
+    out
+}
+
+priv fn dired_prefix_len(compact: bool) -> u64 {
+    if compact { 4u64 } else { 15u64 }
+}
+
+priv fn format_human_size_8(kind: std.sys.FileKind, size: u64) -> str {
+    let raw = match kind {
+        std.sys.FileKind.Dir => "<dir>"
+        std.sys.FileKind.Symlink => "<lnk>"
+        _ => {
+            if size < 1024u64 {
+                "${size} B"
+            } else if size < 1048576u64 {
+                let kb10 = (size * 10u64) / 1024u64
+                "${kb10 / 10u64}.${kb10 % 10u64}K"
+            } else if size < 1073741824u64 {
+                let mb10 = (size * 10u64) / 1048576u64
+                "${mb10 / 10u64}.${mb10 % 10u64}M"
+            } else {
+                let gb10 = (size * 10u64) / 1073741824u64
+                "${gb10 / 10u64}.${gb10 % 10u64}G"
+            }
+        }
+    }
+    if raw.len() >= 8 {
+        return raw
+    }
+    let pad = std.text.repeat(" ", 8u64 - raw.len())
+    "${pad}${raw}"
+}
+
+priv fn dired_mark_char(m: DiredMark) -> str {
+    match m {
+        DiredMark.None => " "
+        DiredMark.Marked => "*"
+        DiredMark.FlagDelete => "D"
+    }
+}
+
+priv fn dired_kind_char(k: std.sys.FileKind) -> str {
+    match k {
+        std.sys.FileKind.Dir => "d"
+        std.sys.FileKind.Symlink => "l"
+        _ => "-"
+    }
+}
+
+priv fn dired_normalize_dir(raw: str, workspace_root: str, home_dir: str) -> str {
+    let expanded = expand_compile_dir(raw, workspace_root, home_dir)
+    let norm = std.path.normalize(expanded)
+    if norm.is_empty() {
+        "."
+    } else if norm.len() > 1 && norm.ends_with("/") {
+        typo.core.slice_str(norm, 0, norm.len() - 1)
+    } else {
+        norm
+    }
+}
+
+priv fn dired_join_child(dir: str, name: str) -> str {
+    if dir == "." || dir.is_empty() {
+        name.clone()
+    } else if dir == "/" {
+        "/${name}"
+    } else {
+        "${dir}/${name}"
+    }
+}
+
+priv fn dired_parent_dir(dir: str) -> Option<(str, str)> {
+    if dir == "/" || dir == "." || dir.is_empty() {
+        return .None
+    }
+    let parts = dir.split("/")
+    let leaf = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    let par_opt: Option<str> = try { .Some(std.path.parent(dir)?) } catch { NotFound => .None }
+    match move par_opt {
+        .Some(par) => {
+            let norm_par = if par.is_empty() { "." } else { std.path.normalize(par) }
+            if norm_par == dir {
+                .None
+            } else {
+                .Some((move norm_par, move leaf))
+            }
+        }
+        .None => .Some((".", move leaf))
+    }
+}
+
+priv fn dired_buffer_name(dir: str, workspace_root: str) -> str {
+    let lbl = display_dir_label(dir, workspace_root)
+    "*dired: ${lbl}*"
+}
+
+priv fn dired_entry_cmp(a: DiredEntry, b: DiredEntry) -> Ordering {
+    let a_dir = a.kind == .Dir
+    let b_dir = b.kind == .Dir
+    if a_dir && !b_dir {
+        return Ordering.Less
+    }
+    if !a_dir && b_dir {
+        return Ordering.Greater
+    }
+    let la = ascii_lower(a.name)
+    let lb = ascii_lower(b.name)
+    if la < lb {
+        Ordering.Less
+    } else if la > lb {
+        Ordering.Greater
+    } else if a.name < b.name {
+        Ordering.Less
+    } else if a.name > b.name {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+priv fn scan_dired_entries(
+    mut s: Session,
+    dir: str,
+    show_hidden: bool,
+    prev_marks: Map<str, DiredMark>,
+) -> Vec<DiredEntry> needs { std.sys.Fs } {
+    let raw_list = std.sys.Fs.list(dir) ?? []
+    let (repo_root, badges) = s.git_ctx.status_badge_map(s.workspace_root)
+    let out: Vec<DiredEntry> = []
+    for de in move raw_list {
+        let is_hidden = de.hidden || de.name.starts_with(".")
+        if !show_hidden && is_hidden {
+            continue
+        }
+        let full = dired_join_child(dir, de.name)
+        let st_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.stat(full)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let (kind, size, mtime_ns) = match st_opt {
+            .Some(st) => {
+                let eff_kind = if de.kind == .Symlink { std.sys.FileKind.Symlink } else { st.kind }
+                (eff_kind, st.len, st.modified.ns)
+            }
+            .None => (de.kind, 0u64, 0i64)
+        }
+        let link_target_opt: Option<str> = if kind == .Symlink {
+            try { .Some(std.sys.Fs.read_link(full)?) } catch { std.sys.IoError { .. } => .None }
+        } else {
+            .None
+        }
+        let link_target = match move link_target_opt {
+            .Some(t) => move t
+            .None => ""
+        }
+        let git_badge: str = ""
+        if !repo_root.is_empty() {
+            let rel = rel_path_in_repo(repo_root, full)
+            if badges.get_view(rel) is .Some(b) {
+                git_badge = "${b}"
+            }
+        }
+        let prev_m: DiredMark = match prev_marks.get_view(de.name) {
+            .Some(m) => if m == .Marked { DiredMark.Marked } else if m == .FlagDelete { DiredMark.FlagDelete } else { DiredMark.None }
+            .None => DiredMark.None
+        }
+        out.push(DiredEntry {
+            name: de.name.clone()
+            full_path: move full
+            kind: kind
+            size: size
+            mtime_ns: mtime_ns
+            is_hidden: is_hidden
+            symlink_target: move link_target
+            git_badge: move git_badge
+            mark: prev_m
+        })
+    }
+    out.sort_by { a, b => dired_entry_cmp(a, b) }
+    out
+}
+
+priv fn render_dired_text(st: DiredBufferState) -> str {
+    let buf = std.bytes.Bytes.new()
+    let dir_hdr = if st.dir == "/" { "/" } else { "${st.dir}/" }
+    if st.wdired_active {
+        buf.push_str("  ${dir_hdr}  [wdired — edit names · C-x C-s commit · C-g cancel]\n")
+        buf.push_str("  (Do not add/delete lines; edit filenames after the column prefix)\n")
+    } else {
+        let count = st.entries.len()
+        let hidden_lbl = if st.show_hidden { "all" } else { "no-dotfiles" }
+        buf.push_str("  ${dir_hdr}  (${count} items · ${hidden_lbl})\n")
+        buf.push_str("  [Ret open · o split · ^ up · + mkdir · c file · R rename · C copy · d/x del · m mark · C-x C-q wdired · ? help]\n")
+    }
+    for e in st.entries {
+        let mch = dired_mark_char(e.mark)
+        let gch = if e.git_badge.is_empty() { " " } else { e.git_badge }
+        if st.compact {
+            buf.push_str("${mch}${gch}  ")
+        } else {
+            let kch = dired_kind_char(e.kind)
+            let sz = format_human_size_8(e.kind, e.size)
+            buf.push_str("${mch} ${kch}${gch} ${sz}  ")
+        }
+        if st.wdired_active {
+            buf.push_str(e.name)
+        } else {
+            buf.push_str(e.name)
+            if e.kind == .Dir {
+                buf.push_str("/")
+            } else if e.kind == .Symlink && !e.symlink_target.is_empty() {
+                buf.push_str(" -> ${e.symlink_target}")
+            }
+        }
+        buf.push_str("\n")
+    }
+    if st.entries.is_empty() {
+        buf.push_str("  (empty directory)\n")
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn replace_buffer_text_reset_undo(mut s: Session, bidx: u64, text: str, read_only: bool) {
+    let bid = s.buffers[bidx].id
+    let name = s.buffers[bidx].name.clone()
+    let fresh = typo.core.Buffer.new_readonly(bid, name, text)
+    fresh.read_only = read_only
+    s.buffers[bidx] = move fresh
+    s.ast_ctx.evict_buffer(bid.raw)
+}
+
+priv fn dired_place_cursor_on_entry(mut s: Session, bidx: u64, entry_idx: u64, header_lines: u64, prefix_len: u64) {
+    let pidx = s.layout.active_index()
+    let lc = s.buffers[bidx].rope.line_count()
+    let line = header_lines + entry_idx
+    let clamped_line = if line >= lc { if lc > 0 { lc - 1 } else { 0 } } else { line }
+    let ls = s.buffers[bidx].rope.line_to_byte(clamped_line) ?? 0
+    let le = s.buffers[bidx].rope.line_end_byte(clamped_line) ?? ls
+    let off = if ls + prefix_len <= le { ls + prefix_len } else { ls }
+    s.layout.panes[pidx].selections = typo.core.Selections.single(off)
+    ensure_cursor_visible(mut s)
+}
+
+priv fn dired_cursor_entry_index(s: Session, bidx: u64, header_lines: u64, entry_count: u64) -> Option<u64> {
+    if entry_count == 0 {
+        return .None
+    }
+    let pidx = s.layout.active_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let line = s.buffers[bidx].rope.byte_to_line(head) ?? 0
+    if line < header_lines {
+        return .None
+    }
+    let idx = line - header_lines
+    if idx < entry_count { .Some(idx) } else { .None }
+}
+
+priv fn find_dired_buffer_for_dir(s: Session, norm_dir: str) -> Option<typo.core.BufferId> {
+    let found: Option<typo.core.BufferId> = .None
+    s.dired_buffers.for_each { raw_id, st =>
+        if found.is_none() && st.dir == norm_dir {
+            let bid = typo.core.BufferId { raw: raw_id }
+            if s.find_buffer_index(bid).is_some() {
+                found = .Some(bid)
+            }
+        }
+    }
+    found
+}
+
+/// Open a directory in Dired (reusing an existing Dired buffer for that directory if open).
+pub fn dired_open_dir(
+    mut s: Session,
+    raw_dir: str,
+    focus_name: Option<str>,
+    split: Option<typo.core.SplitAxis>,
+) -> bool needs { std.sys.Fs } {
+    let norm_dir = dired_normalize_dir(raw_dir, s.workspace_root, s.home_dir)
+    let is_dir = try {
+        std.sys.Fs.stat(norm_dir)?.kind == .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !is_dir {
+        s.message = "Not a directory: ${norm_dir}"
+        return false
+    }
+
+    if split is .Some(axis) {
+        let _ = s.layout.split_active(axis)
+        sync_pane_dimensions(mut s)
+    }
+
+    let existing_bid = find_dired_buffer_for_dir(s, norm_dir)
+    let bid = match existing_bid {
+        .Some(id) => id
+        .None => {
+            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            let bname = dired_buffer_name(norm_dir, s.workspace_root)
+            s.buffers.push(typo.core.Buffer.new_readonly(new_id, bname, ""))
+            new_id
+        }
+    }
+
+    let (show_hidden, compact, prev_marks) = match s.dired_buffers.get_view(bid.raw) {
+        .Some(prev) => {
+            let pm = Map.new<str, DiredMark>()
+            for e in prev.entries {
+                if e.mark != .None {
+                    pm.insert(e.name.clone(), e.mark)
+                }
+            }
+            (prev.show_hidden, prev.compact, move pm)
+        }
+        .None => (true, false, Map.new<str, DiredMark>())
+    }
+
+    let entries = scan_dired_entries(mut s, norm_dir, show_hidden, prev_marks)
+    let pref = dired_prefix_len(compact)
+    let st = DiredBufferState {
+        dir: norm_dir.clone()
+        entries: move entries
+        show_hidden: show_hidden
+        compact: compact
+        wdired_active: false
+        wdired_snapshot: []
+        header_lines: 2u64
+        wdired_prefix_len: pref
+    }
+    let rendered = render_dired_text(st)
+    let focus_idx: u64 = match focus_name {
+        .Some(target) => {
+            let found_i: u64 = 0
+            let i: u64 = 0
+            while i < st.entries.len() {
+                if st.entries[i].name == target {
+                    found_i = i
+                    break
+                }
+                i = i + 1
+            }
+            found_i
+        }
+        .None => 0u64
+    }
+    let header_lines = st.header_lines
+    let entry_count = st.entries.len()
+    s.dired_buffers.insert(bid.raw, move st)
+
+    if s.find_buffer_index(bid) is .Some(bidx) {
+        s.buffers[bidx].name = dired_buffer_name(norm_dir, s.workspace_root)
+        replace_buffer_text_reset_undo(mut s, bidx, rendered, true)
+        switch_active_pane_to_buffer(mut s, bid)
+        sync_pane_dimensions(mut s)
+        if entry_count > 0 {
+            dired_place_cursor_on_entry(mut s, bidx, focus_idx, header_lines, pref)
+        } else {
+            let pidx = s.layout.active_index()
+            s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+            ensure_cursor_visible(mut s)
+        }
+    }
+    s.message = "Dired: ${norm_dir} (${entry_count} items)"
+    true
+}
+
+priv fn open_dired_prompt(mut s: Session) {
+    let default_dir = active_buffer_dir(s)
+    let cur = default_dir.len()
+    s.ui.prompt = .Some(PromptState {
+        kind: .DiredOpen
+        label: "Dired directory: "
+        input: move default_dir
+        cursor: cur
+    })
+}
+
+priv fn dired_jump_current(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    // If already in a Dired buffer, jump up to its parent directory with cursor on this dir
+    if s.dired_buffers.get_view(bid.raw) is .Some(cur_st) {
+        let cur_dir = cur_st.dir.clone()
+        if dired_parent_dir(cur_dir) is .Some((parent, leaf)) {
+            let _ = dired_open_dir(mut s, parent, .Some(move leaf), .None)
+        } else {
+            s.message = "Already at root directory"
+        }
+        return
+    }
+    if s.buffers[bidx].path is .Some(p) {
+        let norm = normalize_file_path(p)
+        let parts = norm.split("/")
+        let leaf = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+        let dir = active_buffer_dir(s)
+        let focus: Option<str> = if leaf.is_empty() { .None } else { .Some(move leaf) }
+        let _ = dired_open_dir(mut s, dir, focus, .None)
+    } else {
+        let dir = active_buffer_dir(s)
+        let _ = dired_open_dir(mut s, dir, .None, .None)
+    }
+}
+
+priv fn dired_rerender_in_place(mut s: Session, bidx: u64, target_entry_idx: Option<u64>) {
+    let bid = s.buffers[bidx].id
+    let (rendered, header_lines, pref, entry_count, read_only) = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => (
+            render_dired_text(st),
+            st.header_lines,
+            dired_prefix_len(st.compact),
+            st.entries.len(),
+            !st.wdired_active,
+        )
+        .None => return
+    }
+    let cur_idx = match target_entry_idx {
+        .Some(i) => i
+        .None => dired_cursor_entry_index(s, bidx, header_lines, entry_count) ?? 0u64
+    }
+    replace_buffer_text_reset_undo(mut s, bidx, rendered, read_only)
+    if entry_count > 0 {
+        let clamped = if cur_idx >= entry_count { entry_count - 1 } else { cur_idx }
+        dired_place_cursor_on_entry(mut s, bidx, clamped, header_lines, pref)
+    } else {
+        let pidx = s.layout.active_index()
+        s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+        ensure_cursor_visible(mut s)
+    }
+}
+
+priv fn dired_refresh_buffer(mut s: Session, bidx: u64, focus_name: Option<str>) needs { std.sys.Fs } {
+    if bidx >= s.buffers.len() {
+        return
+    }
+    let bid = s.buffers[bidx].id
+    let prev_st = match s.dired_buffers.remove(bid.raw) {
+        .Some(st) => st
+        .None => return
+    }
+    if prev_st.wdired_active {
+        s.dired_buffers.insert(bid.raw, move prev_st)
+        return
+    }
+    let prev_marks = Map.new<str, DiredMark>()
+    for e in prev_st.entries {
+        if e.mark != .None {
+            prev_marks.insert(e.name.clone(), e.mark)
+        }
+    }
+    let cur_name_opt: Option<str> = match focus_name {
+        .Some(n) => .Some(n.clone())
+        .None => {
+            match dired_cursor_entry_index(s, bidx, prev_st.header_lines, prev_st.entries.len()) {
+                .Some(i) => .Some(prev_st.entries[i].name.clone())
+                .None => .None
+            }
+        }
+    }
+    let new_entries = scan_dired_entries(mut s, prev_st.dir, prev_st.show_hidden, prev_marks)
+    let focus_idx: Option<u64> = match cur_name_opt {
+        .Some(target) => {
+            let found: Option<u64> = .None
+            let i: u64 = 0
+            while i < new_entries.len() {
+                if new_entries[i].name == target {
+                    found = .Some(i)
+                    break
+                }
+                i = i + 1
+            }
+            found
+        }
+        .None => .None
+    }
+    let updated = DiredBufferState {
+        dir: prev_st.dir.clone()
+        entries: move new_entries
+        show_hidden: prev_st.show_hidden
+        compact: prev_st.compact
+        wdired_active: false
+        wdired_snapshot: []
+        header_lines: prev_st.header_lines
+        wdired_prefix_len: dired_prefix_len(prev_st.compact)
+    }
+    s.dired_buffers.insert(bid.raw, move updated)
+    dired_rerender_in_place(mut s, bidx, focus_idx)
+}
+
+/// Auto-refresh open non-wdired Dired buffers when the filesystem watcher reports directory changes.
+pub fn dired_refresh_for_watch(mut s: Session, paths: [str], check_all: bool) -> bool needs { std.sys.Fs } {
+    if s.dired_buffers.len() == 0 {
+        return false
+    }
+    let to_refresh: Vec<u64> = []
+    s.dired_buffers.for_each { raw_id, st =>
+        if !st.wdired_active {
+            let matched = check_all
+            if !matched {
+                for p in paths {
+                    let norm = std.path.normalize(p)
+                    if norm == st.dir || norm.starts_with("${st.dir}/") || st.dir == "." {
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if matched {
+                to_refresh.push(raw_id)
+            }
+        }
+    }
+    if to_refresh.is_empty() {
+        return false
+    }
+    let any = false
+    for raw_id in to_refresh {
+        if s.find_buffer_index(typo.core.BufferId { raw: raw_id }) is .Some(bidx) {
+            dired_refresh_buffer(mut s, bidx, .None)
+            any = true
+        }
+    }
+    any
+}
+
+// --- Filesystem helpers & open-buffer sync ---
+
+priv fn ensure_parent_dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    let par_opt: Option<str> = try { .Some(std.path.parent(path)?) } catch { NotFound => .None }
+    if par_opt is .Some(par) {
+        if !par.is_empty() && par != "." {
+            return try {
+                std.sys.Fs.make_dir_all(par)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+    }
+    true
+}
+
+priv fn try_rename_path(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.rename(src, dst)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn copy_path_recursive(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(src)?) } catch { std.sys.IoError { .. } => .None }
+    let st = match st_opt {
+        .Some(v) => v
+        .None => return false
+    }
+    if st.kind == .Dir {
+        let norm_src = std.path.normalize(src)
+        let norm_dst = std.path.normalize(dst)
+        if norm_dst == norm_src || norm_dst.starts_with("${norm_src}/") {
+            return false
+        }
+        let mk_ok = try {
+            std.sys.Fs.make_dir_all(dst)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !mk_ok {
+            return false
+        }
+        let children = std.sys.Fs.list(src) ?? []
+        for ch in move children {
+            let cs = dired_join_child(src, ch.name)
+            let cd = dired_join_child(dst, ch.name)
+            if !copy_path_recursive(cs, cd) {
+                return false
+            }
+        }
+        return true
+    }
+    let data_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(src)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    match move data_opt {
+        .Some(bytes) => {
+            let _ = ensure_parent_dir_exists(dst)
+            try {
+                std.sys.Fs.write(dst, bytes)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+        .None => false
+    }
+}
+
+priv fn delete_path_entry(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    if kind == .Dir {
+        try {
+            std.sys.Fs.remove_tree(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => {
+                try {
+                    std.sys.Fs.remove(path)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+            }
+        }
+    } else {
+        try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+/// Update open buffers, disk metadata, Git/AST caches, and LSP documents simultaneously for a
+/// batch of `(old_path, new_path)` renames so cyclic swaps (`a -> b`, `b -> a`) map each open
+/// buffer at most once.
+pub fn sync_open_buffers_after_renames(
+    mut s: Session,
+    old_paths: [str],
+    new_paths: [str],
+) needs { std.sys.Fs } {
+    let pair_count = if old_paths.len() < new_paths.len() { old_paths.len() } else { new_paths.len() }
+    if pair_count == 0 {
+        return
+    }
+    let norm_olds: Vec<str> = []
+    let norm_news: Vec<str> = []
+    let pi: u64 = 0
+    while pi < pair_count {
+        norm_olds.push(normalize_file_path(old_paths[pi]))
+        norm_news.push(normalize_file_path(new_paths[pi]))
+        pi = pi + 1
+    }
+
+    let bidx: u64 = 0
+    while bidx < s.buffers.len() {
+        let updated_path_opt: Option<str> = match s.buffers[bidx].path {
+            .Some(bp) => {
+                let norm_bp = normalize_file_path(bp)
+                let matched: Option<str> = .None
+                let k: u64 = 0
+                while k < pair_count {
+                    let old_p = norm_olds[k]
+                    let new_p = norm_news[k]
+                    let old_prefix = "${old_p}/"
+                    if norm_bp == old_p {
+                        matched = .Some(new_p.clone())
+                        break
+                    } else if norm_bp.starts_with(old_prefix) {
+                        let rest = norm_bp.strip_prefix(old_prefix) ?? ""
+                        matched = .Some("${new_p}/${rest}")
+                        break
+                    }
+                    k = k + 1
+                }
+                move matched
+            }
+            .None => .None
+        }
+        if updated_path_opt is .Some(new_bp) {
+            let old_bp = match s.buffers[bidx].path {
+                .Some(p) => p.clone()
+                .None => ""
+            }
+            let bid = s.buffers[bidx].id
+            let old_lang = s.buffer_lang(bidx).mode_name
+            if !old_bp.is_empty() && s.config.lsp_enabled && s.config.lsp_for_lang(old_lang).is_some() {
+                s.lsp_outbox.push(LspDocSync.DidClose { lang: move old_lang, path: move old_bp })
+            }
+            let display_name = display_dir_label(new_bp, s.workspace_root)
+            s.buffers[bidx].path = .Some(new_bp.clone())
+            s.buffers[bidx].name = move display_name
+            let _ = s.disk_meta.remove(bid.raw)
+            let _ = s.external_warned_meta.remove(bid.raw)
+            let _ = s.editorconfig_cache.remove(bid.raw)
+            s.git_ctx.evict_buffer(bid.raw)
+            let new_st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(new_bp)?) } catch { std.sys.IoError { .. } => .None }
+            if new_st_opt is .Some(st) {
+                s.disk_meta.insert(bid.raw, (st.len, st.modified.ns))
+            }
+            queue_lsp_sync_for_buffer(mut s, bidx, true)
+        }
+        bidx = bidx + 1
+    }
+    s.cached_workspace_files = .None
+}
+
+/// Update open buffers, disk metadata, Git/AST caches, and LSP documents when a single file or
+/// directory is renamed/moved on disk.
+pub fn sync_open_buffers_after_rename(mut s: Session, old_path: str, new_path: str) needs { std.sys.Fs } {
+    let olds: Vec<str> = []
+    olds.push(old_path.clone())
+    let news: Vec<str> = []
+    news.push(new_path.clone())
+    sync_open_buffers_after_renames(mut s, olds.view_of(), news.view_of())
+}
+
+// --- Dired interactive actions ---
+
+priv fn dired_collect_marked_or_current(
+    s: Session,
+    bidx: u64,
+    st: DiredBufferState,
+    flag_kind: DiredMark,
+) -> (Vec<str>, Vec<std.sys.FileKind>, Vec<str>, bool) {
+    let paths: Vec<str> = []
+    let kinds: Vec<std.sys.FileKind> = []
+    let names: Vec<str> = []
+    for e in st.entries {
+        if e.mark == flag_kind {
+            paths.push(e.full_path.clone())
+            kinds.push(e.kind)
+            names.push(e.name.clone())
+        }
+    }
+    if !paths.is_empty() {
+        return (move paths, move kinds, move names, true)
+    }
+    if dired_cursor_entry_index(s, bidx, st.header_lines, st.entries.len()) is .Some(idx) {
+        paths.push(st.entries[idx].full_path.clone())
+        kinds.push(st.entries[idx].kind)
+        names.push(st.entries[idx].name.clone())
+    }
+    (move paths, move kinds, move names, false)
+}
+
+priv fn dired_open_entry_at_cursor(mut s: Session, bidx: u64, split: Option<typo.core.SplitAxis>) needs { std.sys.Fs } {
+    let bid = s.buffers[bidx].id
+    let target_opt: Option<(str, std.sys.FileKind, str)> = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => {
+            match dired_cursor_entry_index(s, bidx, st.header_lines, st.entries.len()) {
+                .Some(idx) => .Some((st.entries[idx].full_path.clone(), st.entries[idx].kind, st.entries[idx].name.clone()))
+                .None => .None
+            }
+        }
+        .None => .None
+    }
+    let (full_path, kind, name) = match move target_opt {
+        .Some(v) => v
+        .None => return
+    }
+    let is_dir = kind == .Dir || (try { std.sys.Fs.stat(full_path)?.kind == .Dir } catch { std.sys.IoError { .. } => false })
+    if is_dir {
+        let _ = dired_open_dir(mut s, full_path, .None, split)
+        return
+    }
+    push_jump_mark(mut s)
+    if split is .Some(axis) {
+        let _ = s.layout.split_active(axis)
+        sync_pane_dimensions(mut s)
+    }
+    let ok = try {
+        s.open_file(full_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+    if !ok {
+        log_message(mut s, "Could not open ${name}")
+    }
+}
+
+priv fn dired_set_mark_at_cursor(mut s: Session, bidx: u64, mark: DiredMark, advance: bool) {
+    let bid = s.buffers[bidx].id
+    let st = match s.dired_buffers.remove(bid.raw) {
+        .Some(v) => v
+        .None => return
+    }
+    let cur_opt = dired_cursor_entry_index(s, bidx, st.header_lines, st.entries.len())
+    let next_idx: Option<u64> = match cur_opt {
+        .Some(idx) => {
+            st.entries[idx].mark = mark
+            let nxt = if advance && idx + 1 < st.entries.len() { idx + 1 } else { idx }
+            .Some(nxt)
+        }
+        .None => .None
+    }
+    s.dired_buffers.insert(bid.raw, move st)
+    dired_rerender_in_place(mut s, bidx, next_idx)
+}
+
+priv fn dired_unmark_all(mut s: Session, bidx: u64) {
+    let bid = s.buffers[bidx].id
+    let st = match s.dired_buffers.remove(bid.raw) {
+        .Some(v) => v
+        .None => return
+    }
+    let i: u64 = 0
+    while i < st.entries.len() {
+        st.entries[i].mark = .None
+        i = i + 1
+    }
+    s.dired_buffers.insert(bid.raw, move st)
+    dired_rerender_in_place(mut s, bidx, .None)
+    s.message = "Unmarked all entries"
+}
+
+priv fn dired_toggle_marks(mut s: Session, bidx: u64) {
+    let bid = s.buffers[bidx].id
+    let st = match s.dired_buffers.remove(bid.raw) {
+        .Some(v) => v
+        .None => return
+    }
+    let i: u64 = 0
+    while i < st.entries.len() {
+        st.entries[i].mark = match st.entries[i].mark {
+            DiredMark.Marked => DiredMark.None
+            DiredMark.None => DiredMark.Marked
+            DiredMark.FlagDelete => DiredMark.FlagDelete
+        }
+        i = i + 1
+    }
+    s.dired_buffers.insert(bid.raw, move st)
+    dired_rerender_in_place(mut s, bidx, .None)
+    s.message = "Toggled marks"
+}
+
+priv fn dired_apply_mark_regex(mut s: Session, pattern: str) {
+    if pattern.is_empty() {
+        return
+    }
+    let compiled: Option<regex.Matcher> = try {
+        .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
+    } catch {
+        regex.Refused { .. } => .None
+    }
+    let matcher = match move compiled {
+        .Some(m) => m
+        .None => {
+            s.message = "Invalid regex: ${pattern}"
+            return
+        }
+    }
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let st = match s.dired_buffers.remove(bid.raw) {
+        .Some(v) => v
+        .None => return
+    }
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < st.entries.len() {
+        if regex.find_all(matcher, st.entries[i].name).len() > 0 {
+            st.entries[i].mark = .Marked
+            count = count + 1
+        }
+        i = i + 1
+    }
+    s.dired_buffers.insert(bid.raw, move st)
+    dired_rerender_in_place(mut s, bidx, .None)
+    s.message = "Marked ${count} item(s) matching '${pattern}'"
+}
+
+priv fn dired_prompt_delete(mut s: Session, bidx: u64, flagged_only: bool) {
+    let bid = s.buffers[bidx].id
+    let (paths, kinds, names) = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => {
+            if flagged_only {
+                let ps: Vec<str> = []
+                let ks: Vec<std.sys.FileKind> = []
+                let ns: Vec<str> = []
+                for e in st.entries {
+                    if e.mark == .FlagDelete {
+                        ps.push(e.full_path.clone())
+                        ks.push(e.kind)
+                        ns.push(e.name.clone())
+                    }
+                }
+                (move ps, move ks, move ns)
+            } else {
+                let (ps, ks, ns, _) = dired_collect_marked_or_current(s, bidx, st, .Marked)
+                (move ps, move ks, move ns)
+            }
+        }
+        .None => return
+    }
+    if paths.is_empty() {
+        s.message = if flagged_only { "No entries flagged for deletion (press d to flag)" } else { "No entry selected" }
+        return
+    }
+    let label = if names.len() == 1 {
+        "Delete '${names[0]}'? (y/n): "
+    } else {
+        "Delete ${names.len()} item(s)? (y/n): "
+    }
+    s.ui.dired_pending_delete = .Some(DiredPendingDelete {
+        buffer_id: bid
+        paths: move paths
+        kinds: move kinds
+        names: move names
+    })
+    s.ui.prompt = .Some(PromptState {
+        kind: .DiredConfirmDelete
+        label: move label
+        input: ""
+        cursor: 0
+    })
+}
+
+priv fn dired_execute_confirmed_delete(mut s: Session, answer: str) needs { std.sys.Fs } {
+    let pending = match std.mem.take(mut s.ui.dired_pending_delete) {
+        .Some(p) => p
+        .None => return
+    }
+    let trimmed = ascii_lower(answer.trim())
+    if trimmed != "y" && trimmed != "yes" {
+        s.message = "Delete cancelled"
+        return
+    }
+    let deleted: u64 = 0
+    let failed: u64 = 0
+    let i: u64 = 0
+    while i < pending.paths.len() {
+        if delete_path_entry(pending.paths[i], pending.kinds[i]) {
+            deleted = deleted + 1
+        } else {
+            failed = failed + 1
+        }
+        i = i + 1
+    }
+    s.cached_workspace_files = .None
+    if s.find_buffer_index(pending.buffer_id) is .Some(bidx) {
+        dired_refresh_buffer(mut s, bidx, .None)
+    }
+    if failed > 0 {
+        log_message(mut s, "Dired: deleted ${deleted} item(s), ${failed} failed")
+    } else {
+        log_message(mut s, "Dired: deleted ${deleted} item(s)")
+    }
+}
+
+priv fn dired_prompt_rename_or_copy(mut s: Session, bidx: u64, is_copy: bool) {
+    let bid = s.buffers[bidx].id
+    let (dir, paths, kinds, names, multi) = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => {
+            let (ps, ks, ns, m) = dired_collect_marked_or_current(s, bidx, st, .Marked)
+            (st.dir.clone(), move ps, move ks, move ns, m)
+        }
+        .None => return
+    }
+    if paths.is_empty() {
+        s.message = "No entry selected"
+        return
+    }
+    let verb = if is_copy { "Copy" } else { "Rename" }
+    let (label, init) = if multi && names.len() > 1 {
+        ("${verb} ${names.len()} marked item(s) to dir: ", "${dir}/")
+    } else {
+        ("${verb} '${names[0]}' to: ", names[0].clone())
+    }
+    let cur = init.len()
+    s.ui.dired_prompt_target = .Some(DiredPromptTarget {
+        buffer_id: bid
+        paths: move paths
+        kinds: move kinds
+        names: move names
+        multi: multi && cur > 0
+    })
+    s.ui.prompt = .Some(PromptState {
+        kind: if is_copy { PromptKind.DiredCopy } else { PromptKind.DiredRename }
+        label: move label
+        input: move init
+        cursor: cur
+    })
+}
+
+priv fn dired_resolve_target_path(dir: str, home_dir: str, raw_input: str) -> str {
+    let trimmed = raw_input.trim()
+    if trimmed.starts_with("~/") || trimmed == "~" {
+        expand_compile_dir(trimmed, dir, home_dir)
+    } else if trimmed.starts_with("/") {
+        std.path.normalize(trimmed)
+    } else {
+        std.path.normalize(dired_join_child(dir, trimmed))
+    }
+}
+
+priv fn dired_execute_rename_or_copy(mut s: Session, raw_target: str, is_copy: bool) needs { std.sys.Fs } {
+    let target = match std.mem.take(mut s.ui.dired_prompt_target) {
+        .Some(t) => t
+        .None => return
+    }
+    let trimmed = raw_target.trim()
+    if trimmed.is_empty() {
+        s.message = if is_copy { "Copy cancelled" } else { "Rename cancelled" }
+        return
+    }
+    let dir = match s.dired_buffers.get_view(target.buffer_id.raw) {
+        .Some(st) => st.dir.clone()
+        .None => s.workspace_root.clone()
+    }
+    let resolved = dired_resolve_target_path(dir, s.home_dir, trimmed)
+    let target_is_dir = trimmed.ends_with("/") || (try { std.sys.Fs.stat(resolved)?.kind == .Dir } catch { std.sys.IoError { .. } => false })
+
+    if target.paths.len() > 1 && !target_is_dir {
+        let mk_ok = try {
+            std.sys.Fs.make_dir_all(resolved)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !mk_ok {
+            s.message = "Target must be a directory when operating on multiple items"
+            return
+        }
+        target_is_dir = true
+    }
+
+    let dst_paths: Vec<str> = []
+    if target_is_dir {
+        for nm in target.names {
+            dst_paths.push(dired_join_child(resolved, nm))
+        }
+    } else if !target.paths.is_empty() {
+        dst_paths.push(move resolved)
+    }
+
+    let ok_count: u64 = 0
+    let fail_count: u64 = 0
+    let focus_after: Option<str> = .None
+    let i: u64 = 0
+    while i < target.paths.len() && i < dst_paths.len() {
+        let src = target.paths[i]
+        let dst = dst_paths[i]
+        if src == dst {
+            i = i + 1
+            continue
+        }
+        let _ = ensure_parent_dir_exists(dst)
+        let succeeded = if is_copy {
+            copy_path_recursive(src, dst)
+        } else {
+            let ren_ok = try_rename_path(src, dst)
+            if ren_ok {
+                sync_open_buffers_after_rename(mut s, src, dst)
+            }
+            ren_ok
+        }
+        if succeeded {
+            ok_count = ok_count + 1
+            if focus_after.is_none() {
+                let parts = dst.split("/")
+                if !parts.is_empty() {
+                    focus_after = .Some(parts[parts.len() - 1].clone())
+                }
+            }
+        } else {
+            fail_count = fail_count + 1
+        }
+        i = i + 1
+    }
+    s.cached_workspace_files = .None
+    if s.find_buffer_index(target.buffer_id) is .Some(bidx) {
+        dired_refresh_buffer(mut s, bidx, focus_after)
+    }
+    let verb = if is_copy { "copied" } else { "renamed/moved" }
+    if fail_count > 0 {
+        log_message(mut s, "Dired: ${verb} ${ok_count} item(s), ${fail_count} failed")
+    } else {
+        log_message(mut s, "Dired: ${verb} ${ok_count} item(s)")
+    }
+}
+
+priv fn dired_execute_mkdir(mut s: Session, raw_name: str) needs { std.sys.Fs } {
+    let trimmed = raw_name.trim()
+    if trimmed.is_empty() {
+        s.message = "Create directory cancelled"
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let dir = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => st.dir.clone()
+        .None => return
+    }
+    let full = dired_resolve_target_path(dir, s.home_dir, trimmed)
+    let ok = try {
+        std.sys.Fs.make_dir_all(full)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok {
+        s.cached_workspace_files = .None
+        let first_seg = (trimmed.split("/"))[0].clone()
+        dired_refresh_buffer(mut s, bidx, .Some(move first_seg))
+        log_message(mut s, "Dired: created directory ${trimmed}")
+    } else {
+        s.message = "Failed to create directory: ${trimmed}"
+    }
+}
+
+priv fn dired_execute_new_file(mut s: Session, raw_name: str) needs { std.sys.Fs } {
+    let trimmed = raw_name.trim()
+    if trimmed.is_empty() {
+        s.message = "Create file cancelled"
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let dir = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => st.dir.clone()
+        .None => return
+    }
+    let full = dired_resolve_target_path(dir, s.home_dir, trimmed)
+    let _ = ensure_parent_dir_exists(full)
+    let already = std.sys.Fs.exists(full) ?? false
+    if !already {
+        let empty_bytes: Vec<u8> = []
+        let ok = try {
+            std.sys.Fs.write(full, empty_bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !ok {
+            s.message = "Failed to create file: ${trimmed}"
+            return
+        }
+    }
+    s.cached_workspace_files = .None
+    dired_refresh_buffer(mut s, bidx, .None)
+    push_jump_mark(mut s)
+    let opened = try {
+        s.open_file(full)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+    if !opened {
+        s.message = "Created ${trimmed}, but could not open it"
+    }
+}
+
+priv fn dired_show_help_overlay(mut s: Session) {
+    let b = std.bytes.Bytes.new()
+    b.push_str("**Dired Directory Editor**\n\n")
+    b.push_str("- `Ret` / `f`: Open file or enter directory\n")
+    b.push_str("- `o`: Open file or directory in vertical split\n")
+    b.push_str("- `^`: Go to parent directory\n")
+    b.push_str("- `+`: Create directory (`mkdir -p`)\n")
+    b.push_str("- `c`: Create and open new file\n")
+    b.push_str("- `R`: Rename file (or move marked files)\n")
+    b.push_str("- `C`: Copy file (or marked files)\n")
+    b.push_str("- `m` / `u` / `U` / `t`: Mark / unmark / unmark all / toggle marks\n")
+    b.push_str("- `%`: Mark entries matching regex\n")
+    b.push_str("- `d` / `x`: Flag for delete / execute batch delete\n")
+    b.push_str("- `D`: Immediate delete (with confirmation)\n")
+    b.push_str("- `.` / `(`: Toggle dotfiles / compact view\n")
+    b.push_str("- `g`: Refresh listing\n")
+    b.push_str("- `C-x C-q`: Toggle **wdired** (edit filenames directly, `C-x C-s` to commit)\n")
+    b.push_str("- `q`: Dismiss Dired buffer")
+    let md = std.text.from_utf8_lossy(b.view_of())
+    s.ui.ext_overlay = .Some(build_markdown_hover_overlay("Dired Keys", md, 20, s.config.tab_width))
+    s.message = "Dired help (press any key to close)"
+}
+
+// --- Writable Dired (wdired via C-x C-q) ---
+
+/// Toggle writable Dired (`wdired`) when `C-x C-q` runs on a Dired buffer.
+/// Returns `true` if the buffer was a Dired buffer (handled).
+pub fn toggle_dired_wdired(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
+    let bid = s.buffers[bidx].id
+    let st = match s.dired_buffers.remove(bid.raw) {
+        .Some(v) => v
+        .None => return false
+    }
+    if st.wdired_active {
+        // Cancel wdired and restore read-only view
+        st.wdired_active = false
+        st.wdired_snapshot.clear()
+        s.dired_buffers.insert(bid.raw, move st)
+        dired_refresh_buffer(mut s, bidx, .None)
+        s.message = "wdired cancelled"
+        return true
+    }
+    st.wdired_active = true
+    st.wdired_snapshot = clone_dired_entries(st.entries)
+    st.wdired_prefix_len = dired_prefix_len(st.compact)
+    s.dired_buffers.insert(bid.raw, move st)
+    dired_rerender_in_place(mut s, bidx, .None)
+    s.message = "wdired mode enabled — edit filenames, C-x C-s to commit, C-g or C-x C-q to cancel"
+    true
+}
+
+priv fn extract_wdired_name(line: str, prefix_len: u64) -> str {
+    let raw = if line.len() > prefix_len {
+        typo.core.slice_str(line, prefix_len, line.len())
+    } else {
+        line
+    }
+    let trimmed = raw.trim()
+    // Strip trailing '/' if user kept a directory slash
+    if trimmed.len() > 1 && trimmed.ends_with("/") {
+        typo.core.slice_str(trimmed, 0, trimmed.len() - 1)
+    } else {
+        trimmed
+    }
+}
+
+/// Commit filename edits made in `wdired` mode (`C-x C-s`).
+/// Returns `true` if active buffer was in `wdired` mode (handled).
+pub fn commit_wdired_changes(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
+    let bid = s.buffers[bidx].id
+    let (dir, snapshot, header_lines, prefix_len) = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => {
+            if !st.wdired_active {
+                return false
+            }
+            (st.dir.clone(), clone_dired_entries(st.wdired_snapshot), st.header_lines, st.wdired_prefix_len)
+        }
+        .None => return false
+    }
+
+    let total_lines = s.buffers[bidx].rope.line_count()
+    let expected_min = header_lines + snapshot.len()
+    if total_lines < expected_min {
+        s.message = "wdired aborted: entry lines were deleted (press C-g to reset)"
+        return true
+    }
+
+    // Collect proposed renames
+    let sources: Vec<str> = []
+    let targets: Vec<str> = []
+    let source_set = Set.new<str>()
+    let target_set = Set.new<str>()
+
+    let i: u64 = 0
+    while i < snapshot.len() {
+        let line_idx = header_lines + i
+        let ls = s.buffers[bidx].rope.line_to_byte(line_idx) ?? 0
+        let le = s.buffers[bidx].rope.line_end_byte(line_idx) ?? ls
+        let line_text = s.buffers[bidx].rope.slice(ls, le) ?? ""
+        let new_name = extract_wdired_name(line_text, prefix_len)
+        if new_name.is_empty() || new_name == "." || new_name == ".." {
+            s.message = "wdired aborted: invalid empty filename on line ${line_idx + 1}"
+            return true
+        }
+        let orig = snapshot[i]
+        if new_name != orig.name {
+            let dst = dired_resolve_target_path(dir, s.home_dir, new_name)
+            if target_set.contains(dst) {
+                s.message = "wdired aborted: duplicate target '${new_name}'"
+                return true
+            }
+            let _ = target_set.insert(dst.clone())
+            let _ = source_set.insert(orig.full_path.clone())
+            sources.push(orig.full_path.clone())
+            targets.push(move dst)
+        }
+        i = i + 1
+    }
+
+    // Check collisions with untouched existing files
+    for dst in targets {
+        if !source_set.contains(dst) && (std.sys.Fs.exists(dst) ?? false) {
+            s.message = "wdired aborted: target already exists (${dst})"
+            return true
+        }
+    }
+
+    if sources.is_empty() {
+        if s.dired_buffers.remove(bid.raw) is .Some(st) {
+            st.wdired_active = false
+            st.wdired_snapshot.clear()
+            s.dired_buffers.insert(bid.raw, move st)
+        }
+        dired_refresh_buffer(mut s, bidx, .None)
+        s.message = "wdired: no filename changes"
+        return true
+    }
+
+    // Two-phase rename to handle cyclic swaps (a -> b, b -> a) cleanly
+    let temps: Vec<str> = []
+    let k: u64 = 0
+    while k < sources.len() {
+        let tmp = dired_join_child(dir, ".__typo_wdired_tmp_${bid.raw}_${k}")
+        if !try_rename_path(sources[k], tmp) {
+            // Best-effort rollback of already-moved temp files
+            let r: u64 = 0
+            while r < temps.len() {
+                let _ = try_rename_path(temps[r], sources[r])
+                r = r + 1
+            }
+            s.message = "wdired failed while staging rename for ${sources[k]}"
+            return true
+        }
+        temps.push(move tmp)
+        k = k + 1
+    }
+
+    let renamed: u64 = 0
+    let failed: u64 = 0
+    let done_olds: Vec<str> = []
+    let done_news: Vec<str> = []
+    let j: u64 = 0
+    while j < temps.len() {
+        let _ = ensure_parent_dir_exists(targets[j])
+        if try_rename_path(temps[j], targets[j]) {
+            done_olds.push(sources[j].clone())
+            done_news.push(targets[j].clone())
+            renamed = renamed + 1
+        } else {
+            let _ = try_rename_path(temps[j], sources[j])
+            failed = failed + 1
+        }
+        j = j + 1
+    }
+    if !done_olds.is_empty() {
+        sync_open_buffers_after_renames(mut s, done_olds.view_of(), done_news.view_of())
+    }
+
+    if s.dired_buffers.remove(bid.raw) is .Some(st) {
+        st.wdired_active = false
+        st.wdired_snapshot.clear()
+        s.dired_buffers.insert(bid.raw, move st)
+    }
+    s.cached_workspace_files = .None
+    dired_refresh_buffer(mut s, bidx, .None)
+    if failed > 0 {
+        log_message(mut s, "wdired: renamed ${renamed} item(s), ${failed} failed")
+    } else {
+        log_message(mut s, "wdired: renamed ${renamed} item(s)")
+    }
+    true
+}
+
+/// Cancel `wdired` mode on `C-g`. Returns `true` if `wdired` was active and cancelled.
+pub fn cancel_wdired_if_active(mut s: Session, bidx: u64) -> bool needs { std.sys.Fs } {
+    let bid = s.buffers[bidx].id
+    let is_active = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => st.wdired_active
+        .None => false
+    }
+    if !is_active {
+        return false
+    }
+    toggle_dired_wdired(mut s, bidx)
+}
+
+/// Dismiss a read-only special buffer (`*dired*` or `*man*`) on `q` (`quit-window` style).
+pub fn dismiss_readonly_special_buffer(mut s: Session, bidx: u64) {
+    if s.buffers.len() > 2 {
+        kill_current_buffer(mut s)
+        return
+    }
+    // If only `*messages*` and this buffer remain, switch back to `*scratch*` or create one
+    let fallback_opt: Option<typo.core.BufferId> = for b in s.buffers {
+        if b.id != s.buffers[bidx].id && b.name != "*messages*" {
+            break .Some(b.id)
+        }
+    } else {
+        .None
+    }
+    match fallback_opt {
+        .Some(fid) => {
+            switch_active_pane_to_buffer(mut s, fid)
+            sync_pane_dimensions(mut s)
+        }
+        .None => {
+            let sid = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            s.buffers.push(typo.core.Buffer.new_scratch(sid))
+            kill_current_buffer(mut s)
+        }
+    }
+}
+
+/// Handle buffer-local single-key commands when the active buffer is a read-only Dired buffer.
+/// Returns `true` if the key was consumed.
+pub fn handle_dired_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs { std.sys.Fs } {
+    if !s.pending_keys.is_empty() {
+        return false
+    }
+    let bidx = s.active_buffer_index()
+    let bid = s.buffers[bidx].id
+    let (is_dired, wdired_active) = match s.dired_buffers.get_view(bid.raw) {
+        .Some(st) => (true, st.wdired_active)
+        .None => (false, false)
+    }
+    if !is_dired || wdired_active {
+        return false
+    }
+    if key.mods.ctrl || key.mods.meta || key.mods.super_key {
+        return false
+    }
+
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        dired_open_entry_at_cursor(mut s, bidx, .None)
+        return true
+    }
+
+    let c = match key.code {
+        typo.core.KeyCode.Char(ch) => ch
+        _ => return false
+    }
+
+    if c == 102u32 {
+        // 'f' -> open file / enter dir
+        dired_open_entry_at_cursor(mut s, bidx, .None)
+        return true
+    } else if c == 111u32 {
+        // 'o' -> open in vertical split
+        dired_open_entry_at_cursor(mut s, bidx, .Some(.Vertical))
+        return true
+    } else if c == 94u32 {
+        // '^' -> parent directory
+        if s.dired_buffers.get_view(bid.raw) is .Some(st) {
+            let cur_dir = st.dir.clone()
+            if dired_parent_dir(cur_dir) is .Some((par, leaf)) {
+                let _ = dired_open_dir(mut s, par, .Some(move leaf), .None)
+            } else {
+                s.message = "Already at root directory"
+            }
+        }
+        return true
+    } else if c == 110u32 {
+        // 'n' -> next line
+        run_command(mut s, "cursor.line-down")
+        return true
+    } else if c == 112u32 {
+        // 'p' -> previous line
+        run_command(mut s, "cursor.line-up")
+        return true
+    } else if c == 103u32 {
+        // 'g' -> refresh
+        dired_refresh_buffer(mut s, bidx, .None)
+        s.message = "Refreshed Dired"
+        return true
+    } else if c == 46u32 {
+        // '.' -> toggle hidden dotfiles
+        if s.dired_buffers.remove(bid.raw) is .Some(st) {
+            st.show_hidden = !st.show_hidden
+            let showing = st.show_hidden
+            s.dired_buffers.insert(bid.raw, move st)
+            dired_refresh_buffer(mut s, bidx, .None)
+            s.message = if showing { "Dired: showing hidden files" } else { "Dired: hiding dotfiles" }
+        }
+        return true
+    } else if c == 40u32 {
+        // '(' -> toggle compact details
+        if s.dired_buffers.remove(bid.raw) is .Some(st) {
+            st.compact = !st.compact
+            st.wdired_prefix_len = dired_prefix_len(st.compact)
+            let is_compact = st.compact
+            s.dired_buffers.insert(bid.raw, move st)
+            dired_rerender_in_place(mut s, bidx, .None)
+            s.message = if is_compact { "Dired: compact view" } else { "Dired: detailed view" }
+        }
+        return true
+    } else if c == 43u32 {
+        // '+' -> mkdir
+        s.ui.prompt = .Some(PromptState { kind: .DiredMkdir, label: "Create directory: ", input: "", cursor: 0 })
+        return true
+    } else if c == 99u32 {
+        // 'c' -> create new file
+        s.ui.prompt = .Some(PromptState { kind: .DiredNewFile, label: "Create new file: ", input: "", cursor: 0 })
+        return true
+    } else if c == 109u32 {
+        // 'm' -> mark
+        dired_set_mark_at_cursor(mut s, bidx, .Marked, true)
+        return true
+    } else if c == 117u32 {
+        // 'u' -> unmark
+        dired_set_mark_at_cursor(mut s, bidx, .None, true)
+        return true
+    } else if c == 85u32 {
+        // 'U' -> unmark all
+        dired_unmark_all(mut s, bidx)
+        return true
+    } else if c == 116u32 {
+        // 't' -> toggle marks
+        dired_toggle_marks(mut s, bidx)
+        return true
+    } else if c == 37u32 {
+        // '%' -> mark by regex
+        s.ui.prompt = .Some(PromptState { kind: .DiredMarkRegex, label: "Mark files matching regex: ", input: "", cursor: 0 })
+        return true
+    } else if c == 100u32 {
+        // 'd' -> flag for deletion
+        dired_set_mark_at_cursor(mut s, bidx, .FlagDelete, true)
+        return true
+    } else if c == 120u32 {
+        // 'x' -> execute flagged deletions
+        dired_prompt_delete(mut s, bidx, true)
+        return true
+    } else if c == 68u32 {
+        // 'D' -> immediate delete marked or current
+        dired_prompt_delete(mut s, bidx, false)
+        return true
+    } else if c == 82u32 {
+        // 'R' -> rename / move
+        dired_prompt_rename_or_copy(mut s, bidx, false)
+        return true
+    } else if c == 67u32 {
+        // 'C' -> copy
+        dired_prompt_rename_or_copy(mut s, bidx, true)
+        return true
+    } else if c == 63u32 {
+        // '?' -> Dired help overlay
+        dired_show_help_overlay(mut s)
+        return true
+    } else if c == 113u32 {
+        // 'q' -> quit Dired buffer
+        dismiss_readonly_special_buffer(mut s, bidx)
+        return true
+    }
+
+    // Consume other plain printable characters in read-only Dired with a helpful hint
+    s.message = "Dired buffer is read-only — press ? for keys or C-x C-q for wdired"
+    true
+}

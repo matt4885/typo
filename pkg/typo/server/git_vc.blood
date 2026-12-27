@@ -360,6 +360,58 @@ pub fn GitContext.list_changed_files(
     out
 }
 
+/// Lightweight repo-relative status badge map (`"M"`, `"?"`, `"A"`, `"D"`) for Dired listings
+/// (zero diff computation).
+pub fn GitContext.status_badge_map(
+    mut gc: GitContext,
+    workspace_root: str,
+) -> (str, Map<str, str>) needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let badges = Map.new<str, str>()
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return ("", move badges)
+    }
+    let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default()) ?? []
+    for entry in entries {
+        let xy = entry.xy()
+        let badge = if xy.contains("?") {
+            "?"
+        } else if xy.contains("D") {
+            "D"
+        } else if xy.contains("A") {
+            "A"
+        } else if xy.contains("M") || xy.contains("R") || xy.contains("C") {
+            "M"
+        } else {
+            ""
+        }
+        if !badge.is_empty() {
+            let rel = normalize_file_path(entry.path)
+            badges.insert(rel.clone(), badge.clone())
+            // Bubble a subtle modified indicator up to ancestor directories
+            let cur = rel
+            loop {
+                let par_opt: Option<str> = try { .Some(std.path.parent(cur)?) } catch { NotFound => .None }
+                match move par_opt {
+                    .Some(par) => {
+                        let norm_par = normalize_file_path(par)
+                        if norm_par.is_empty() || norm_par == "." || norm_par == "/" || norm_par == cur {
+                            break
+                        }
+                        if !badges.contains(norm_par) {
+                            badges.insert(norm_par.clone(), "M")
+                        }
+                        cur = move norm_par
+                    }
+                    .None => break
+                }
+            }
+        }
+    }
+    (gc.repo_root.clone(), move badges)
+}
+
 priv fn open_store_opt(repo: git.Repo) -> Option<git.object.Store> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     .Some(git.object.Store.open(repo)?)
 }

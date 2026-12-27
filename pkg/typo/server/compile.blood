@@ -27,6 +27,11 @@ pub enum CompileReq {
         slices: Vec<ShellPipeSlice>
         insert_only: bool
     }
+    RunManual {
+        req_id: u64
+        topic: str
+        width: u32
+    }
     Shutdown
 }
 
@@ -59,6 +64,12 @@ pub enum CompileEvent {
         outputs: Vec<str>
         error: Option<str>
         insert_only: bool
+    }
+    ManualReady {
+        req_id: u64
+        topic: str
+        text: Option<str>
+        error: Option<str>
     }
 }
 
@@ -638,13 +649,20 @@ priv fn exit_detail_text(status: CompileExitStatus) -> str {
 
 /// Drive a single compilation job in the background, streaming sanitized merged stdout+stderr
 /// chunks via `ev_tx` + `on_wake`. Returns `Some(next_req)` if preempted by a new `Start` or `Shutdown`.
-priv struct ShellPipeJob {
-    buffer_id: typo.core.BufferId
-    buffer_rev: typo.core.Revision
-    command: str
-    cwd: str
-    slices: Vec<ShellPipeSlice>
-    insert_only: bool
+priv enum CompileWorkerJob {
+    ShellPipe {
+        buffer_id: typo.core.BufferId
+        buffer_rev: typo.core.Revision
+        command: str
+        cwd: str
+        slices: Vec<ShellPipeSlice>
+        insert_only: bool
+    }
+    Manual {
+        req_id: u64
+        topic: str
+        width: u32
+    }
 }
 
 priv fn run_one_compile_job(
@@ -653,7 +671,7 @@ priv fn run_one_compile_job(
     cwd: str,
     req_ch: std.sync.Channel<CompileReq>,
     ev_tx: std.sync.Sink<CompileEvent>,
-    pipe_tx: std.sync.Sink<ShellPipeJob>,
+    pipe_tx: std.sync.Sink<CompileWorkerJob>,
 ) -> Option<CompileReq> needs { std.sys.Process, std.sys.Clock } {
     let start_ns = std.sys.Clock.now()
     let sh_args: Vec<str> = []
@@ -726,13 +744,20 @@ priv fn run_one_compile_job(
                     break
                 }
                 .Ok(CompileReq.ShellPipe { buffer_id: sp_bid, buffer_rev: sp_rev, command: sp_cmd, cwd: sp_cwd, slices: sp_slices, insert_only: sp_ins }) => {
-                    let _ = pipe_tx.try_send(ShellPipeJob {
+                    let _ = pipe_tx.try_send(CompileWorkerJob.ShellPipe {
                         buffer_id: sp_bid
                         buffer_rev: sp_rev
                         command: move sp_cmd
                         cwd: move sp_cwd
                         slices: move sp_slices
                         insert_only: sp_ins
+                    })
+                }
+                .Ok(CompileReq.RunManual { req_id: m_rid, topic: m_topic, width: m_width }) => {
+                    let _ = pipe_tx.try_send(CompileWorkerJob.Manual {
+                        req_id: m_rid
+                        topic: move m_topic
+                        width: m_width
                     })
                 }
                 .Err(std.sync.TryRecvError.Empty) => break
@@ -857,7 +882,7 @@ priv fn run_compile_coordinator(
     req_ch: std.sync.Channel<CompileReq>,
     ev_tx: std.sync.Sink<CompileEvent>,
 ) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    let pipe_ch = std.sync.Channel.new<ShellPipeJob>(16)
+    let pipe_ch = std.sync.Channel.new<CompileWorkerJob>(16)
     defer std.sync.Channel.release(move pipe_ch)
     let pipe_tx = pipe_ch.sink()
     defer std.sync.Sink.release(move pipe_tx)
@@ -868,14 +893,21 @@ priv fn run_compile_coordinator(
             defer std.sync.Sink.release(move worker_ev_tx)
             loop {
                 let job = try { pipe_ch.recv()? } catch { std.sync.ChannelClosed => { break } }
-                let done_ev = execute_shell_pipe_batch(
-                    job.buffer_id,
-                    job.buffer_rev,
-                    job.command,
-                    job.cwd,
-                    move job.slices,
-                    job.insert_only,
-                )
+                let done_ev = match move job {
+                    CompileWorkerJob.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
+                        execute_shell_pipe_batch(
+                            buffer_id,
+                            buffer_rev,
+                            command,
+                            cwd,
+                            move slices,
+                            insert_only,
+                        )
+                    }
+                    CompileWorkerJob.Manual { req_id, topic, width } => {
+                        execute_manual_lookup(req_id, topic, width)
+                    }
+                }
                 let _ = worker_ev_tx.try_send(move done_ev)
             }
         }
@@ -895,13 +927,20 @@ priv fn run_compile_coordinator(
                     pending = run_one_compile_job(job_id, command, cwd, req_ch, ev_tx, pipe_tx)
                 }
                 CompileReq.ShellPipe { buffer_id, buffer_rev, command, cwd, slices, insert_only } => {
-                    let _ = pipe_tx.try_send(ShellPipeJob {
+                    let _ = pipe_tx.try_send(CompileWorkerJob.ShellPipe {
                         buffer_id: buffer_id
                         buffer_rev: buffer_rev
                         command: move command
                         cwd: move cwd
                         slices: move slices
                         insert_only: insert_only
+                    })
+                }
+                CompileReq.RunManual { req_id, topic, width } => {
+                    let _ = pipe_tx.try_send(CompileWorkerJob.Manual {
+                        req_id: req_id
+                        topic: move topic
+                        width: width
                     })
                 }
             }
@@ -1358,6 +1397,9 @@ pub fn Session.apply_compile_event(mut s: Session, move ev: CompileEvent) -> boo
         }
         CompileEvent.ShellPipeDone { buffer_id, buffer_rev, command, slices, outputs, error, insert_only } => {
             apply_shell_pipe_done(mut s, buffer_id, buffer_rev, command, slices, outputs, error, insert_only)
+        }
+        CompileEvent.ManualReady { req_id, topic, text, error } => {
+            apply_manual_ready(mut s, req_id, topic, text, error)
         }
     }
 }

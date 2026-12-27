@@ -4,6 +4,18 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Dired Directory Editor & Writable Dired (`wdired`) (`C-x d`, `C-x C-j`, `C-x C-q`)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/dired.blood`, `pkg/typo/server/git_vc.blood`, `pkg/typo/server/highlight.blood`, `pkg/typo/server/watcher.blood`, `pkg/typo/server/session/`):
+  - **Interactive Directory Buffers (`dired.open` on `C-x d`, `dired.jump` on `C-x C-j`)**: browse directories in read-only `*dired: ...*` buffers with directories-first sorting, Git status badges (`M`/`?`/`A`/`D`), syntax highlighting (`HighlightLang.Dired`), automatic live refresh on external filesystem watcher events, and a `?` key-hint overlay.
+  - **Full File Operations in Dired**: open (`Ret`/`f`), open in vertical split (`o`), parent directory (`^`), refresh (`g`), toggle dotfiles (`.`) and compact view (`(`), create directory (`+`), create & open new file (`c`), mark/unmark/unmark-all/toggle (`m`/`u`/`U`/`t`) and regex-mark (`%`), rename/move single or marked files (`R`) with automatic open-buffer & LSP path sync, copy files/directories (`C`), flag-delete + batch execute (`d`/`x`) and immediate delete (`D`) with confirmation, and `q` quick-dismiss.
+  - **Writable Dired (`wdired` via `C-x C-q`)**: unlock any `*dired*` buffer to batch-rename filenames directly using normal editing, multi-cursors (`M-s n`/`m`/`l`), macros, or `M-%` query-replace; press `C-x C-s` to commit via collision-checked, cycle-safe two-phase renames (updating open buffers & LSP state) or `C-g` / `C-x C-q` to cancel cleanly.
+- **Ido-Style Interactive Directory-Stepping `C-x C-f` (`file.find` / `C-x 4 f`)** (`pkg/typo/server/picker.blood`, `pkg/typo/server/session/pickers.blood`, `pkg/typo/server/session/input_modes.blood`):
+  - Upgraded `C-x C-f` into a directory-stepping path picker starting in the active buffer's directory (keeping `C-x p f` as the flat `.gitignore`-aware workspace fuzzy finder), with live file and subdirectory previews, `Tab`/`/`/`Ret` directory descent, `Backspace` parent ascent, `~/` and `/` root jumps, `C-j` force-create/open exact typed path even when fuzzy matches exist, and `C-d` instant jump into Dired.
+- **Go to Path at Point (`ffap` / `M-g F` / `C-x 4 F`)** (`pkg/typo/server/manual_ffap.blood`, `pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`):
+  - Added `file.find-at-point` (`M-g F`) and `window.find-file-at-point-other-window` (`C-x 4 F`) to open relative (buffer-dir then workspace-root), `~/`, absolute, quoted, `file://`, `:line[:col]`, and `#L<line>` paths under the cursor (opening directories in Dired and pushing onto the `M-,` jump-back stack).
+- **Native `M-x manual` (`help.manual` / `C-h m`)** (`pkg/typo/server/manual_ffap.blood`, `pkg/typo/server/compile.blood`, `pkg/typo/server/highlight.blood`, `pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`):
+  - Added non-blocking background `man` page viewer (with `man`/`manual` command aliases and word/xref-at-point prompt pre-fill), backspace overstrike & ANSI cleanup, `HighlightLang.Man` syntax highlighting for section headers/flags/cross-references, `Ret` cross-reference following on `name(section)` tokens, `Space`/`Backspace` paging, and `q` dismiss.
+
 ## [0.5.1] - 2026-12-27
 
 ### Changed

@@ -1,7 +1,7 @@
 namespace typo.server
 
 priv fn is_async_picker_kind(kind: PickerKind) -> bool {
-    kind == .ProjectFiles || kind == .FindFile || kind == .ProjectGrep
+    kind == .ProjectFiles || kind == .ProjectGrep
 }
 
 priv fn clone_vec_str(items: Vec<str>) -> Vec<str> {
@@ -304,6 +304,108 @@ priv fn open_file_picker_with_split(mut s: Session, kind: PickerKind, title: str
 
 priv fn open_file_picker(mut s: Session, kind: PickerKind, title: str) needs { std.sys.Fs } {
     open_file_picker_with_split(mut s, kind, title, .None)
+}
+
+priv fn build_ido_dir_candidates(
+    dir: str,
+    mem: WorkspaceMemory,
+    workspace_root: str,
+    use_frecency: bool,
+    include_hidden: bool,
+) -> Vec<PickerCandidate> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? []
+    let dirs: Vec<str> = []
+    let files: Vec<str> = []
+    for de in move entries {
+        if !include_hidden && (de.hidden || de.name.starts_with(".")) {
+            continue
+        }
+        let full = dired_join_child(dir, de.name)
+        let is_dir = de.kind == .Dir || (de.kind == .Symlink && (try { std.sys.Fs.stat(full)?.kind == .Dir } catch { std.sys.IoError { .. } => false }))
+        if is_dir {
+            dirs.push(de.name.clone())
+        } else {
+            files.push(de.name.clone())
+        }
+    }
+    dirs.sort()
+    files.sort()
+
+    let cands: Vec<PickerCandidate> = []
+    for d in move dirs {
+        let full = dired_join_child(dir, d)
+        cands.push(PickerCandidate {
+            label: "${d}/"
+            badge: "[dir]"
+            search_text: "${d}/"
+            target: PickerTarget.Dir(move full)
+            frecency_bonus: 1000
+        })
+    }
+    for f in move files {
+        let full = dired_join_child(dir, f)
+        let bonus: i64 = if use_frecency { mem.file_bonus(workspace_root, full) } else { 0 }
+        cands.push(PickerCandidate {
+            label: f.clone()
+            search_text: f.clone()
+            target: PickerTarget.File { path: move full }
+            frecency_bonus: bonus
+        })
+    }
+    cands
+}
+
+priv fn ido_find_file_title(dir: str, workspace_root: str, split: Option<typo.core.SplitAxis>) -> str {
+    let lbl = display_dir_label(dir, workspace_root)
+    let shown = if lbl == "/" { "/" } else { "${lbl}/" }
+    match split {
+        .Some(_) => "Find File (split): ${shown}  (Tab dir · Bksp up · C-j create · C-d dired)"
+        .None => "Find File: ${shown}  (Tab dir · Bksp up · C-j create · C-d dired)"
+    }
+}
+
+priv fn reload_ido_picker_dir(mut s: Session, mut p: PickerState, new_dir: str) needs { std.sys.Fs } {
+    let norm = dired_normalize_dir(new_dir, s.workspace_root, s.home_dir)
+    p.browse_dir = norm.clone()
+    p.title = ido_find_file_title(norm, s.workspace_root, p.open_in_split)
+    p.query = ""
+    p.query_cursor = 0
+    p.candidates = build_ido_dir_candidates(
+        norm,
+        s.memory,
+        s.workspace_root,
+        s.config.frecency_ranking,
+        s.config.picker_hidden,
+    )
+    p.cached_preview_path = ""
+    p.cached_preview_text = .None
+    p.refilter()
+}
+
+priv fn open_ido_find_file_picker(mut s: Session, split: Option<typo.core.SplitAxis>) needs { std.sys.Fs } {
+    cancel_active_picker_search(mut s, false)
+    let start_dir = dired_normalize_dir(active_buffer_dir(s), s.workspace_root, s.home_dir)
+    let cands = build_ido_dir_candidates(
+        start_dir,
+        s.memory,
+        s.workspace_root,
+        s.config.frecency_ranking,
+        s.config.picker_hidden,
+    )
+    let p = PickerState {
+        kind: .FindFile
+        title: ido_find_file_title(start_dir, s.workspace_root, split)
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+        open_in_split: split
+        browse_dir: move start_dir
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
 }
 
 priv fn open_project_grep_picker(mut s: Session) {
@@ -781,6 +883,24 @@ priv fn refresh_picker_disk_preview(mut s: Session) needs { std.sys.Fs } {
                     p.cached_preview_path = move cache_key
                     p.cached_preview_text = .Some(move patch)
                 }
+            } else if cand.target is PickerTarget.Dir(dir_path) {
+                let cache_key = "dir:${dir_path}"
+                if p.cached_preview_path != cache_key {
+                    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir_path)? } catch { std.sys.IoError { .. } => [] }
+                    let listing = "Directory: ${dir_path}\n\n"
+                    let shown: u64 = 0
+                    for de in entries {
+                        if shown >= 40 {
+                            listing.push("...\n")
+                            break
+                        }
+                        let slash = if de.kind == .Dir { "/" } else { "" }
+                        listing.push("  ${de.name}${slash}\n")
+                        shown = shown + 1
+                    }
+                    p.cached_preview_path = move cache_key
+                    p.cached_preview_text = .Some(move listing)
+                }
             } else if cand.target is PickerTarget.ProjectDir(dir_path) {
                 let cache_key = "dir:${dir_path}"
                 if p.cached_preview_path != cache_key {
@@ -1107,6 +1227,18 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                     ensure_cursor_visible(mut s)
                 }
             }
+            PickerTarget.Dir(dir_path) => {
+                if split_override.is_some() {
+                    let _ = dired_open_dir(mut s, dir_path, .None, eff_split)
+                } else if p.kind == .FindFile {
+                    let target_dir = dir_path.clone()
+                    reload_ido_picker_dir(mut s, mut p, target_dir)
+                    s.ui.picker = .Some(move p)
+                    refresh_picker_disk_preview(mut s)
+                } else {
+                    let _ = dired_open_dir(mut s, dir_path, .None, eff_split)
+                }
+            }
             PickerTarget.File { path, line, col_u16 } => {
                 let is_dir = try {
                     std.sys.Fs.stat(path)?.kind == .Dir
@@ -1207,11 +1339,29 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
             }
         }
     } else if p.kind == .FindFile && !p.query.is_empty() {
+        let base_dir = if p.browse_dir.is_empty() { s.workspace_root.clone() } else { p.browse_dir.clone() }
+        let raw_q = p.query.trim()
+        let full_spec = if raw_q.starts_with("~/") || raw_q == "~" || raw_q.starts_with("/") {
+            expand_compile_dir(raw_q, base_dir, s.home_dir)
+        } else {
+            dired_join_child(base_dir, raw_q)
+        }
+        let is_existing_dir = try {
+            std.sys.Fs.stat(full_spec)?.kind == .Dir
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if is_existing_dir && split_override.is_none() {
+            reload_ido_picker_dir(mut s, mut p, full_spec)
+            s.ui.picker = .Some(move p)
+            refresh_picker_disk_preview(mut s)
+            return
+        }
         if eff_split is .Some(axis) {
             let _ = s.layout.split_active(axis)
             sync_pane_dimensions(mut s)
         }
-        let _ = s.open_path_spec(p.query, true)
+        let _ = s.open_path_spec(full_spec, false)
     } else if p.kind == .Projects && !p.query.is_empty() {
         let target_dir = expand_compile_dir(p.query, s.workspace_root, s.home_dir)
         if !s.open_directory(target_dir, true) {

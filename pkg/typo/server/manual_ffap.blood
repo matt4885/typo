@@ -1,0 +1,648 @@
+namespace typo.server
+
+priv const MAX_MANUAL_BYTES: u64 = 2097152
+
+// ============================================================================
+// Go to Path at Point (ffap / Helix gf)
+// ============================================================================
+
+priv fn is_ffap_path_byte(b: u8) -> bool {
+    typo.core.is_ascii_alnum_byte(b)
+        || b == 95u8  // '_'
+        || b == 45u8  // '-'
+        || b == 46u8  // '.'
+        || b == 47u8  // '/'
+        || b == 126u8 // '~'
+        || b == 58u8  // ':'
+        || b == 43u8  // '+'
+        || b == 64u8  // '@'
+        || b == 35u8  // '#'
+}
+
+priv fn trim_path_delimiters(raw: str) -> str {
+    let s = raw.trim()
+    let lo: u64 = 0
+    let hi: u64 = s.len()
+    while lo < hi {
+        let b = s.byte(lo)
+        if b == 34u8 || b == 39u8 || b == 96u8 || b == 40u8 || b == 91u8 || b == 123u8 || b == 60u8 {
+            lo = lo + 1
+        } else {
+            break
+        }
+    }
+    while hi > lo {
+        let b = s.byte(hi - 1)
+        if b == 34u8 || b == 39u8 || b == 96u8 || b == 41u8 || b == 93u8 || b == 125u8 || b == 62u8
+            || b == 44u8 || b == 59u8
+        {
+            hi = hi - 1
+        } else {
+            break
+        }
+    }
+    let trimmed = typo.core.slice_str(s, lo, hi)
+    // Strip trailing single colon or period (common prose punctuation after paths)
+    while trimmed.len() > 1 && (trimmed.ends_with(":") || (trimmed.ends_with(".") && !trimmed.ends_with(".."))) {
+        trimmed = typo.core.slice_str(trimmed, 0, trimmed.len() - 1)
+    }
+    trimmed
+}
+
+/// Convert markdown-style `#L123` or `#L123-L145` anchors into `:123` so `parse_file_target` handles them.
+priv fn normalize_hash_line_anchor(token: str) -> str {
+    let hash_pos: Option<u64> = for i: u64 in 0..token.len() {
+        if token.byte(i) == 35u8 { break .Some(i) }
+    } else {
+        .None
+    }
+    let idx = match hash_pos {
+        .Some(i) => i
+        .None => return token.clone()
+    }
+    if idx == 0 || idx + 2 >= token.len() {
+        return token.clone()
+    }
+    let after = token.byte(idx + 1)
+    if after != 76u8 && after != 108u8 {
+        return token.clone()
+    }
+    if parse_digits_u64(token, idx + 2) is .Some((line_no, _)) {
+        let base = typo.core.slice_str(token, 0, idx)
+        return "${base}:${line_no}"
+    }
+    token.clone()
+}
+
+/// Extract a candidate file/directory path under the cursor (or from a single-line active selection).
+pub fn extract_path_at_point(rope: typo.core.Rope, sel: typo.core.Selection) -> Option<str> {
+    if sel.active && sel.start() < sel.end() {
+        let lo = sel.start()
+        let hi = sel.end()
+        let selected = rope.slice(lo, hi) ?? ""
+        if !selected.contains("\n") {
+            let cleaned = trim_path_delimiters(selected)
+            if !cleaned.is_empty() {
+                return .Some(normalize_hash_line_anchor(cleaned))
+            }
+        }
+    }
+
+    let line = rope.byte_to_line(sel.head) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    if le <= ls {
+        return .None
+    }
+    let line_str = rope.slice(ls, le) ?? ""
+    let n = line_str.len()
+    let rel = if sel.head >= ls && sel.head <= le { sel.head - ls } else { 0 }
+
+    let probe = rel
+    if probe >= n && n > 0 {
+        probe = n - 1
+    }
+    if probe < n && !is_ffap_path_byte(line_str.byte(probe)) {
+        if probe > 0 && is_ffap_path_byte(line_str.byte(probe - 1)) {
+            probe = probe - 1
+        } else {
+            return .None
+        }
+    }
+
+    let start = probe
+    while start > 0 && is_ffap_path_byte(line_str.byte(start - 1)) {
+        start = start - 1
+    }
+    let end = probe
+    while end < n && is_ffap_path_byte(line_str.byte(end)) {
+        end = end + 1
+    }
+    if end <= start {
+        return .None
+    }
+    let raw = typo.core.slice_str(line_str, start, end)
+    // Strip file:// URI prefix if present
+    let no_uri = raw.strip_prefix("file://") ?? raw
+    let cleaned = trim_path_delimiters(no_uri)
+    if cleaned.is_empty() {
+        .None
+    } else {
+        .Some(normalize_hash_line_anchor(cleaned))
+    }
+}
+
+pub struct ResolvedPathTarget {
+    pub path: str
+    pub line: u64
+    pub col: u64
+    pub is_dir: bool
+}
+
+priv fn try_resolve_existing_candidate(raw_candidate: str) -> Option<ResolvedPathTarget> needs { std.sys.Fs } {
+    let norm_lit = std.path.normalize(raw_candidate)
+    let lit_st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(norm_lit)?) } catch { std.sys.IoError { .. } => .None }
+    if lit_st is .Some(st) {
+        return .Some(ResolvedPathTarget {
+            path: move norm_lit
+            line: 0
+            col: 0
+            is_dir: st.kind == .Dir
+        })
+    }
+    let spec = parse_file_target(raw_candidate, false)
+    if spec.path != raw_candidate {
+        let norm_p = std.path.normalize(spec.path)
+        let sp_st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(norm_p)?) } catch { std.sys.IoError { .. } => .None }
+        if sp_st is .Some(st) {
+            return .Some(ResolvedPathTarget {
+                path: move norm_p
+                line: spec.line ?? 0u64
+                col: spec.col ?? 0u64
+                is_dir: st.kind == .Dir
+            })
+        }
+    }
+    .None
+}
+
+/// Resolve a path token against `~/`, absolute `/`, active buffer's directory, and `workspace_root`.
+pub fn resolve_path_at_point(s: Session, token: str) -> Option<ResolvedPathTarget> needs { std.sys.Fs } {
+    if token.is_empty() {
+        return .None
+    }
+    // 1. Home-relative ~/ or ~
+    if token.starts_with("~/") || token == "~" {
+        let expanded = expand_compile_dir(token, s.workspace_root, s.home_dir)
+        return try_resolve_existing_candidate(expanded)
+    }
+    // 2. Absolute path
+    if token.starts_with("/") {
+        return try_resolve_existing_candidate(token)
+    }
+    // 3. Relative to active buffer's parent directory
+    let buf_dir = active_buffer_dir(s)
+    if !buf_dir.is_empty() {
+        let joined_buf = dired_join_child(buf_dir, token)
+        if try_resolve_existing_candidate(joined_buf) is .Some(found) {
+            return .Some(move found)
+        }
+    }
+    // 4. Relative to workspace root
+    if !s.workspace_root.is_empty() && s.workspace_root != buf_dir {
+        let joined_ws = dired_join_child(s.workspace_root, token)
+        if try_resolve_existing_candidate(joined_ws) is .Some(found) {
+            return .Some(move found)
+        }
+    }
+    // 5. Fallback direct path check
+    try_resolve_existing_candidate(token)
+}
+
+/// Jump to the file or directory path under the cursor (pushing onto the `M-,` jump-back stack).
+pub fn open_file_at_point(mut s: Session, split: Option<typo.core.SplitAxis>) needs { std.sys.Fs } {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let prim = s.layout.panes[pidx].selections.primary_sel()
+    let token = match extract_path_at_point(s.buffers[bidx].rope, prim) {
+        .Some(t) => t
+        .None => {
+            s.message = "No path under cursor"
+            return
+        }
+    }
+    let resolved = match resolve_path_at_point(s, token) {
+        .Some(r) => r
+        .None => {
+            s.message = "No file found at point: ${token}"
+            return
+        }
+    }
+    push_jump_mark(mut s)
+    if resolved.is_dir {
+        let _ = dired_open_dir(mut s, resolved.path, .None, split)
+        return
+    }
+    if split is .Some(axis) {
+        let _ = s.layout.split_active(axis)
+        sync_pane_dimensions(mut s)
+    }
+    let line_opt: Option<u64> = if resolved.line > 0 { .Some(resolved.line) } else { .None }
+    let col_opt: Option<u64> = if resolved.col > 0 { .Some(resolved.col) } else { .None }
+    let opened = try {
+        s.open_file_at(resolved.path, line_opt, col_opt)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false
+    }
+    if opened {
+        let loc_part = if resolved.line > 0 { ":${resolved.line}" } else { "" }
+        s.message = "Opened ${resolved.path}${loc_part}"
+    } else {
+        s.message = "Could not open ${resolved.path}"
+    }
+}
+
+// ============================================================================
+// Native M-x manual (man page viewer)
+// ============================================================================
+
+/// Strip classic `man`/`nroff` backspace overstrikes (`c\bc` bold, `_\bc` underline) and ANSI escapes
+/// into clean UTF-8 text.
+pub fn clean_man_overstrikes(raw: str) -> str {
+    // First pass: resolve backspace overstrikes on Unicode scalars
+    let scalars: Vec<u32> = []
+    for ch in raw.chars() {
+        let sc: u32 = ch
+        if sc == 8u32 {
+            // Backspace erases the previous scalar so the overstruck replacement takes its place
+            if !scalars.is_empty() {
+                let _ = scalars.pop() ?? 0u32
+            }
+        } else {
+            scalars.push(sc)
+        }
+    }
+    let reassembled = std.bytes.Bytes.with_capacity(raw.len())
+    for sc in scalars {
+        let s = std.text.from_scalar(sc)
+        reassembled.push_str(s)
+    }
+    // Second pass: strip any ANSI escapes & normalize CRLF using CompileStreamSanitizer
+    let san = CompileStreamSanitizer.new()
+    let part1 = san.feed(reassembled.view_of())
+    let part2 = san.flush()
+    if part2.is_empty() { part1 } else { "${part1}${part2}" }
+}
+
+/// Parse user manual queries like `"open"`, `"2 open"`, `"open(2)"`, `"git-diff(1)"` into `man` CLI args
+/// and a canonical display label.
+pub fn parse_manual_topic_args(raw_topic: str) -> (Vec<str>, str) {
+    let trimmed = raw_topic.trim()
+    let args: Vec<str> = []
+    if trimmed.is_empty() {
+        return (move args, "")
+    }
+    // Check `name(section)` form (e.g., `stat(2)` or `printf(3p)`)
+    if trimmed.ends_with(")") && !trimmed.contains(" ") {
+        let lparen: Option<u64> = for i: u64 in 0..trimmed.len() {
+            if trimmed.byte(i) == 40u8 { break .Some(i) }
+        } else {
+            .None
+        }
+        if lparen is .Some(lp) {
+            if lp > 0 && lp + 2 < trimmed.len() {
+                let page = typo.core.slice_str(trimmed, 0, lp)
+                let sec = typo.core.slice_str(trimmed, lp + 1, trimmed.len() - 1)
+                args.push(sec.clone())
+                args.push(page.clone())
+                return (move args, "${page}(${sec})")
+            }
+        }
+    }
+    let parts = trimmed.split(" ")
+    for part in parts {
+        let tok = part.trim()
+        if !tok.is_empty() {
+            args.push(tok.clone())
+        }
+    }
+    (move args, trimmed.clone())
+}
+
+/// Execute `man` synchronously on a background worker task and produce `CompileEvent.ManualReady`.
+pub fn execute_manual_lookup(
+    req_id: u64,
+    topic: str,
+    width: u32,
+) -> CompileEvent needs { std.sys.Process, std.sys.Clock } {
+    let (args, display_topic) = parse_manual_topic_args(topic)
+    if args.is_empty() {
+        return CompileEvent.ManualReady {
+            req_id: req_id
+            topic: topic.clone()
+            text: .None
+            error: .Some("Empty manual topic")
+        }
+    }
+    let w = if width < 40u32 { 80u32 } else if width > 200u32 { 200u32 } else { width }
+    // Pass topic args as positional parameters (`"$@"`) so no shell metacharacter injection is possible.
+    let sh_args: Vec<str> = []
+    sh_args.push("-c")
+    sh_args.push("MANWIDTH=${w} MANPAGER=cat PAGER=cat GROFF_NO_SGR=1 exec man \"$@\"")
+    sh_args.push("typo-man")
+    for a in move args {
+        sh_args.push(move a)
+    }
+
+    let cmd = std.sys.Command {
+        program: "/bin/sh"
+        args: move sh_args
+        cwd: ""
+        env: .None
+        stdout: .Capture
+        stderr: .Capture
+        timeout_ns: 0u64
+        raw_win_args: .None
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .MergeStdout
+        own_group: true
+        reset_sigpipe: true
+    }
+    let child_opt: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let child = match move child_opt {
+        .Some(c) => c
+        .None => {
+            return CompileEvent.ManualReady {
+                req_id: req_id
+                topic: move display_topic
+                text: .None
+                error: .Some("Could not spawn `man` (is man-db installed?)")
+            }
+        }
+    }
+    defer std.sys.IoChild.abort(move child)
+
+    let out_bytes = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.bytes.Bytes.with_capacity(8192)
+    let start_ns = std.sys.Clock.now()
+    let max_ns: u64 = 10000000000u64
+    let timed_out = false
+    let exited: Option<std.sys.Exit> = .None
+
+    loop {
+        if std.sys.Clock.now() - start_ns >= max_ns {
+            timed_out = true
+            break
+        }
+        chunk.clear()
+        let got = try {
+            child.read_stdout_within(mut chunk, 10000000u64)?
+        } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if got > 0 {
+            if out_bytes.len() + chunk.len() <= MAX_MANUAL_BYTES {
+                out_bytes.push_bytes(chunk.view_of())
+            }
+        } else {
+            let st_opt = try { child.try_wait()? } catch { std.sys.IoError { .. } => .Some(.Unknown) }
+            if st_opt is .Some(ex) {
+                let drain_i: u64 = 0
+                while drain_i < 64 {
+                    chunk.clear()
+                    let more = try { child.read_stdout_within(mut chunk, 1000000u64)? } catch { std.sys.IoError { .. } => 0u64 }
+                    if more == 0 { break }
+                    if out_bytes.len() + chunk.len() <= MAX_MANUAL_BYTES {
+                        out_bytes.push_bytes(chunk.view_of())
+                    }
+                    drain_i = drain_i + 1
+                }
+                exited = .Some(ex)
+                break
+            }
+        }
+    }
+
+    if timed_out {
+        return CompileEvent.ManualReady {
+            req_id: req_id
+            topic: move display_topic
+            text: .None
+            error: .Some("man timed out")
+        }
+    }
+
+    let ok_exit = match exited {
+        .Some(std.sys.Exit.Code { code }) => code == 0u8
+        _ => false
+    }
+    let raw_out = std.text.from_utf8_lossy(out_bytes.view_of())
+    let cleaned = clean_man_overstrikes(raw_out)
+    if !ok_exit || cleaned.trim().is_empty() {
+        let err_txt = first_line_only(cleaned).trim()
+        let msg = if err_txt.is_empty() {
+            "No manual entry for ${display_topic}"
+        } else {
+            err_txt
+        }
+        return CompileEvent.ManualReady {
+            req_id: req_id
+            topic: move display_topic
+            text: .None
+            error: .Some(move msg)
+        }
+    }
+    CompileEvent.ManualReady {
+        req_id: req_id
+        topic: move display_topic
+        text: .Some(move cleaned)
+        error: .None
+    }
+}
+
+priv fn is_man_name_byte(b: u8) -> bool {
+    typo.core.is_ascii_alnum_byte(b) || b == 95u8 || b == 45u8 || b == 46u8
+}
+
+/// Extract a man cross-reference like `open(2)` or `git-rebase(1)` under the cursor.
+pub fn extract_man_xref_at_cursor(rope: typo.core.Rope, offset: u64) -> Option<str> {
+    let line = rope.byte_to_line(offset) ?? 0
+    let ls = rope.line_to_byte(line) ?? 0
+    let le = rope.line_end_byte(line) ?? ls
+    if le <= ls {
+        return .None
+    }
+    let line_str = rope.slice(ls, le) ?? ""
+    let n = line_str.len()
+    let rel = if offset >= ls && offset <= le { offset - ls } else { 0 }
+    if rel >= n && n > 0 {
+        rel = n - 1
+    }
+
+    // Scan outward across `name(sec)` tokens
+    let lo = rel
+    while lo > 0 {
+        let b = line_str.byte(lo - 1)
+        if is_man_name_byte(b) || b == 40u8 {
+            lo = lo - 1
+        } else {
+            break
+        }
+    }
+    let hi = rel
+    while hi < n {
+        let b = line_str.byte(hi)
+        if is_man_name_byte(b) || b == 40u8 || b == 41u8 {
+            hi = hi + 1
+            if b == 41u8 {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    if hi <= lo {
+        return .None
+    }
+    let tok = typo.core.slice_str(line_str, lo, hi)
+    if tok.ends_with(")") && tok.contains("(") {
+        let lp: Option<u64> = for i: u64 in 0..tok.len() {
+            if tok.byte(i) == 40u8 { break .Some(i) }
+        } else {
+            .None
+        }
+        if lp is .Some(idx) {
+            if idx > 0 && idx + 2 < tok.len() {
+                let sec_first = tok.byte(idx + 1)
+                if typo.core.is_ascii_digit_byte(sec_first) || sec_first == 110u8 {
+                    return .Some(move tok)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn open_manual_prompt(mut s: Session) {
+    let pidx = s.layout.active_index()
+    let bidx = s.active_buffer_index()
+    let head = s.layout.panes[pidx].selections.primary_sel().head
+    let default_topic = match extract_man_xref_at_cursor(s.buffers[bidx].rope, head) {
+        .Some(xref) => move xref
+        .None => word_under_cursor(s.buffers[bidx].rope, head)
+    }
+    let cur = default_topic.len()
+    s.ui.prompt = .Some(PromptState {
+        kind: .ManualTopic
+        label: "Manual entry (man): "
+        input: move default_topic
+        cursor: cur
+    })
+}
+
+priv fn request_manual_page(mut s: Session, raw_topic: str) {
+    let trimmed = raw_topic.trim()
+    if trimmed.is_empty() {
+        s.message = "Manual cancelled"
+        return
+    }
+    let pidx = s.layout.active_index()
+    let pane_cols = s.layout.panes[pidx].last_cols
+    let width: u32 = if pane_cols > 12 { (pane_cols - 6).to_u32() } else { 80u32 }
+    s.manual_req_id = s.manual_req_id + 1
+    let rid = s.manual_req_id
+    s.compile_outbox.push(CompileReq.RunManual {
+        req_id: rid
+        topic: trimmed.clone()
+        width: width
+    })
+    s.message = "Loading manual: ${trimmed}..."
+}
+
+/// Apply an asynchronous `CompileEvent.ManualReady` result by opening/updating `*man <topic>*`.
+pub fn apply_manual_ready(
+    mut s: Session,
+    req_id: u64,
+    topic: str,
+    text: Option<str>,
+    error: Option<str>,
+) -> bool {
+    if req_id != s.manual_req_id && s.manual_req_id > 0 {
+        return false
+    }
+    match error {
+        .Some(err) => {
+            log_message(mut s, "man: ${err}")
+            s.rev = typo.core.Revision.next(s.rev)
+            return true
+        }
+        .None => {}
+    }
+    let content = match text {
+        .Some(t) => t.clone()
+        .None => {
+            log_message(mut s, "No manual entry for ${topic}")
+            s.rev = typo.core.Revision.next(s.rev)
+            return true
+        }
+    }
+    let buf_name = "*man ${topic}*"
+    let existing_idx: Option<u64> = for i: u64 in 0..s.buffers.len() {
+        if s.buffers[i].name == buf_name {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let target_bid = match existing_idx {
+        .Some(idx) => {
+            replace_buffer_text_reset_undo(mut s, idx, content, true)
+            s.buffers[idx].id
+        }
+        .None => {
+            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            s.buffers.push(typo.core.Buffer.new_readonly(new_id, buf_name, content))
+            new_id
+        }
+    }
+    push_jump_mark(mut s)
+    switch_active_pane_to_buffer(mut s, target_bid)
+    let pidx = s.layout.active_index()
+    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+    s.layout.panes[pidx].scroll_line = 0
+    s.layout.panes[pidx].scroll_col = 0
+    sync_pane_dimensions(mut s)
+    ensure_cursor_visible(mut s)
+    log_message(mut s, "Manual: ${topic}  (Ret on foo(N) follows xref · Space/Bksp page · q quit)")
+    s.rev = typo.core.Revision.next(s.rev)
+    true
+}
+
+/// Handle buffer-local convenience keys inside read-only `*man ...*` buffers.
+pub fn handle_man_buffer_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs { std.sys.Fs } {
+    if !s.pending_keys.is_empty() {
+        return false
+    }
+    let bidx = s.active_buffer_index()
+    if !s.buffers[bidx].read_only || !s.buffers[bidx].name.starts_with("*man ") {
+        return false
+    }
+    if key.mods.ctrl || key.mods.meta || key.mods.super_key {
+        return false
+    }
+    if key == typo.core.KeyEvent.plain(.Enter) {
+        let pidx = s.layout.active_index()
+        let head = s.layout.panes[pidx].selections.primary_sel().head
+        if extract_man_xref_at_cursor(s.buffers[bidx].rope, head) is .Some(xref) {
+            request_manual_page(mut s, xref)
+        } else {
+            s.message = "No man cross-reference like name(N) under cursor"
+        }
+        return true
+    }
+    if key == typo.core.KeyEvent.plain(.Backspace) {
+        run_command(mut s, "cursor.page-up")
+        return true
+    }
+    if key.code is typo.core.KeyCode.Char(c) {
+        if c == 113u32 {
+            // 'q' -> quit manual buffer
+            dismiss_readonly_special_buffer(mut s, bidx)
+            return true
+        } else if c == 32u32 {
+            // Space -> page down
+            run_command(mut s, "cursor.page-down")
+            return true
+        }
+    }
+    false
+}
