@@ -152,15 +152,17 @@ priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
     if total > gutter + 1 { total - gutter } else { 1 }
 }
 
-priv fn pane_wrap_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
-    let w = pane_text_cols(s, pidx, bidx)
-    let eff = s.buffer_config(bidx)
-    let capped = if eff.soft_wrap_at_fill_column && eff.fill_column > 0 && eff.fill_column < w {
+priv fn pane_wrap_cols_for(text_cols: u64, eff: EffectiveBufferConfig) -> u64 {
+    let capped = if eff.soft_wrap_at_fill_column && eff.fill_column > 0 && eff.fill_column < text_cols {
         eff.fill_column
     } else {
-        w
+        text_cols
     }
     if capped < 4 { 4 } else { capped }
+}
+
+priv fn pane_wrap_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
+    pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), s.buffer_config(bidx))
 }
 
 priv fn compute_wrap_segments(
@@ -333,7 +335,7 @@ priv fn resolve_wrapped_mouse_target(
     }
     let eff = s.buffer_config(bidx)
     let tw = if eff.tab_width == 0 { 4 } else { eff.tab_width }
-    let wrap_cols = pane_wrap_cols(s, pidx, bidx)
+    let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
     let line_idx = s.layout.panes[pidx].scroll_line
     if line_idx >= lc {
         line_idx = lc - 1
@@ -407,7 +409,7 @@ priv fn max_scroll_line_for_pane(s: Session, pidx: u64, bidx: u64) -> u64 {
     if !eff.soft_wrap {
         return if lc > vh { lc - vh } else { 0 }
     }
-    let wrap_cols = pane_wrap_cols(s, pidx, bidx)
+    let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
     let tw = eff.tab_width
     let acc: u64 = 0
     let line = lc
@@ -438,7 +440,7 @@ priv fn ensure_cursor_visible(mut s: Session) {
     if eff.soft_wrap {
         let rope = s.buffers[bidx].rope
         let tw = eff.tab_width
-        let wrap_cols = pane_wrap_cols(s, pidx, bidx)
+        let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
         let (cursor_sub, _) = cursor_wrap_sub_row(rope, cursor_line, primary.head, wrap_cols, tw)
         let sc = s.layout.panes[pidx].scroll_line
         let row_cap = vh + margin + 2
@@ -742,7 +744,7 @@ priv fn style_at_cluster(
 
 priv fn push_styled_piece(
     mut spans: Vec<typo.proto.StyledSpan>,
-    text: str,
+    text: view str,
     kind: typo.proto.SpanKind,
     tone: typo.proto.SyntaxTone,
 ) {
@@ -756,10 +758,8 @@ priv fn push_styled_piece(
             return
         }
     }
-    let buf = std.bytes.Bytes.with_capacity(text.len())
-    buf.push_str(text)
     spans.push(typo.proto.StyledSpan {
-        text: std.text.from_utf8_lossy(buf.view_of())
+        text: text.to_owned()
         kind: kind
         tone: tone
     })
@@ -862,7 +862,7 @@ priv fn emit_line_cluster(
     abs_byte: u64,
     abs_next_byte: u64,
     tone_byte: u64,
-    g: str,
+    g: view str,
     is_tab: bool,
     w: u64,
     col: u64,
@@ -959,7 +959,7 @@ priv fn build_visible_line_slice(
     max_cols: u64,
     indent_cols: u64,
 ) -> typo.proto.VisibleLine {
-    let spans: Vec<typo.proto.StyledSpan> = []
+    let spans = Vec.with_capacity<typo.proto.StyledSpan>(tones.len() * 2 + 2)
     let win_start = pane.scroll_col
     let win_end = win_start + max_cols
     let col = slice_start_col
@@ -1085,7 +1085,7 @@ priv fn build_wrapped_visible_line(
     is_last_seg: bool,
     indent_cols: u64,
 ) -> typo.proto.VisibleLine {
-    let spans: Vec<typo.proto.StyledSpan> = []
+    let spans = Vec.with_capacity<typo.proto.StyledSpan>(tones.len() * 2 + 2)
     let tw = if cfg.tab_width == 0 { 4 } else { cfg.tab_width }
     let col = seg.start_col
     let pos = seg.start_byte
@@ -1164,7 +1164,12 @@ priv fn build_wrapped_visible_line(
     }
 }
 
-priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.PaneView {
+priv fn build_pane_view(
+    s: Session,
+    pane_id: typo.core.PaneId,
+    active_bidx: u64,
+    active_eff: EffectiveBufferConfig,
+) -> typo.proto.PaneView {
     let pidx = s.layout.find_pane_index(pane_id) ?? 0
     let pane = s.layout.panes[pidx]
     let bidx = s.find_buffer_index(pane.buffer_id) ?? 0
@@ -1190,7 +1195,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         }
     }
 
-    let eff = s.buffer_config(bidx)
+    let eff = if bidx == active_bidx { active_eff } else { s.buffer_config(bidx) }
     let lc = buf.rope.line_count()
     let gutter_digits = if s.config.line_numbers != .None {
         compute_gutter_digits(lc, s.config.min_gutter_width)
@@ -1198,7 +1203,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         0
     }
     let max_cols = pane_text_cols(s, pidx, bidx)
-    let wrap_cols = pane_wrap_cols(s, pidx, bidx)
+    let wrap_cols = if eff.soft_wrap { pane_wrap_cols_for(max_cols, eff) } else { 4 }
     let pane_rows = if pane.last_rows > 0 { pane.last_rows } else { 1 }
     let tw = eff.tab_width
     let bracket_pair: Option<(u64, u64)> = if is_active && s.config.match_brackets {
@@ -1209,7 +1214,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
 
     let lang_info = buffer_language_for_config(buf, s.config)
     let hl = LineHighlighter.new(lang_info)
-    let tones: Vec<ToneSpan> = []
+    let tones = Vec.with_capacity<ToneSpan>(24)
     let warmup_from = if pane.scroll_line > 800 { pane.scroll_line - 800 } else { 0 }
     let w_line = warmup_from
     while w_line < pane.scroll_line && w_line < lc {
@@ -1238,7 +1243,7 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
         whitespace: s.config.whitespace
     }
 
-    let lines: Vec<typo.proto.VisibleLine> = []
+    let lines = Vec.with_capacity<typo.proto.VisibleLine>(pane_rows)
     let line_idx = pane.scroll_line
     while lines.len() < pane_rows && line_idx < lc {
         let line_start = buf.rope.line_to_byte(line_idx) ?? 0
@@ -1449,13 +1454,18 @@ priv fn build_pane_view(s: Session, pane_id: typo.core.PaneId) -> typo.proto.Pan
     }
 }
 
-priv fn build_layout_view(s: Session, node: typo.core.PaneNode) -> typo.proto.LayoutView {
+priv fn build_layout_view(
+    s: Session,
+    node: typo.core.PaneNode,
+    active_bidx: u64,
+    active_eff: EffectiveBufferConfig,
+) -> typo.proto.LayoutView {
     match node {
-        typo.core.PaneNode.Leaf(pid) => typo.proto.LayoutView.Leaf(build_pane_view(s, pid))
+        typo.core.PaneNode.Leaf(pid) => typo.proto.LayoutView.Leaf(build_pane_view(s, pid, active_bidx, active_eff))
         typo.core.PaneNode.Split { id, axis, children, weights } => {
             let built: Vec<typo.proto.LayoutView> = []
             for child in children {
-                built.push(build_layout_view(s, child))
+                built.push(build_layout_view(s, child, active_bidx, active_eff))
             }
             let w_copy: Vec<u16> = []
             for w in weights {
@@ -1466,24 +1476,47 @@ priv fn build_layout_view(s: Session, node: typo.core.PaneNode) -> typo.proto.La
     }
 }
 
-priv fn short_tab_label(name: str, all_buffers: Vec<typo.core.Buffer>) -> str {
-    let parts = name.split("/")
-    if parts.len() <= 1 {
-        return name.clone()
+priv fn last_slash_before(s: str, limit: u64) -> Option<u64> {
+    let raw: [u8] = s
+    let i = limit
+    while i > 0 {
+        i = i - 1
+        if raw[i] == 47u8 {
+            return .Some(i)
+        }
     }
-    let base = parts[parts.len() - 1]
+    .None
+}
+
+priv fn short_tab_label(name: str, all_buffers: Vec<typo.core.Buffer>) -> str {
+    let n = name.len()
+    let last_slash = match last_slash_before(name, n) {
+        .Some(idx) => idx
+        .None => return name.clone()
+    }
+    let base: view str = name[(last_slash + 1)..n]
     let collisions: u64 = 0
     for b in all_buffers {
-        let bp = b.name.split("/")
-        if !bp.is_empty() && bp[bp.len() - 1] == base {
+        let bn = b.name.len()
+        let b_base: view str = match last_slash_before(b.name, bn) {
+            .Some(idx) => b.name[(idx + 1)..bn]
+            .None => b.name[0..bn]
+        }
+        if b_base == base {
             collisions = collisions + 1
+            if collisions > 1 {
+                break
+            }
         }
     }
     if collisions <= 1 {
-        base.clone()
+        base.to_owned()
     } else {
-        let parent = parts[parts.len() - 2]
-        "${parent}/${base}"
+        let parent_start: u64 = match last_slash_before(name, last_slash) {
+            .Some(prev) => prev + 1
+            .None => 0
+        }
+        name[parent_start..n].clone()
     }
 }
 
@@ -1549,15 +1582,15 @@ priv fn build_lsp_status(s: Session, active_bidx: u64) -> str {
 }
 
 pub fn Session.snapshot(s: Session) -> typo.proto.ViewFrame {
-    let layout_view = build_layout_view(s, s.layout.root)
-
     let active_pidx = s.layout.active_index()
     let active_bid = s.layout.panes[active_pidx].buffer_id
     let active_bidx = s.find_buffer_index(active_bid) ?? 0
+    let active_eff = s.buffer_config(active_bidx)
+    let layout_view = build_layout_view(s, s.layout.root, active_bidx, active_eff)
+
     let active_buf = s.buffers[active_bidx]
     let active_pane = s.layout.panes[active_pidx]
     let primary = active_pane.selections.primary_sel()
-    let active_eff = s.buffer_config(active_bidx)
     let (status_line, status_col) = if find_term_index_by_buffer(s, active_bid) is .Some(ti) {
         if !s.terminals[ti].line_mode {
             let cur = s.terminals[ti].vt.cursor()
