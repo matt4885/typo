@@ -895,10 +895,15 @@ priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool n
                 let active_bid = s.buffers[bidx].id
                 let active_pid = s.layout.active
                 let sels = s.layout.panes[pidx].selections.clone_sels()
+                let prev_prim = sels.primary_sel()
+                let sp_lo = if prev_prim.active { prev_prim.start() } else { prev_prim.head }
+                let sp_hi = if prev_prim.active { prev_prim.end() } else { prev_prim.head }
                 s.layout.panes[pidx].selections = s.buffers[bidx].insert_text(sels, ch) ?? sels
+                if s.ui.snippet.is_some() {
+                    adjust_snippet_for_splice(mut s, active_bid, sp_lo, sp_hi, ch.len())
+                }
                 clamp_sibling_panes(mut s, active_bid, active_pid)
-                refresh_visible_git_diffs(mut s)
-                queue_lsp_sync_for_buffer(mut s, bidx, false)
+                mark_buffer_mutated(mut s, bidx)
                 ensure_cursor_visible(mut s)
 
                 if std.mem.take(mut s.ui.completion) is .Some(comp) {

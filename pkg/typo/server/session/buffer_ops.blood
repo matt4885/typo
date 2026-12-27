@@ -137,8 +137,7 @@ priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
     s.disk_base.insert(bid.raw, move disk_bytes)
     let _ = s.external_warned_meta.remove(bid.raw)
     s.ui.confirm_overwrite_pending = false
-    refresh_visible_git_diffs(mut s)
-    queue_lsp_sync_for_buffer(mut s, bidx, false)
+    mark_buffer_mutated(mut s, bidx)
 
     if merged.conflicts == 0 {
         log_message(mut s, "Merged external changes cleanly (0 conflicts)")
@@ -365,7 +364,8 @@ priv fn revert_git_hunk_at_cursor(mut s: Session) needs { std.sys.Fs } {
     } else {
         rope.byte_len()
     }
-    let need_trailing_eol = rep_hi < rope.byte_len() || (cur_text.ends_with("\n") && !base_lines.is_empty())
+    let base_ends_with_nl = !base.is_empty() && base[base.len() - 1] == 10u8
+    let need_trailing_eol = rep_hi < rope.byte_len() || (base_ends_with_nl && !base_lines.is_empty())
     let replacement = ""
     if !base_lines.is_empty() {
         replacement = std.text.join(base_lines, eol)
@@ -382,8 +382,7 @@ priv fn revert_git_hunk_at_cursor(mut s: Session) needs { std.sys.Fs } {
         s.layout.panes[pidx].selections = move after_sels
         clamp_pane_selections(mut s, pidx)
         clamp_sibling_panes(mut s, bid, s.layout.active)
-        refresh_visible_git_diffs(mut s)
-        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
         s.message = "Reverted Git hunk at line ${line_0 + 1} (C-/ to undo)"
     } else {

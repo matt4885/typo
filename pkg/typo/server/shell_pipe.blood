@@ -379,6 +379,8 @@ priv fn apply_shell_pipe_done(
         clear_pane_ast_stack(mut s, s.layout.active)
     }
     clamp_sibling_panes(mut s, buffer_id, s.layout.active)
+    s.ui.doc_highlights.clear()
+    s.ui.doc_highlights_path = ""
     s.git_diff_dirty = true
     queue_lsp_sync_for_buffer_opts(mut s, bidx, false, true)
     ensure_cursor_visible(mut s)

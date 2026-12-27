@@ -1136,7 +1136,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
     }
     let _ = s.pending_format_save.remove(bid.raw)
     if apply_save_hygiene(mut s, bidx, eff) {
-        queue_lsp_sync_for_buffer(mut s, bidx, false)
+        mark_buffer_mutated(mut s, bidx)
     }
     fire_extension_hooks(mut s, .OnBeforeSave, bidx)
 

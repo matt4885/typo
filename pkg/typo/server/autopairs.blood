@@ -173,6 +173,13 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
             s.layout.panes[pidx].window_line_phase = 0u8
             clear_pane_ast_stack(mut s, active_pid)
             s.layout.panes[pidx].selections = move after_sels
+            if s.ui.snippet.is_some() {
+                let p_before = sels.primary_sel()
+                let lo = p_before.start()
+                let hi = p_before.end()
+                let new_span_len = (hi - lo) + if p_before.active && lo < hi { open_len + close_len } else { open_len }
+                adjust_snippet_for_splice(mut s, bid, lo, hi, new_span_len)
+            }
             clamp_sibling_panes(mut s, bid, active_pid)
             s.message = ""
             mark_buffer_mutated(mut s, bidx)
@@ -280,6 +287,10 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
         s.layout.panes[pidx].window_line_phase = 0u8
         clear_pane_ast_stack(mut s, active_pid)
         s.layout.panes[pidx].selections = move after_sels
+        if s.ui.snippet.is_some() {
+            let p_before = sels.primary_sel().head
+            adjust_snippet_for_splice(mut s, bid, p_before, p_before, pair_len)
+        }
         clamp_sibling_panes(mut s, bid, active_pid)
         s.message = ""
         mark_buffer_mutated(mut s, bidx)
@@ -362,6 +373,12 @@ priv fn try_autopair_backspace(mut s: Session, bidx: u64, pidx: u64) -> bool nee
     if ok {
         let active_pid = s.layout.active
         s.layout.panes[pidx].selections = move after_sels
+        if s.ui.snippet.is_some() {
+            let p_head = sels.primary_sel().head
+            if p_head > 0 {
+                adjust_snippet_for_splice(mut s, bid, p_head - 1, p_head + 1, 0)
+            }
+        }
         clamp_sibling_panes(mut s, bid, active_pid)
         s.message = ""
         mark_buffer_mutated(mut s, bidx)

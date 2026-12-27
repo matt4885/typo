@@ -1836,11 +1836,6 @@ priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs }
                         return
                     }
                     if try_autopair_insert(mut s, bidx, pidx, c) {
-                        if s.ui.snippet.is_some() {
-                            let prim_before = s.layout.panes[pidx].selections.primary_sel()
-                            let pos_before = if prim_before.head > 0 { prim_before.head - 1 } else { 0 }
-                            adjust_snippet_for_splice(mut s, s.buffers[bidx].id, pos_before, pos_before, 2)
-                        }
                         maybe_auto_trigger_signature_help(mut s, bidx, pidx, c)
                         return
                     }
