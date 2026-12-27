@@ -37,9 +37,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
-          rm -f install.sh
+          for attempt in 1 2 3; do
+            if curl --retry 3 --retry-delay 2 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh; then
+              rm -f install.sh
+              break
+            fi
+            rm -f install.sh
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 3
+          done
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Verify toolchain

@@ -165,14 +165,19 @@ test "end-to-end run_picker_search_actor + Session: async index, cache, burst gr
         let ev_tx = ev_ch.sink()
         defer std.sync.Sink.release(move ev_tx)
 
-        let wake_count = std.sync.Atomic.new<u64>(0)
+        let wake_ch = std.sync.Channel.unbounded<u8>()
+        defer std.sync.Channel.release(move wake_ch)
+        let wake_tx = wake_ch.sink()
+        defer std.sync.Sink.release(move wake_tx)
 
         scope {
             let actor_task = fork {
                 let tx = ev_tx.share()
                 defer std.sync.Sink.release(move tx)
+                let wtx = wake_tx.share()
+                defer std.sync.Sink.release(move wtx)
                 run_picker_search_actor(req_ch, tx) {
-                    let _ = wake_count.fetch_add(1, .SeqCst)
+                    let _ = wtx.try_send(1u8)
                 }
             }
             defer std.tasks.Task.join_ok(move actor_task)
@@ -205,7 +210,8 @@ test "end-to-end run_picker_search_actor + Session: async index, cache, burst gr
                 let _ = req_tx.try_send(move r)
             }
             let idx_ev = ev_ch.recv()?
-            assert wake_count.load(.Acquire) >= 1
+            let wake_sig = wake_ch.recv()?
+            assert wake_sig == 1u8
             assert session.apply_picker_event(move idx_ev)
             assert !session.picker_loading
             assert session.cached_workspace_files.is_some()
