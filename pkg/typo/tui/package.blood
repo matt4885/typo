@@ -1,7 +1,7 @@
 Package {
     name: "typo.tui"
     version: "0.1.0"
-    caps: [.Env, .Tty, .Stdio]
+    caps: [.Env]
     deps: [
         Dep { name: "typo.core" }
         Dep { name: "typo.proto" }

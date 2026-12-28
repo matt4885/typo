@@ -265,3 +265,30 @@ test "typo.std custom fuzzy picker callback, OnBufferEdit hook, and DaemonHub he
         assert saw_popup
     }
 }
+
+priv fn ext_on_edit_open_and_message_hook(mut ctx: typo.std.CmdCtx) {
+    if ctx.text().contains("@jump") {
+        ctx.open_file("target.txt")
+        ctx.set_message("hook-after-open")
+    }
+}
+
+test "OnBufferEdit hook preserves causal ordering for deferred OpenFile + trailing SetMessage" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("target.txt", "landed on target\n")?
+        let reg = typo.std.ExtensionRegistry.new()
+        reg.register_hook(typo.std.HookSpec {
+            kind: .OnBufferEdit
+            mode_filter: .None
+            run: ext_on_edit_open_and_message_hook
+        })
+
+        let s = Session.new_with_config_and_extensions(EditorConfig.default_config(), move reg)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = s.step(typo.proto.ClientEvent.Paste("trigger @jump"))
+
+        assert s.buffers[s.active_buffer_index()].name == "target.txt"
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "landed on target\n"
+        assert s.snapshot().status.message == "hook-after-open"
+    }
+}

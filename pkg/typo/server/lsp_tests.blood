@@ -702,7 +702,7 @@ test "LSP commands immediately report unconfigured or disabled languages instead
 }
 
 test "LSP supervisor reports RequestError for unavailable servers" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.SystemProcess, std.tasks.PoolTasks } {
         let to_lsp = std.sync.Channel.new<LspSupervisorCmd>(16)
         defer std.sync.Channel.release(move to_lsp)
         let from_lsp = std.sync.Channel.new<LspEvent>(32)

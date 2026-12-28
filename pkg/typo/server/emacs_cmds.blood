@@ -111,7 +111,7 @@ priv fn apply_single_range_edit(
     hi: u64,
     move replacement: str,
     new_cursor_offset: u64,
-) -> bool needs { std.sys.Fs } {
+) -> bool {
     if s.buffers[bidx].read_only {
         s.message = "Buffer is read-only"
         return false
@@ -162,7 +162,7 @@ priv fn leading_indent_len(line: str) -> u64 {
 }
 
 /// Toggle language-aware line comments across every selected line / cursor (`M-;`).
-priv fn run_comment_dwim(mut s: Session) needs { std.sys.Fs } {
+priv fn run_comment_dwim(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -358,7 +358,7 @@ priv fn split_ascii_words(text: str, mut out: Vec<str>) {
     }
 }
 
-priv fn run_fill_paragraph(mut s: Session) needs { std.sys.Fs } {
+priv fn run_fill_paragraph(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -434,7 +434,7 @@ priv fn run_fill_paragraph(mut s: Session) needs { std.sys.Fs } {
 
 // --- 3. Join Line (M-^), Case Transforms (M-l/u/c), Transpose (C-t), Open Line (C-o), Duplicate ---
 
-priv fn run_join_line(mut s: Session) needs { std.sys.Fs } {
+priv fn run_join_line(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -470,7 +470,7 @@ priv fn run_join_line(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.Fs } {
+priv fn run_case_transform(mut s: Session, mode: CaseTransform) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -557,7 +557,7 @@ priv fn run_case_transform(mut s: Session, mode: CaseTransform) needs { std.sys.
     }
 }
 
-priv fn run_transpose_chars(mut s: Session) needs { std.sys.Fs } {
+priv fn run_transpose_chars(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -593,7 +593,7 @@ priv fn run_transpose_chars(mut s: Session) needs { std.sys.Fs } {
     let _ = apply_single_range_edit(mut s, pidx, bidx, left_start, right_end, move swapped, right_end)
 }
 
-priv fn run_open_line(mut s: Session) needs { std.sys.Fs } {
+priv fn run_open_line(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -625,7 +625,7 @@ priv fn run_open_line(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn run_duplicate_line(mut s: Session) needs { std.sys.Fs } {
+priv fn run_duplicate_line(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -657,7 +657,7 @@ priv fn run_duplicate_line(mut s: Session) needs { std.sys.Fs } {
 
 // --- 4. Line Processing: Sort, Reverse, Deduplicate, Delete Trailing Whitespace, Align Regexp ---
 
-priv fn run_sort_lines(mut s: Session) needs { std.sys.Fs } {
+priv fn run_sort_lines(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -681,7 +681,7 @@ priv fn run_sort_lines(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn run_reverse_lines(mut s: Session) needs { std.sys.Fs } {
+priv fn run_reverse_lines(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -708,7 +708,7 @@ priv fn run_reverse_lines(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn run_delete_duplicate_lines(mut s: Session) needs { std.sys.Fs } {
+priv fn run_delete_duplicate_lines(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -739,7 +739,7 @@ priv fn run_delete_duplicate_lines(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn run_delete_trailing_whitespace(mut s: Session) needs { std.sys.Fs } {
+priv fn run_delete_trailing_whitespace(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -784,7 +784,7 @@ priv fn run_delete_trailing_whitespace(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
-priv fn run_align_regexp(mut s: Session, pattern: str) needs { std.sys.Fs } {
+priv fn run_align_regexp(mut s: Session, pattern: str) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -1034,7 +1034,7 @@ priv fn advance_qr_state(mut s: Session, move qr: QueryReplaceState, next_from: 
     }
 }
 
-priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {
+priv fn handle_query_replace_key(mut s: Session, key: typo.core.KeyEvent) {
     let qr = match std.mem.take(mut s.ui.query_replace) {
         .Some(q) => q
         .None => return
@@ -1178,35 +1178,6 @@ priv fn stop_macro_recording(mut s: Session) {
     s.message = "Keyboard macro defined (${count} key(s) — press C-x e to play)"
 }
 
-priv fn play_last_macro(mut s: Session) needs { std.sys.Fs } {
-    if s.ui.macro_playing {
-        s.message = "Cannot recursively invoke keyboard macro"
-        return
-    }
-    if s.ui.macro_recording {
-        s.message = "Finish recording macro first (C-x )) before playing"
-        return
-    }
-    if s.ui.last_macro.is_empty() {
-        s.message = "No keyboard macro defined yet (record with C-x ( ... C-x ))"
-        return
-    }
-    let keys_copy: Vec<typo.core.KeyEvent> = []
-    for k in s.ui.last_macro {
-        keys_copy.push(k)
-    }
-    s.ui.macro_playing = true
-    for k in keys_copy {
-        if s.closed {
-            break
-        }
-        handle_key(mut s, k)
-    }
-    s.ui.macro_playing = false
-    s.ui.macro_repeat_e_armed = true
-    s.message = "Macro executed (press e to repeat)"
-}
-
 // --- 7. Smart Auto-Indent on Enter, Region Indent/Dedent, and Matching Brackets ---
 
 priv fn matching_close_for_open_byte(b: u8) -> Option<u8> {
@@ -1221,7 +1192,7 @@ priv fn matching_close_for_open_byte(b: u8) -> Option<u8> {
 /// matching bracket pair (`{|}`, `(|)`, `[|]`, including with inner spaces `{ | }`), expands into
 /// a 3-line indented block with the cursor on the indented middle line and the closing delimiter
 /// aligned to the opening line's indentation. Multi-cursor safe.
-priv fn run_smart_newline(mut s: Session) needs { std.sys.Fs } {
+priv fn run_smart_newline(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -1325,7 +1296,7 @@ priv fn has_multiline_selection(rope: typo.core.Rope, sels: typo.core.Selections
 }
 
 /// Shift all lines spanned by active selection(s) / cursor(s) right (`indent = true`) or left (`indent = false`).
-priv fn run_indent_lines(mut s: Session, indent: bool) needs { std.sys.Fs } {
+priv fn run_indent_lines(mut s: Session, indent: bool) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {

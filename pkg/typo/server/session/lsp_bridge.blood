@@ -43,7 +43,7 @@ priv fn queue_lsp_sync_for_buffer(mut s: Session, bidx: u64, is_open: bool) {
 /// Record that buffer `bidx` was mutated. When `debounce_enabled` is true (live TUI), defers
 /// expensive `rope.to_str()` LSP `didChange` and Git gutter diffs until typing pauses (~150ms)
 /// or an explicit LSP query / save flushes them.
-priv fn mark_buffer_mutated(mut s: Session, bidx: u64) needs { std.sys.Fs } {
+priv fn mark_buffer_mutated(mut s: Session, bidx: u64) {
     if bidx >= s.buffers.len() {
         return
     }
@@ -85,7 +85,7 @@ pub fn Session.has_pending_debounce(s: Session) -> bool {
 
 /// Flush deferred LSP `didChange`/diagnostic syncs and Git gutter diffs WITHOUT touching
 /// `memory.kv` or Zstd crash-recovery files (used on the 150ms typing debounce hot path).
-pub fn Session.flush_live_sync(mut s: Session) -> bool needs { std.sys.Fs } {
+pub fn Session.flush_live_sync(mut s: Session) -> bool {
     let flushed = false
     let i: u64 = 0
     while i < s.buffers.len() {

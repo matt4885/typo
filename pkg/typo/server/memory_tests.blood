@@ -1,10 +1,9 @@
 namespace typo.server
 
 test "WorkspaceMemory persists MRU/frecency and cursor/scroll positions via kv across restarts" {
-    provide { std.sys.Host } {
-    let tmp = std.r#test.TempDir.with_prefix("typo-kv-mem")?
-    defer { std.r#test.TempDir.close(move tmp) ?? () }
-    let ws = tmp.path()
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+    let ws = "/ws"
+    std.sys.Fs.make_dir_all(ws)?
     let kv_dir = std.path.join(ws, "memory.kv")
 
     let a_path = std.path.join(ws, "alpha.txt")

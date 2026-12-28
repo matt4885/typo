@@ -1,7 +1,7 @@
 Package {
     name: "typo.server"
     version: "0.1.0"
-    caps: [.Clock, .Fs, .Env, .Net, .Process, .Random, .Scheduler, .Stdio]
+    caps: [.Clock, .Fs, .Env, .Net, .Process, .Random, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "typo.core" }

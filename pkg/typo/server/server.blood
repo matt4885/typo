@@ -354,6 +354,7 @@ pub struct Session {
     priv next_ext_picker_id: u64
     priv ext_depth: u64
     priv in_ext_hook: bool
+    priv pending_ext_effects: Vec<typo.std.CmdEffect>
     priv disk_meta: Map<u64, (u64, i64)>
     priv disk_base: Map<u64, Vec<u8>>
     priv external_warned_meta: Map<u64, (u64, i64)>
@@ -447,6 +448,7 @@ pub fn Session.new_with_config_and_extensions(
         next_ext_picker_id: 0
         ext_depth: 0
         in_ext_hook: false
+        pending_ext_effects: []
         disk_meta: Map.new<u64, (u64, i64)>()
         disk_base: Map.new<u64, Vec<u8>>()
         external_warned_meta: Map.new<u64, (u64, i64)>()
@@ -1029,10 +1031,95 @@ pub fn Session.open_file(mut s: Session, path: str) needs { std.sys.Fs } fails {
     s.ui.confirm_overwrite_pending = false
     sync_pane_dimensions(mut s)
     ensure_cursor_visible(mut s)
-    refresh_visible_git_diffs(mut s)
-    queue_lsp_sync_for_buffer(mut s, s.active_buffer_index(), true)
-    fire_extension_hooks(mut s, .OnBufferOpen, s.active_buffer_index())
+    sync_open_git_diffs_from_disk(mut s)
+    let active_bidx = s.active_buffer_index()
+    probe_disk_grammar_for_lang(mut s, s.buffer_lang(active_bidx).mode_name)
+    queue_lsp_sync_for_buffer(mut s, active_bidx, true)
+    fire_extension_hooks(mut s, .OnBufferOpen, active_bidx)
+    drain_pending_extension_effects(mut s)
     s.rev = typo.core.Revision.next(s.rev)
+}
+
+/// Probe and load an optional external Tree-sitter `.bstb` grammar for `lang_mode` from
+/// `[tree_sitter]` config paths or workspace/user grammar directories (I/O boundary).
+priv fn probe_disk_grammar_for_lang(mut s: Session, lang_mode: str) needs { std.sys.Fs } {
+    if lang_mode.is_empty()
+        || s.ast_ctx.ts_langs.contains(lang_mode)
+        || s.ast_ctx.probed_disk_langs.contains(lang_mode)
+    {
+        return
+    }
+    let _ = s.ast_ctx.probed_disk_langs.insert(lang_mode.clone())
+
+    // 1. Explicit [tree_sitter] paths in config.toml (last override wins)
+    let i = s.config.tree_sitter_grammars.len()
+    while i > 0 {
+        i = i - 1
+        if s.config.tree_sitter_grammars[i].lang == lang_mode {
+            let p = s.config.tree_sitter_grammars[i].path.clone()
+            if !p.is_empty() {
+                let bytes_opt: Option<std.bytes.Bytes> = try {
+                    .Some(std.sys.Fs.read_regular_bounded(p, MAX_BSTB_BYTES)?)
+                } catch {
+                    std.sys.IoError { .. } => .None
+                }
+                if bytes_opt is .Some(bytes) {
+                    if s.ast_ctx.register_grammar_bytes(lang_mode, bytes.view_of()) {
+                        return
+                    }
+                }
+            }
+            break
+        }
+    }
+
+    // 2. Conventional workspace & user grammar directories
+    let candidates = grammar_filename_candidates(lang_mode)
+    let dirs: Vec<str> = []
+    if !s.workspace_root.is_empty() {
+        dirs.push(std.path.join(s.workspace_root, ".typo/grammars"))
+    }
+    if !s.user_config_path.is_empty() {
+        let cfg_dir_opt: Option<str> = try { .Some(std.path.parent(s.user_config_path)?) } catch { NotFound => .None }
+        if cfg_dir_opt is .Some(cfg_dir) {
+            if !cfg_dir.is_empty() {
+                dirs.push(std.path.join(cfg_dir, "grammars"))
+            }
+        }
+    }
+    for dir in dirs {
+        for fname in candidates {
+            let full = std.path.join(dir, fname)
+            if (std.sys.Fs.exists(full) ?? false) {
+                let bytes_opt: Option<std.bytes.Bytes> = try {
+                    .Some(std.sys.Fs.read_regular_bounded(full, MAX_BSTB_BYTES)?)
+                } catch {
+                    std.sys.IoError { .. } => .None
+                }
+                if bytes_opt is .Some(bytes) {
+                    if s.ast_ctx.register_grammar_bytes(lang_mode, bytes.view_of()) {
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Probe external `.bstb` grammars for all explicitly configured languages and all open buffers.
+priv fn probe_active_disk_grammars(mut s: Session) needs { std.sys.Fs } {
+    let langs: Vec<str> = []
+    for g in s.config.tree_sitter_grammars {
+        langs.push(g.lang.clone())
+    }
+    let bi: u64 = 0
+    while bi < s.buffers.len() {
+        langs.push(s.buffer_lang(bi).mode_name.clone())
+        bi = bi + 1
+    }
+    for lang in langs {
+        probe_disk_grammar_for_lang(mut s, lang)
+    }
 }
 
 pub struct FileTargetSpec {
@@ -1140,7 +1227,8 @@ pub fn Session.open_directory(mut s: Session, dir_path: str, open_picker: bool) 
     }
     s.git_ctx.refresh(s.workspace_root)
     refresh_all_editorconfigs(mut s)
-    refresh_visible_git_diffs(mut s)
+    sync_open_git_diffs_from_disk(mut s)
+    probe_active_disk_grammars(mut s)
     if root_changed {
         reset_session_lsp_for_workspace_switch(mut s, norm)
     }
@@ -1297,6 +1385,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
         mark_buffer_mutated(mut s, bidx)
     }
     fire_extension_hooks(mut s, .OnBeforeSave, bidx)
+    drain_pending_extension_effects(mut s)
 
     let text = s.buffers[bidx].rope.to_str()
     let byte_count = text.len()
@@ -1319,6 +1408,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
         persist_buffer_undo(s, bidx, text)
         remove_recovery_snapshot_for_path(mut s, bid, target)
         let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+        probe_disk_grammar_for_lang(mut s, s.buffer_lang(bidx).mode_name)
         let _ = s.flush_workspace_memory()
         let lang = s.buffer_lang(bidx).mode_name
         if s.config.has_lsp_for_lang(lang) {
@@ -1332,6 +1422,7 @@ priv fn save_buffer_at_inner(mut s: Session, bidx: u64, skip_format_on_save: boo
             log_message(mut s, "Wrote ${target} (${byte_count} bytes)")
         }
         fire_extension_hooks(mut s, .OnAfterSave, bidx)
+        drain_pending_extension_effects(mut s)
     } else {
         log_message(mut s, "Failed to save ${target}")
     }
@@ -1467,7 +1558,8 @@ priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
             refresh_all_editorconfigs(mut s)
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
-            refresh_visible_git_diffs(mut s)
+            sync_open_git_diffs_from_disk(mut s)
+            probe_active_disk_grammars(mut s)
             if res.loaded_count == 0 {
                 "Using default config (no config.toml found)"
             } else if s.config.theme_mode == .Manual {

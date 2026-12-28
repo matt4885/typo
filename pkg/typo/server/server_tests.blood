@@ -1718,3 +1718,36 @@ test "pane resize keybindings (C-x }, C-x {, C-x ^, C-x -, C-x +) and mouse Resi
         assert session.layout.pane_count() == 3
     }
 }
+
+test "pure editing, autopairs, surrounds, AST navigation, and live sync execute under Fs.Empty" {
+    provide { std.sys.Fs.Empty } {
+        let s = Session.new()
+        s.debounce_enabled = true
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+
+        // Autopairs + smart newline
+        let _ = s.step(typo.proto.ClientEvent.Paste("pub fn demo() "))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("{")))
+        assert active_text(s) == "pub fn demo() {}"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert active_text(s).contains("\n    \n}")
+
+        // Edit utils (number increment & identifier case cycling) with zero Fs calls
+        let _ = s.step(typo.proto.ClientEvent.Paste("let foo_bar = 41"))
+        run_adjust_numbers(mut s, 1)
+        assert active_text(s).contains("42")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("a")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("f")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("f")))
+        run_cycle_identifier_case(mut s)
+        assert active_text(s).contains("fooBar")
+
+        // Pure AST tree build & pure flush_live_sync + snapshot_cached
+        let bidx = s.active_buffer_index()
+        assert s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], "blood")
+        let _ = s.flush_live_sync()
+        let frame = s.snapshot_cached()
+        assert frame.cols == 80
+        assert frame.rows == 24
+    }
+}

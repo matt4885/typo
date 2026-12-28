@@ -7,7 +7,7 @@ priv fn ws_type(mut s: Session, text: str) needs { std.sys.Fs } {
 }
 
 test "Section 3 native Git blame (C-x v b), hunk preview (C-x v p), hunk revert (C-x v u), and commit patches (C-x v l)" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let s = Session.new()
         let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
         s.open_file("docs/README.md")?

@@ -707,7 +707,7 @@ pub fn DaemonHub.apply_lsp_event(
 
 /// Flush debounced LSP didChange/diagnostics and Git gutter diffs in daemon mode (150ms hot path),
 /// broadcasting fresh frames when visible state changed without opening `memory.kv` or writing Zstd snapshots.
-pub fn DaemonHub.flush_live_sync(mut hub: DaemonHub) -> Vec<ClientDelivery> needs { std.sys.Fs } {
+pub fn DaemonHub.flush_live_sync(mut hub: DaemonHub) -> Vec<ClientDelivery> {
     if hub.stopped {
         return []
     }

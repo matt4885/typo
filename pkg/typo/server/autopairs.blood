@@ -89,7 +89,7 @@ priv fn sort_selection_indices_by_start(sels: typo.core.Selections) -> Vec<u64> 
 /// - Collapsed cursors + closing delimiter matching next char -> skip over without duplicating
 /// - Collapsed cursors + opening delimiter in a valid context -> insert open+close and place cursor inside
 /// Returns `true` if handled (mutating buffer or moving cursors); `false` falls back to normal insert.
-priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bool needs { std.sys.Fs } {
+priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bool {
     if bidx >= s.buffers.len() || s.buffers[bidx].read_only || !s.buffer_config(bidx).auto_pairs {
         return false
     }
@@ -302,7 +302,7 @@ priv fn try_autopair_insert(mut s: Session, bidx: u64, pidx: u64, ch: u32) -> bo
 
 /// Delete both delimiters of an empty auto-pair (`(|)`, `[|]`, `{|}`, `"|"`, `'|'`, `` `|` ``)
 /// atomically on Backspace when `auto_pairs` is enabled.
-priv fn try_autopair_backspace(mut s: Session, bidx: u64, pidx: u64) -> bool needs { std.sys.Fs } {
+priv fn try_autopair_backspace(mut s: Session, bidx: u64, pidx: u64) -> bool {
     if bidx >= s.buffers.len() || s.buffers[bidx].read_only || !s.buffer_config(bidx).auto_pairs {
         return false
     }

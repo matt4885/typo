@@ -45,7 +45,7 @@ priv fn revert_active_buffer(mut s: Session) needs { std.sys.Fs } {
             let pidx = s.layout.active_index()
             clamp_pane_selections(mut s, pidx)
             clamp_sibling_panes(mut s, bid, s.layout.active)
-            refresh_visible_git_diffs(mut s)
+            sync_open_git_diffs_from_disk(mut s)
             queue_lsp_sync_for_buffer(mut s, bidx, false)
             log_message(mut s, "Reverted ${path} from disk")
         }
@@ -441,4 +441,74 @@ priv fn revert_git_hunk_at_cursor(mut s: Session) needs { std.sys.Fs } {
     } else {
         s.message = "Failed to revert Git hunk"
     }
+}
+
+pub fn execute_rename_current_file(mut s: Session, raw_target: str) needs { std.sys.Fs } {
+    let trimmed = raw_target.trim()
+    if trimmed.is_empty() {
+        s.message = "Rename cancelled"
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let old_path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Active buffer is not backed by a file on disk"
+            return
+        }
+    }
+    let new_path = if trimmed.starts_with("~/") || trimmed == "~" || trimmed.starts_with("/") {
+        expand_compile_dir(trimmed, s.workspace_root, s.home_dir)
+    } else if s.workspace_root.is_empty() || s.workspace_root == "." {
+        std.path.normalize(trimmed)
+    } else {
+        std.path.normalize(dired_join_child(s.workspace_root, trimmed))
+    }
+    if new_path == old_path {
+        s.message = "Rename unchanged"
+        return
+    }
+    if std.sys.Fs.exists(new_path) ?? false {
+        s.message = "Target already exists: ${new_path}"
+        return
+    }
+    let _ = ensure_parent_dir_exists(new_path)
+    if try_rename_path(old_path, new_path) {
+        sync_open_buffers_after_rename(mut s, old_path, new_path)
+        log_message(mut s, "Renamed to ${display_dir_label(new_path, s.workspace_root)}")
+    } else {
+        s.message = "Failed to rename ${old_path} -> ${new_path}"
+    }
+}
+
+pub fn execute_delete_current_file(mut s: Session, answer: str) needs { std.sys.Fs } {
+    let norm = ascii_lower(answer.trim())
+    if norm != "y" && norm != "yes" {
+        s.message = "Delete cancelled"
+        return
+    }
+    let bidx = s.active_buffer_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => return
+    }
+    let removed = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !removed {
+        s.message = "Failed to delete ${path}"
+        return
+    }
+    s.cached_workspace_files = .None
+    // Force-kill buffer cleanly even if dirty
+    s.ui.confirm_kill_pending = true
+    if s.buffers.len() > 2 {
+        kill_current_buffer(mut s)
+    } else {
+        dismiss_readonly_special_buffer(mut s, bidx)
+    }
+    log_message(mut s, "Deleted ${path}")
 }

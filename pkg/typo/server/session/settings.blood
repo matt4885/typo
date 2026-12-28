@@ -1203,7 +1203,7 @@ priv fn apply_setting_side_effect(mut s: Session, effect: SettingEffect, enabled
         }
         .GitGutterToggle => {
             if enabled {
-                refresh_visible_git_diffs(mut s)
+                sync_open_git_diffs_from_disk(mut s)
             }
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)

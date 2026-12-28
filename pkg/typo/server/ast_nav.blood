@@ -125,73 +125,6 @@ priv fn grammar_filename_candidates(lang_mode: str) -> Vec<str> {
     out
 }
 
-priv fn ensure_disk_grammar_probed(
-    mut ctx: AstContext,
-    lang_mode: str,
-    config: EditorConfig,
-    workspace_root: str,
-    user_config_path: str,
-) needs { std.sys.Fs } {
-    if ctx.ts_langs.contains(lang_mode) || ctx.probed_disk_langs.contains(lang_mode) {
-        return
-    }
-    let _ = ctx.probed_disk_langs.insert(lang_mode.clone())
-
-    // 1. Explicit [tree_sitter] paths in config.toml (last override wins)
-    let i = config.tree_sitter_grammars.len()
-    while i > 0 {
-        i = i - 1
-        if config.tree_sitter_grammars[i].lang == lang_mode {
-            let p = config.tree_sitter_grammars[i].path.clone()
-            if !p.is_empty() {
-                let bytes_opt: Option<std.bytes.Bytes> = try {
-                    .Some(std.sys.Fs.read_regular_bounded(p, MAX_BSTB_BYTES)?)
-                } catch {
-                    std.sys.IoError { .. } => .None
-                }
-                if bytes_opt is .Some(bytes) {
-                    if ctx.register_grammar_bytes(lang_mode, bytes.view_of()) {
-                        return
-                    }
-                }
-            }
-            break
-        }
-    }
-
-    // 2. Conventional workspace & user grammar directories
-    let candidates = grammar_filename_candidates(lang_mode)
-    let dirs: Vec<str> = []
-    if !workspace_root.is_empty() {
-        dirs.push(std.path.join(workspace_root, ".typo/grammars"))
-    }
-    if !user_config_path.is_empty() {
-        let cfg_dir_opt: Option<str> = try { .Some(std.path.parent(user_config_path)?) } catch { NotFound => .None }
-        if cfg_dir_opt is .Some(cfg_dir) {
-            if !cfg_dir.is_empty() {
-                dirs.push(std.path.join(cfg_dir, "grammars"))
-            }
-        }
-    }
-    for dir in dirs {
-        for fname in candidates {
-            let full = std.path.join(dir, fname)
-            if (std.sys.Fs.exists(full) ?? false) {
-                let bytes_opt: Option<std.bytes.Bytes> = try {
-                    .Some(std.sys.Fs.read_regular_bounded(full, MAX_BSTB_BYTES)?)
-                } catch {
-                    std.sys.IoError { .. } => .None
-                }
-                if bytes_opt is .Some(bytes) {
-                    if ctx.register_grammar_bytes(lang_mode, bytes.view_of()) {
-                        return
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Parse (or fetch cached) `AstTree` for `buf` using `tree_sitter` when a `.bstb` grammar is
 /// loaded for `lang_mode`, falling back seamlessly to the built-in structural AST parser.
 pub fn AstContext.parse_text(mut ctx: AstContext, lang_mode: str, text: str) -> Option<AstTree> {
@@ -210,15 +143,11 @@ pub fn AstContext.ensure_buffer_tree(
     mut ctx: AstContext,
     buf: typo.core.Buffer,
     lang_mode: str,
-    config: EditorConfig,
-    workspace_root: str,
-    user_config_path: str,
-) -> bool needs { std.sys.Fs } {
+) -> bool {
     if buf.rope.byte_len() > MAX_AST_BYTES {
         let _ = ctx.cache.remove(buf.id.raw)
         return false
     }
-    ensure_disk_grammar_probed(mut ctx, lang_mode, config, workspace_root, user_config_path)
     if ctx.cache.get_view(buf.id.raw) is .Some(cached) {
         if cached.rev == buf.rev.value && cached.lang_mode == lang_mode {
             return true

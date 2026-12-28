@@ -810,6 +810,8 @@ pub fn sync_open_buffers_after_renames(
         }
         bidx = bidx + 1
     }
+    sync_open_git_diffs_from_disk(mut s)
+    probe_active_disk_grammars(mut s)
     s.cached_workspace_files = .None
 }
 

@@ -857,7 +857,7 @@ priv fn build_completion_overlay(s: Session, comp: CompletionState) -> typo.prot
 }
 
 /// Apply the currently highlighted completion item to the active buffer as one atomic undo step.
-priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
+priv fn accept_completion(mut s: Session) {
     let comp = match std.mem.take(mut s.ui.completion) {
         .Some(c) => c
         .None => return
@@ -949,7 +949,7 @@ priv fn accept_completion(mut s: Session) needs { std.sys.Fs } {
 
 /// Handle a key event while the floating completion popup is open.
 /// Returns `true` if the key was consumed, or `false` if completion was dismissed and key should proceed normally.
-priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool needs { std.sys.Fs } {
+priv fn handle_completion_key(mut s: Session, key: typo.core.KeyEvent) -> bool {
     if key == typo.core.KeyEvent.ctrl(103) || key == typo.core.KeyEvent.plain(.Escape) {
         s.ui.completion = .None
         s.message = ""
@@ -1145,6 +1145,7 @@ priv fn open_file_in_background(mut s: Session, path: str) -> Option<u64> needs 
     s.buffers.push(move buf)
     record_disk_meta(mut s, id, target)
     record_disk_base(mut s, id, content)
+    probe_disk_grammar_for_lang(mut s, s.buffer_lang(bidx).mode_name)
     queue_lsp_sync_for_buffer(mut s, bidx, true)
     .Some(bidx)
 }
@@ -1186,7 +1187,7 @@ priv fn apply_workspace_edit(mut s: Session, edit: LspWorkspaceEdit) -> (u64, u6
         }
     }
     if files_changed > 0 {
-        refresh_visible_git_diffs(mut s)
+        sync_open_git_diffs_from_disk(mut s)
         ensure_cursor_visible(mut s)
     }
     (files_changed, total_edits)

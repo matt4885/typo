@@ -407,7 +407,7 @@ priv fn text_object_paragraph_range(rope: typo.core.Rope, pos: u64, around: bool
 
 // --- Surround actions (multi-cursor, single atomic undo) ---
 
-priv fn apply_surround_add(mut s: Session, ch: u32) needs { std.sys.Fs } {
+priv fn apply_surround_add(mut s: Session, ch: u32) {
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
         s.message = "Buffer is read-only"
@@ -499,7 +499,7 @@ priv fn apply_surround_modify(
     new_open: str,
     new_close: str,
     is_delete: bool,
-) needs { std.sys.Fs } {
+) {
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
         s.message = "Buffer is read-only"
@@ -581,18 +581,18 @@ priv fn apply_surround_modify(
     }
 }
 
-priv fn apply_surround_delete(mut s: Session, ch: u32) needs { std.sys.Fs } {
+priv fn apply_surround_delete(mut s: Session, ch: u32) {
     apply_surround_modify(mut s, ch, "", "", true)
 }
 
-priv fn apply_surround_replace(mut s: Session, from_ch: u32, to_ch: u32) needs { std.sys.Fs } {
+priv fn apply_surround_replace(mut s: Session, from_ch: u32, to_ch: u32) {
     let (new_open, new_close) = surround_pair_for_char(to_ch)
     apply_surround_modify(mut s, from_ch, new_open, new_close, false)
 }
 
 // --- Text-object selection (multi-cursor) ---
 
-priv fn apply_select_text_object(mut s: Session, obj_ch: u32, around: bool) needs { std.sys.Fs } {
+priv fn apply_select_text_object(mut s: Session, obj_ch: u32, around: bool) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     let active_bid = s.buffers[bidx].id
@@ -602,7 +602,7 @@ priv fn apply_select_text_object(mut s: Session, obj_ch: u32, around: bool) need
     // 'f' -> enclosing function / struct definition via AST
     if obj_ch == 102u32 {
         let lang_mode = s.buffer_lang(bidx).mode_name
-        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+        if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode) {
             s.message = "AST selection skipped (buffer > 2 MB)"
             return
         }
@@ -769,7 +769,7 @@ priv fn apply_register_copy_text(mut s: Session, reg_ch: u32) {
     s.message = "Saved ${byte_len} bytes to register '${reg_label(reg_ch)}'"
 }
 
-priv fn apply_register_insert_text(mut s: Session, reg_ch: u32) needs { std.sys.Fs } {
+priv fn apply_register_insert_text(mut s: Session, reg_ch: u32) {
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
         s.message = "Buffer is read-only"

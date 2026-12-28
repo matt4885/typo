@@ -85,11 +85,10 @@ test "watcher path filtering ignores noise while preserving .git metadata and tr
 }
 
 test "Session.apply_watch_event auto-reloads clean buffer, clamps cursor, queues LSP, and ignores self-saves" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-watch-clean")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
-        let fpath = tmp.join("demo.blood")?
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let root = "/ws-watch-clean"
+        std.sys.Fs.make_dir_all(root)?
+        let fpath = std.path.join(root, "demo.blood")
 
         std.sys.write_text(fpath, "line one with lots of text\nline two with even more text here\nline three end\n")?
 
@@ -157,11 +156,10 @@ test "Session.apply_watch_event auto-reloads clean buffer, clamps cursor, queues
 }
 
 test "Session.apply_watch_event preserves dirty buffer edits and warns once per external disk change" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-watch-dirty")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
-        let fpath = tmp.join("notes.txt")?
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let root = "/ws-watch-dirty"
+        std.sys.Fs.make_dir_all(root)?
+        let fpath = std.path.join(root, "notes.txt")
 
         std.sys.write_text(fpath, "line 1\nline 2\nline 3\n")?
 
@@ -216,19 +214,17 @@ test "Session.apply_watch_event preserves dirty buffer edits and warns once per 
 }
 
 test "Session.apply_watch_event invalidates workspace index, reloads config, refreshes Git branch, and logs Unavailable" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-watch-meta")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let root = "/ws-watch-meta"
 
         // Create minimal Git repository structure so git.discover + head_branch work
-        std.sys.Fs.make_dir_all(tmp.join(".git/objects")?)?
-        std.sys.Fs.make_dir_all(tmp.join(".git/refs/heads")?)?
-        std.sys.write_text(tmp.join(".git/HEAD")?, "ref: refs/heads/main\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git/objects"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, ".git/refs/heads"))?
+        std.sys.write_text(std.path.join(root, ".git/HEAD"), "ref: refs/heads/main\n")?
 
-        let cfg_path = tmp.join(".typo.toml")?
+        let cfg_path = std.path.join(root, ".typo.toml")
         std.sys.write_text(cfg_path, "[editor]\ntheme = \"tokyo-night\"\nsoft_wrap = false\n")?
-        let src_path = tmp.join("app.blood")?
+        let src_path = std.path.join(root, "app.blood")
         std.sys.write_text(src_path, "pub fn hi() {}\n")?
 
         let s = Session.new()
@@ -240,7 +236,7 @@ test "Session.apply_watch_event invalidates workspace index, reloads config, ref
         // 1. Workspace tree change invalidates cached_workspace_files
         s.cached_workspace_files = .Some(["app.blood"])
         let _ = s.apply_watch_event(WatchEvent.ChangedPaths {
-            paths: [tmp.join("new_mod.blood")?]
+            paths: [std.path.join(root, "new_mod.blood")]
             git_changed: false
             workspace_tree_changed: true
         })
@@ -258,7 +254,7 @@ test "Session.apply_watch_event invalidates workspace index, reloads config, ref
         assert s.config.soft_wrap
 
         // 3. Git HEAD branch switch refreshes GitContext branch & gutter
-        std.sys.write_text(tmp.join(".git/HEAD")?, "ref: refs/heads/live-watch\n")?
+        std.sys.write_text(std.path.join(root, ".git/HEAD"), "ref: refs/heads/live-watch\n")?
         let git_changed = s.apply_watch_event(WatchEvent.ChangedPaths {
             paths: []
             git_changed: true
@@ -275,11 +271,10 @@ test "Session.apply_watch_event invalidates workspace index, reloads config, ref
 }
 
 test "DaemonHub.apply_watch_event broadcasts auto-reloaded frames to all attached clients" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-watch-hub")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
-        let fpath = tmp.join("shared.blood")?
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let root = "/ws-watch-hub"
+        std.sys.Fs.make_dir_all(root)?
+        let fpath = std.path.join(root, "shared.blood")
         std.sys.write_text(fpath, "first version of shared file\n")?
 
         let hub = DaemonHub.new(EditorConfig.default_config(), "tok")

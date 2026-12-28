@@ -241,7 +241,7 @@ test "tree_sitter external .bstb grammar registration via bytes and config.toml"
         std.sys.write_text("demo.rs", "fn beta")?
         sess.open_file("demo.rs")?
         let bidx = sess.active_buffer_index()
-        assert sess.ast_ctx.ensure_buffer_tree(sess.buffers[bidx], "rust", sess.config, ".", "")
+        assert sess.ast_ctx.ensure_buffer_tree(sess.buffers[bidx], "rust")
         assert sess.ast_ctx.has_tree_sitter_grammar("rust")
         if sess.ast_ctx.cache.get_view(sess.buffers[bidx].id.raw) is .Some(cached) {
             assert cached.tree.backend == .TreeSitter

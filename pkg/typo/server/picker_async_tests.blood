@@ -17,25 +17,23 @@ priv fn picker_req_id_test(req: PickerSearchReq) -> u64 {
 }
 
 test "grep_files_parallel: deterministic regex, case-insensitive literal fallback, binary skip, and max_hits cap" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-par-grep")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let root = "/ws-par-grep"
 
-        std.sys.Fs.make_dir_all(tmp.join("src")?)?
-        std.sys.Fs.make_dir_all(tmp.join("pkg")?)?
-        std.sys.Fs.make_dir_all(tmp.join("ignored_dir")?)?
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "pkg"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "ignored_dir"))?
 
-        std.sys.write_text(tmp.join(".gitignore")?, "ignored_dir/\n*.log\n")?
-        std.sys.write_text(tmp.join("ignored_dir/skip.blood")?, "pub fn alpha_99() {}\n")?
-        std.sys.write_text(tmp.join("debug.log")?, "pub fn alpha_88() {}\n")?
+        std.sys.write_text(std.path.join(root, ".gitignore"), "ignored_dir/\n*.log\n")?
+        std.sys.write_text(std.path.join(root, "ignored_dir/skip.blood"), "pub fn alpha_99() {}\n")?
+        std.sys.write_text(std.path.join(root, "debug.log"), "pub fn alpha_88() {}\n")?
 
         // Create 10 text files spanning multiple parallel chunks
         let i: u64 = 0
         while i < 10 {
             let fname = if i < 5 { "src/file_0${i}.blood" } else { "pkg/file_0${i}.blood" }
             let body = "line 1 header\npub fn alpha_${i}() -> u64 { ${i} }\n// todo[urgent item ${i}\nfn alpha_${i}_tail() {}\n"
-            std.sys.write_text(tmp.join(fname)?, body)?
+            std.sys.write_text(std.path.join(root, fname), body)?
             i = i + 1
         }
 
@@ -45,7 +43,7 @@ test "grep_files_parallel: deterministic regex, case-insensitive literal fallbac
         bin_bytes.push_byte(0u8)
         bin_bytes.push_byte(0u8)
         bin_bytes.push_str("TODO[urgent binary\n")
-        std.sys.Fs.write_atomic(tmp.join("src/blob.bin")?, bin_bytes.view_of())?
+        std.sys.Fs.write_atomic(std.path.join(root, "src/blob.bin"), bin_bytes.view_of())?
 
         let src = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move src)
@@ -116,14 +114,13 @@ test "grep_files_parallel: deterministic regex, case-insensitive literal fallbac
 }
 
 test "CancelSource aborts walk_workspace_files_cancellable and grep_files_parallel cleanly" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-cancel-grep")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let root = "/ws-cancel-grep"
+        std.sys.Fs.make_dir_all(root)?
 
         let i: u64 = 0
         while i < 20 {
-            std.sys.write_text(tmp.join("f_${i}.txt")?, "needle line ${i}\n")?
+            std.sys.write_text(std.path.join(root, "f_${i}.txt"), "needle line ${i}\n")?
             i = i + 1
         }
 
@@ -145,15 +142,13 @@ test "CancelSource aborts walk_workspace_files_cancellable and grep_files_parall
 }
 
 test "end-to-end run_picker_search_actor + Session: async index, cache, burst grep, stale req_id rejection, and cancel" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let tmp = std.r#test.TempDir.with_prefix("typo-picker-actor")?
-        defer { std.r#test.TempDir.close(move tmp) ?? () }
-        let root = tmp.path()
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let root = "/ws-picker-actor"
 
-        std.sys.Fs.make_dir_all(tmp.join("src")?)?
-        std.sys.write_text(tmp.join("src/alpha.blood")?, "pub fn alpha_only() -> u64 { 1 }\n")?
-        std.sys.write_text(tmp.join("src/beta.blood")?, "pub fn beta_target() -> u64 { 2 }\n// beta second line\n")?
-        std.sys.write_text(tmp.join("src/gamma.blood")?, "pub fn gamma_fn() -> u64 { 3 }\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/alpha.blood"), "pub fn alpha_only() -> u64 { 1 }\n")?
+        std.sys.write_text(std.path.join(root, "src/beta.blood"), "pub fn beta_target() -> u64 { 2 }\n// beta second line\n")?
+        std.sys.write_text(std.path.join(root, "src/gamma.blood"), "pub fn gamma_fn() -> u64 { 3 }\n")?
 
         let req_ch = std.sync.Channel.new<PickerSearchReq>(32)
         defer std.sync.Channel.release(move req_ch)

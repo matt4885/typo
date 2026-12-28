@@ -1711,6 +1711,7 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                 let item_owned = item_id.clone()
                 if pid_opt is .Some(pid) {
                     run_extension_picker_by_id(mut s, pid, move item_owned)
+                    drain_pending_extension_effects(mut s)
                 }
             }
             PickerTarget.CodeAction(aidx) => {
@@ -1773,12 +1774,14 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                 if lang.is_empty() {
                     s.buffers[target_bidx].language_override = .None
                     let detected = detect_language(s.buffers[target_bidx].name).mode_name
+                    probe_disk_grammar_for_lang(mut s, detected)
                     queue_lsp_sync_for_buffer(mut s, target_bidx, true)
                     log_message(mut s, "Language reset to auto-detect (${detected})")
                 } else {
                     let info = language_from_mode_name(lang)
                     let mode = info.mode_name.clone()
                     s.buffers[target_bidx].language_override = .Some(mode.clone())
+                    probe_disk_grammar_for_lang(mut s, mode)
                     queue_lsp_sync_for_buffer(mut s, target_bidx, true)
                     log_message(mut s, "Language set to ${mode}")
                 }
@@ -1907,7 +1910,7 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                             files_skipped = files_skipped + 1
                         }
                     }
-                    refresh_visible_git_diffs(mut s)
+                    sync_open_git_diffs_from_disk(mut s)
                     ensure_cursor_visible(mut s)
                     if files_skipped > 0 {
                         log_message(mut s, "Project replace: applied ${total_rep} replacement(s) across ${files_ok} file(s) (${files_skipped} skipped — modified/read-only)")
@@ -1928,7 +1931,7 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                         }
                         let rel = plan.files[fidx].rel_path.clone()
                         let res = apply_workspace_replace_file(mut s, plan.files[fidx])
-                        refresh_visible_git_diffs(mut s)
+                        sync_open_git_diffs_from_disk(mut s)
                         ensure_cursor_visible(mut s)
                         if res.0 {
                             plan.files[fidx].applied = true

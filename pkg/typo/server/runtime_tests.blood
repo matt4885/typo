@@ -1,0 +1,103 @@
+namespace typo.server
+
+test "DebounceTimerState coalesces rapid edits, enforces 5s idle persist, and caps deferral at 15s" {
+    let st = DebounceTimerState.new()
+    assert st.is_idle()
+
+    // 1. Rapid edit burst at t=0ms, 80ms, 160ms coalesces into a single debounce at t=310ms
+    st.on_arm(150u64, 0u64)
+    assert !st.is_idle()
+    assert st.next_sleep_ns() == DEBOUNCE_ACTIVE_SLICE_NS
+    assert st.poll_due(100000000u64) == DebouncePollResult {}
+
+    st.on_arm(150u64, 80000000u64)
+    st.on_arm(150u64, 160000000u64)
+    assert st.poll_due(309000000u64) == DebouncePollResult {}
+
+    let due1 = st.poll_due(310000000u64)
+    assert due1.fire_debounce
+    assert !due1.fire_persist
+    assert !st.pending_debounce
+    assert st.pending_persist
+    assert st.next_sleep_ns() == DEBOUNCE_IDLE_SLICE_NS
+
+    // 2. Quiet for 5s after last debounce triggers FlushPersistence and returns to idle
+    assert st.poll_due(5309000000u64) == DebouncePollResult {}
+    let due2 = st.poll_due(5310000000u64)
+    assert !due2.fire_debounce
+    assert due2.fire_persist
+    assert st.is_idle()
+
+    // 3. Continuous editing pauses every 2s keeps deferring idle persist, until 15s cap forces flush
+    let base: u64 = 10000000000u64
+    let step: u64 = 0
+    let forced_persist = false
+    while step < 9 {
+        let t_arm = base + step * 2000000000u64
+        st.on_arm(150u64, t_arm)
+        let res = st.poll_due(t_arm + 150000000u64)
+        assert res.fire_debounce
+        if res.fire_persist {
+            // Should fire at step=8 (t = base + 16.15s >= base + 15s), not earlier!
+            assert step == 8
+            forced_persist = true
+            break
+        }
+        step = step + 1
+    }
+    assert forced_persist
+    assert st.is_idle()
+
+    // 4. Shutdown signal (0) halts immediately without spurious flushes
+    st.on_arm(150u64, 50000000000u64)
+    st.on_arm(0u64, 50010000000u64)
+    assert st.stopped
+    assert st.poll_due(99000000000u64) == DebouncePollResult {}
+}
+
+test "run_debounce_actor fires FlushDebounce and FlushPersistence deterministically under Clock.Test" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let arm_ch = std.sync.Channel.new<u64>(16)
+        defer std.sync.Channel.release(move arm_ch)
+        let arm_tx = arm_ch.sink()
+        defer std.sync.Sink.release(move arm_tx)
+
+        let ev_ch = std.sync.Channel.new<ActorEvent>(16)
+        defer std.sync.Channel.release(move ev_ch)
+        let ev_tx = ev_ch.sink()
+        defer std.sync.Sink.release(move ev_tx)
+
+        scope {
+            let actor = fork {
+                let tx = ev_tx.share()
+                defer std.sync.Sink.release(move tx)
+                run_debounce_actor(arm_ch, tx)
+            }
+            defer std.tasks.Task.join_ok(move actor)
+
+            // Arm 150ms debounce; Clock.Test advances virtual time on each sleep() with zero wall wait!
+            let start_ns = std.sys.Clock.Test.reading()
+            let _ = arm_tx.send(150u64)
+
+            let ev1 = ev_ch.recv()?
+            match move ev1 {
+                ActorEvent.FlushDebounce => {}
+                _ => assert false
+            }
+            let after_deb_ns = std.sys.Clock.Test.reading()
+            assert after_deb_ns - start_ns >= 150000000u64
+
+            // Next event must be FlushPersistence after ~150ms debounce + 5s virtual idle time
+            let ev2 = ev_ch.recv()?
+            match move ev2 {
+                ActorEvent.FlushPersistence => {}
+                _ => assert false
+            }
+            let after_pers_ns = std.sys.Clock.Test.reading()
+            assert after_pers_ns - start_ns >= 150000000u64 + PERSIST_IDLE_NS
+
+            // Clean shutdown via 0 signal
+            let _ = arm_tx.send(0u64)
+        }
+    }
+}

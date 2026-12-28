@@ -343,12 +343,14 @@ priv fn dispatch_git_compile_term_command(mut s: Session, name: str) -> CmdDispa
         return .Done
     } else if name == "git.refresh" {
         s.git_ctx.refresh(s.workspace_root)
-        refresh_visible_git_diffs(mut s)
+        sync_open_git_diffs_from_disk(mut s)
         s.message = if s.git_ctx.branch.is_empty() {
             "Not in a Git repository"
         } else {
             "Refreshed Git (${s.git_ctx.branch})"
         }
+        return .Done
+    } else if name == "edit.newline" && jump_compile_error_at_cursor(mut s) {
         return .Done
     } else if name == "compile.run" {
         open_compile_prompt(mut s, s.workspace_root.clone())
@@ -956,7 +958,7 @@ priv fn dispatch_ast_command(
     active_bid: typo.core.BufferId,
     active_pid: typo.core.PaneId,
     sels: typo.core.Selections,
-) -> CmdDispatch needs { std.sys.Fs } {
+) -> CmdDispatch {
     if !name.starts_with("ast.") {
         return .NotHandled
     }
@@ -969,7 +971,7 @@ priv fn dispatch_ast_command(
         }
     }
     let lang_mode = s.buffer_lang(bidx).mode_name
-    if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode, s.config, s.workspace_root, s.user_config_path) {
+    if !s.ast_ctx.ensure_buffer_tree(s.buffers[bidx], lang_mode) {
         s.message = "AST navigation skipped (buffer > 2 MB)"
         return .CursorMoved
     }
@@ -1051,7 +1053,7 @@ priv fn dispatch_edit_and_selection_command(
     pidx: u64,
     bidx: u64,
     move sels: typo.core.Selections,
-) -> CmdDispatch needs { std.sys.Fs } {
+) -> CmdDispatch {
     if name == "edit.comment-dwim" {
         run_comment_dwim(mut s)
         return .Done
@@ -1113,9 +1115,6 @@ priv fn dispatch_edit_and_selection_command(
         open_dabbrev_completion(mut s)
         return .Done
     } else if name == "edit.newline" {
-        if jump_compile_error_at_cursor(mut s) {
-            return .Done
-        }
         run_smart_newline(mut s)
         return .Done
     } else if name == "edit.tab" {
@@ -1622,10 +1621,12 @@ priv fn run_command(mut s: Session, raw_name: str) needs { std.sys.Fs } {
         }
         if name == "edit.increment-number" {
             run_adjust_numbers(mut s, signed_count)
+            drain_pending_extension_effects(mut s)
             return
         }
         if name == "edit.decrement-number" {
             run_adjust_numbers(mut s, -signed_count)
+            drain_pending_extension_effects(mut s)
             return
         }
         if name == "edit.zap-to-char" {
@@ -1740,6 +1741,7 @@ priv fn run_command_single(mut s: Session, name: str) needs { std.sys.Fs } {
     }
     if outcome == .NotHandled {
         if try_run_extension_command(mut s, name) {
+            drain_pending_extension_effects(mut s)
             return
         }
         s.message = "Unknown command: ${name}"
@@ -1757,6 +1759,36 @@ priv fn run_command_single(mut s: Session, name: str) needs { std.sys.Fs } {
             ensure_cursor_visible(mut s)
         }
     }
+    drain_pending_extension_effects(mut s)
+}
+
+priv fn play_last_macro(mut s: Session) needs { std.sys.Fs } {
+    if s.ui.macro_playing {
+        s.message = "Cannot recursively invoke keyboard macro"
+        return
+    }
+    if s.ui.macro_recording {
+        s.message = "Finish recording macro first (C-x )) before playing"
+        return
+    }
+    if s.ui.last_macro.is_empty() {
+        s.message = "No keyboard macro defined yet (record with C-x ( ... C-x ))"
+        return
+    }
+    let keys_copy: Vec<typo.core.KeyEvent> = []
+    for k in s.ui.last_macro {
+        keys_copy.push(k)
+    }
+    s.ui.macro_playing = true
+    for k in keys_copy {
+        if s.closed {
+            break
+        }
+        handle_key(mut s, k)
+    }
+    s.ui.macro_playing = false
+    s.ui.macro_repeat_e_armed = true
+    s.message = "Macro executed (press e to repeat)"
 }
 
 priv fn handle_key(mut s: Session, key: typo.core.KeyEvent) needs { std.sys.Fs } {

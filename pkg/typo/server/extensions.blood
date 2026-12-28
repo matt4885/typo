@@ -105,46 +105,101 @@ priv fn open_extension_picker(mut s: Session, move spec: typo.std.CustomPickerSp
     s.ui.picker = .Some(move p)
 }
 
-priv fn apply_extension_effects(mut s: Session, move effects: Vec<typo.std.CmdEffect>) needs { std.sys.Fs } {
+priv fn apply_pure_extension_effect(mut s: Session, move eff: typo.std.CmdEffect) {
+    match move eff {
+        typo.std.CmdEffect.SetMessage(msg) => {
+            s.message = move msg
+        }
+        typo.std.CmdEffect.ShowOverlay(spec) => {
+            s.ui.ext_overlay = .Some(build_extension_overlay(spec))
+        }
+        typo.std.CmdEffect.OpenPicker(spec) => {
+            open_extension_picker(mut s, move spec)
+        }
+        typo.std.CmdEffect.SetTheme(theme) => {
+            if typo.core.is_builtin_theme(theme) {
+                s.config.theme = move theme
+            }
+        }
+        typo.std.CmdEffect.ToggleMinorMode(mode_name) => {
+            match s.extensions.toggle_mode(mode_name) {
+                .Some(true) => s.message = "Enabled minor mode: ${mode_name}"
+                .Some(false) => s.message = "Disabled minor mode: ${mode_name}"
+                .None => s.message = "Unknown minor mode: ${mode_name}"
+            }
+        }
+        typo.std.CmdEffect.OpenFile(_) | typo.std.CmdEffect.RunCommand(_) => {}
+    }
+}
+
+/// Apply pure `CmdEffect`s immediately in order until an I/O-capable effect (`OpenFile` or
+/// `RunCommand`) is encountered, then queue that effect and any trailing effects onto
+/// `s.pending_ext_effects` to preserve causal ordering (zero `Fs`).
+priv fn apply_or_queue_extension_effects(mut s: Session, move effects: Vec<typo.std.CmdEffect>) {
+    let deferring = !s.pending_ext_effects.is_empty()
     for eff in move effects {
-        match move eff {
-            typo.std.CmdEffect.SetMessage(msg) => {
-                s.message = move msg
+        if deferring {
+            s.pending_ext_effects.push(move eff)
+        } else {
+            match move eff {
+                typo.std.CmdEffect.OpenFile(path) => {
+                    deferring = true
+                    s.pending_ext_effects.push(typo.std.CmdEffect.OpenFile(move path))
+                }
+                typo.std.CmdEffect.RunCommand(cmd_name) => {
+                    deferring = true
+                    s.pending_ext_effects.push(typo.std.CmdEffect.RunCommand(move cmd_name))
+                }
+                other => apply_pure_extension_effect(mut s, move other)
             }
-            typo.std.CmdEffect.ShowOverlay(spec) => {
-                s.ui.ext_overlay = .Some(build_extension_overlay(spec))
+        }
+    }
+}
+
+/// Drain any deferred I/O extension effects (`OpenFile` / `RunCommand` and trailing ordered
+/// effects) at outer `Fs` boundaries, with a bounded pass count to prevent infinite self-chaining.
+priv fn drain_pending_extension_effects(mut s: Session) needs { std.sys.Fs } {
+    let passes: u64 = 0
+    while !s.pending_ext_effects.is_empty() && passes < 16 {
+        passes = passes + 1
+        let rev: Vec<typo.std.CmdEffect> = []
+        while !s.pending_ext_effects.is_empty() {
+            let eff_opt: Option<typo.std.CmdEffect> = try {
+                .Some(s.pending_ext_effects.pop()?)
+            } catch {
+                std.NotFound => .None
             }
-            typo.std.CmdEffect.OpenPicker(spec) => {
-                open_extension_picker(mut s, move spec)
+            if eff_opt is .Some(eff) {
+                rev.push(move eff)
             }
-            typo.std.CmdEffect.OpenFile(path) => {
-                let _ = try {
-                    s.open_file(path)?
-                    true
-                } catch {
-                    std.sys.IoError { .. } | std.Malformed { .. } => {
-                        log_message(mut s, "Extension could not open ${path}")
-                        false
+        }
+        while !rev.is_empty() {
+            let eff_opt: Option<typo.std.CmdEffect> = try {
+                .Some(rev.pop()?)
+            } catch {
+                std.NotFound => .None
+            }
+            if eff_opt is .Some(eff) {
+                match move eff {
+                    typo.std.CmdEffect.OpenFile(path) => {
+                        let _ = try {
+                            s.open_file(path)?
+                            true
+                        } catch {
+                            std.sys.IoError { .. } | std.Malformed { .. } => {
+                                log_message(mut s, "Extension could not open ${path}")
+                                false
+                            }
+                        }
                     }
-                }
-            }
-            typo.std.CmdEffect.RunCommand(cmd_name) => {
-                if s.ext_depth < 8 {
-                    s.ext_depth = s.ext_depth + 1
-                    run_command(mut s, cmd_name)
-                    s.ext_depth = s.ext_depth - 1
-                }
-            }
-            typo.std.CmdEffect.SetTheme(theme) => {
-                if typo.core.is_builtin_theme(theme) {
-                    s.config.theme = move theme
-                }
-            }
-            typo.std.CmdEffect.ToggleMinorMode(mode_name) => {
-                match s.extensions.toggle_mode(mode_name) {
-                    .Some(true) => s.message = "Enabled minor mode: ${mode_name}"
-                    .Some(false) => s.message = "Disabled minor mode: ${mode_name}"
-                    .None => s.message = "Unknown minor mode: ${mode_name}"
+                    typo.std.CmdEffect.RunCommand(cmd_name) => {
+                        if s.ext_depth < 8 {
+                            s.ext_depth = s.ext_depth + 1
+                            run_command(mut s, cmd_name)
+                            s.ext_depth = s.ext_depth - 1
+                        }
+                    }
+                    other => apply_pure_extension_effect(mut s, move other)
                 }
             }
         }
@@ -152,13 +207,13 @@ priv fn apply_extension_effects(mut s: Session, move effects: Vec<typo.std.CmdEf
 }
 
 /// Execute a pure `typo.std` command or hook handler (indexed into `s.extensions`) against buffer
-/// `bidx` with zero buffer copies, then apply all emitted `CmdEffect`s.
+/// `bidx` with zero buffer copies, then apply pure `CmdEffect`s and queue any I/O effects.
 priv fn run_extension_entry(
     mut s: Session,
     bidx: u64,
     is_hook: bool,
     idx: u64,
-) needs { std.sys.Fs } {
+) {
     if bidx >= s.buffers.len() {
         return
     }
@@ -205,14 +260,14 @@ priv fn run_extension_entry(
         mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
     }
-    apply_extension_effects(mut s, move effects)
+    apply_or_queue_extension_effects(mut s, move effects)
 }
 
 priv fn run_extension_picker_by_id(
     mut s: Session,
     picker_id: u64,
     move item_id: str,
-) needs { std.sys.Fs } {
+) {
     let found_idx: Option<u64> = .None
     let i: u64 = 0
     while i < s.ext_picker_cbs.len() {
@@ -267,11 +322,11 @@ priv fn run_extension_picker_by_id(
         mark_buffer_mutated(mut s, bidx)
         ensure_cursor_visible(mut s)
     }
-    apply_extension_effects(mut s, move effects)
+    apply_or_queue_extension_effects(mut s, move effects)
 }
 
 /// Dispatch an extension command or minor-mode toggle (`"mode.<name>"`). Returns `true` if handled.
-priv fn try_run_extension_command(mut s: Session, name: str) -> bool needs { std.sys.Fs } {
+priv fn try_run_extension_command(mut s: Session, name: str) -> bool {
     if name.starts_with("mode.") {
         let mode_name = name.strip_prefix("mode.") ?? ""
         match s.extensions.toggle_mode(mode_name) {
@@ -295,7 +350,7 @@ priv fn try_run_extension_command(mut s: Session, name: str) -> bool needs { std
 }
 
 /// Fire all registered lifecycle hooks of `kind` on buffer `bidx` (re-entrancy guarded).
-priv fn fire_extension_hooks(mut s: Session, kind: typo.std.HookKind, bidx: u64) needs { std.sys.Fs } {
+priv fn fire_extension_hooks(mut s: Session, kind: typo.std.HookKind, bidx: u64) {
     if s.in_ext_hook || s.extensions.hooks.is_empty() || bidx >= s.buffers.len() {
         return
     }

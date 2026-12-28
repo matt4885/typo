@@ -4,6 +4,12 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Blood Effect & Capability Architecture Tightening (`package.blood`, `pkg/typo/server/`)**:
+  - **Capability Manifest Hygiene**: dropped unused `.Tty` and `.Stdio` capability grants from `pkg/typo/tui/package.blood` (`caps: [.Env]`), unused `.Stdio` from `pkg/typo/server/package.blood`, and unused `.Tty` from `app/typo/package.blood` and `examples/custom_typo/package.blood`; declared explicit `caps` on `app/typo`, `examples/custom_typo`, and `examples/custom_typo/plugins` (`caps: []`).
+  - **Eliminated `std.sys.Fs` Contagion Across 5 Pure Server Modules**: split Git gutter priming (`sync_open_git_diffs_from_disk`) from pure diff recomputation (`GitContext.recompute_cached_buffer_diff`, pure `refresh_visible_git_diffs`), deferred I/O `typo.std.CmdEffect`s (`OpenFile` / `RunCommand`) onto `Session.pending_ext_effects` with causal-order preservation and O(n) boundary draining, moved `.bstb` grammar probing to lifecycle boundaries (`probe_disk_grammar_for_lang`), and relocated disk-bound helpers (`play_last_macro`, `execute_{rename,delete}_current_file`, compile-error newline jump) to I/O dispatch/ops modules. `autopairs.blood`, `session/view.blood`, `ast_nav.blood`, `emacs_cmds.blood`, and `edit_utils.blood` (190 functions) are now 100% capability-free, along with `mark_buffer_mutated`, `Session.flush_live_sync`, `DaemonHub.flush_live_sync`, `dispatch_ast_command`, `dispatch_edit_and_selection_command`, and completion acceptance.
+  - **Deterministic `SimFs` / `MemFs` / `Clock.Test` & `SimFsFaults` Testing**: extracted a pure `DebounceTimerState` from `run_debounce_actor` (`pkg/typo/server/runtime.blood`) tested deterministically under `std.sys.Clock.Test` (`runtime_tests.blood`), migrated 8 `std.sys.Host` + `TempDir` tests (`memory_tests`, `watcher_tests`, `picker_async_tests`) to in-memory `SimDisk + SimFs` or `MemFs + PoolTasks`, tightened 4 additional tests to minimal `SystemFs` / `SystemProcess` / `MemFs` layers, and added `Fs.Empty` zero-I/O editing tests and `SimFsFaults` (`ENOSPC` / `EIO` + corrupt artifact) save-durability tests (`persistence_tests.blood`).
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

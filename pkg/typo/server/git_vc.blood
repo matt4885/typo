@@ -531,6 +531,69 @@ pub fn GitContext.buffer_diff(
     .Some(GitBufferDiff { marks: move marks_copy, hunks: move hunks_copy, rev: rev })
 }
 
+/// Pure hot-path Git gutter recomputation using already-primed `gc.differs` entries (zero `Fs`).
+pub fn GitContext.recompute_cached_buffer_diff(
+    mut gc: GitContext,
+    buf: typo.core.Buffer,
+) -> Option<GitBufferDiff> {
+    if !gc.loaded || gc.repo_root.is_empty() {
+        return .None
+    }
+    let path = match buf.path {
+        .Some(p) => p.clone()
+        .None => return .None
+    }
+    if buf.rope.byte_len() > MAX_GIT_DIFF_BYTES {
+        gc.diff_cache.insert(buf.id.raw, GitBufferDiff { marks: [], hunks: [], rev: buf.rev.value })
+        return .None
+    }
+    if gc.diff_cache.get_view(buf.id.raw) is .Some(cached) {
+        if cached.rev == buf.rev.value {
+            let marks: Vec<typo.proto.GutterMark> = []
+            for m in cached.marks { marks.push(m) }
+            let hunks: Vec<u64> = []
+            for h in cached.hunks { hunks.push(h) }
+            return .Some(GitBufferDiff { marks: move marks, hunks: move hunks, rev: cached.rev })
+        }
+    }
+    let rel = rel_path_in_repo(gc.repo_root, path)
+    if !gc.differs.contains_str(rel) {
+        return .None
+    }
+    let cur_bytes = std.bytes.of_str(buf.rope.to_str())
+    let lc = buf.rope.line_count()
+    let rev = buf.rev.value
+    let computed_opt: Option<GitBufferDiff> = .None
+    let _ = gc.differs.modify(rel, { mut d =>
+        computed_opt = .Some(update_gutter_diff(mut d, cur_bytes.view_of(), lc, rev))
+    })
+    let computed = match move computed_opt {
+        .Some(c) => c
+        .None => return .None
+    }
+    let marks_copy: Vec<typo.proto.GutterMark> = []
+    for m in computed.marks { marks_copy.push(m) }
+    let hunks_copy: Vec<u64> = []
+    for h in computed.hunks { hunks_copy.push(h) }
+    gc.diff_cache.insert(buf.id.raw, move computed)
+    .Some(GitBufferDiff { marks: move marks_copy, hunks: move hunks_copy, rev: rev })
+}
+
+/// Prime `s.git_ctx` from disk for the workspace and all open path-backed buffers (I/O boundary).
+priv fn sync_open_git_diffs_from_disk(mut s: Session) needs { std.sys.Fs } {
+    s.git_ctx.ensure_loaded(s.workspace_root)
+    if s.git_ctx.repo_root.is_empty() {
+        return
+    }
+    let i: u64 = 0
+    while i < s.buffers.len() {
+        if s.buffers[i].path.is_some() {
+            let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[i])
+        }
+        i = i + 1
+    }
+}
+
 priv fn read_index_with_oids_fallible(
     repo: git.Repo,
 ) -> Option<git.index.Index> needs { std.sys.Fs } fails { git.index.Error, std.sys.IoError } {

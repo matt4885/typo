@@ -160,114 +160,139 @@ pub fn DaemonHub.apply_actor_event(
     }
 }
 
-priv fn debounce_ticks_for_ms(ms: u64) -> u64 {
-    let clamped = if ms < 20 { 20u64 } else if ms > 2000 { 2000u64 } else { ms }
-    (clamped + 14) / 15
-}
-
 priv const PERSIST_IDLE_NS: u64 = 5000000000u64
 priv const PERSIST_MAX_DEFER_NS: u64 = 15000000000u64
+priv const DEBOUNCE_ACTIVE_SLICE_NS: i64 = 15000000i64
+priv const DEBOUNCE_IDLE_SLICE_NS: i64 = 50000000i64
+
+priv fn clamp_debounce_window_ns(ms: u64) -> u64 {
+    let clamped = if ms < 20 { 20u64 } else if ms > 2000 { 2000u64 } else { ms }
+    clamped * 1000000u64
+}
+
+/// Pure deadline state machine for the dual-tier debounce actor (fast 20..2000ms live-sync
+/// coalescing + coarse 5s idle / 15s max-deferral persistence flushing).
+@derive(Copy, Eq)
+pub struct DebounceTimerState {
+    pub pending_debounce: bool = false
+    pub debounce_deadline_ns: u64 = 0u64
+    pub pending_persist: bool = false
+    pub first_dirty_ns: u64 = 0u64
+    pub last_debounce_ns: u64 = 0u64
+    pub stopped: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct DebouncePollResult {
+    pub fire_debounce: bool = false
+    pub fire_persist: bool = false
+}
+
+pub fn DebounceTimerState.new() -> DebounceTimerState {
+    DebounceTimerState {}
+}
+
+pub fn DebounceTimerState.is_idle(st: DebounceTimerState) -> bool {
+    !st.pending_debounce && !st.pending_persist
+}
+
+pub fn DebounceTimerState.next_sleep_ns(st: DebounceTimerState) -> i64 {
+    if st.pending_debounce {
+        DEBOUNCE_ACTIVE_SLICE_NS
+    } else {
+        DEBOUNCE_IDLE_SLICE_NS
+    }
+}
+
+/// Record an arm signal (`ms > 0`) or shutdown signal (`ms == 0`) at monotonic time `now_ns`.
+pub fn DebounceTimerState.on_arm(mut st: DebounceTimerState, ms: u64, now_ns: u64) {
+    if ms == 0u64 {
+        st.stopped = true
+        st.pending_debounce = false
+        st.pending_persist = false
+        return
+    }
+    st.pending_debounce = true
+    st.debounce_deadline_ns = now_ns + clamp_debounce_window_ns(ms)
+    if !st.pending_persist {
+        st.pending_persist = true
+        st.first_dirty_ns = now_ns
+    }
+}
+
+/// Check whether fast debounce or coarse persistence deadlines have elapsed at `now_ns`.
+pub fn DebounceTimerState.poll_due(mut st: DebounceTimerState, now_ns: u64) -> DebouncePollResult {
+    let out = DebouncePollResult {}
+    if st.stopped {
+        return out
+    }
+    if st.pending_debounce && now_ns >= st.debounce_deadline_ns {
+        st.pending_debounce = false
+        st.last_debounce_ns = now_ns
+        out.fire_debounce = true
+        if st.pending_persist && now_ns >= st.first_dirty_ns && now_ns - st.first_dirty_ns >= PERSIST_MAX_DEFER_NS {
+            st.pending_persist = false
+            st.first_dirty_ns = 0u64
+            out.fire_persist = true
+        }
+    } else if !st.pending_debounce
+        && st.pending_persist
+        && now_ns >= st.last_debounce_ns
+        && now_ns - st.last_debounce_ns >= PERSIST_IDLE_NS
+    {
+        st.pending_persist = false
+        st.first_dirty_ns = 0u64
+        out.fire_persist = true
+    }
+    out
+}
+
+priv fn drain_debounce_arms(arm_ch: std.sync.Channel<u64>, mut st: DebounceTimerState) needs { std.sys.Clock } {
+    loop {
+        match arm_ch.try_recv() {
+            .Ok(sig) => {
+                st.on_arm(sig, std.sys.Clock.now())
+                if st.stopped {
+                    break
+                }
+            }
+            .Err(std.sync.TryRecvError.Empty) => break
+            .Err(std.sync.TryRecvError.Closed) => {
+                st.stopped = true
+                break
+            }
+        }
+    }
+}
 
 priv fn run_debounce_actor(
     arm_ch: std.sync.Channel<u64>,
     ev_tx: std.sync.Sink<ActorEvent>,
 ) needs { std.sys.Clock } {
-    let running = true
-    let pending_persist = false
-    let first_dirty_ns: u64 = 0u64
-    let last_debounce_ns: u64 = 0u64
-
-    while running {
-        let sig: u64 = 0u64
-        if !pending_persist {
+    let st = DebounceTimerState.new()
+    while !st.stopped {
+        if st.is_idle() {
             // 0% CPU sleep when neither fast debounce nor coarse persistence is pending
-            sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u64 }
-            if sig == 0u64 {
+            let sig = try { arm_ch.recv()? } catch { std.sync.ChannelClosed => 0u64 }
+            st.on_arm(sig, std.sys.Clock.now())
+            if st.stopped {
                 break
             }
-        } else {
-            // Wait up to PERSIST_IDLE_NS after the last fast debounce, waking promptly on new edits or shutdown
-            let got_new = false
-            loop {
-                match arm_ch.try_recv() {
-                    .Ok(0u64) => {
-                        running = false
-                        break
-                    }
-                    .Ok(next_ms) => {
-                        sig = next_ms
-                        got_new = true
-                        break
-                    }
-                    .Err(std.sync.TryRecvError.Empty) => {}
-                    .Err(std.sync.TryRecvError.Closed) => {
-                        running = false
-                        break
-                    }
-                }
-                let now = std.sys.Clock.now()
-                if now - last_debounce_ns >= PERSIST_IDLE_NS {
-                    let _ = ev_tx.try_send(ActorEvent.FlushPersistence)
-                    pending_persist = false
-                    first_dirty_ns = 0u64
-                    break
-                }
-                std.sys.Clock.sleep(std.time.Duration { ns: 50000000i64 })
-            }
-            if !running {
-                break
-            }
-            if !got_new {
-                continue
-            }
+            drain_debounce_arms(arm_ch, mut st)
+            continue
         }
 
-        let now_arm = std.sys.Clock.now()
-        if !pending_persist {
-            pending_persist = true
-            first_dirty_ns = now_arm
+        std.sys.Clock.sleep(std.time.Duration { ns: st.next_sleep_ns() })
+        drain_debounce_arms(arm_ch, mut st)
+        if st.stopped {
+            break
         }
-        let target_ticks = debounce_ticks_for_ms(sig)
-        // Wait for configured quiet window in 15ms slices so shutdown exits promptly and new edits reset
-        let quiet_ticks: u64 = 0
-        while quiet_ticks < target_ticks {
-            std.sys.Clock.sleep(std.time.Duration { ns: 15000000i64 })
-            let reset = false
-            loop {
-                match arm_ch.try_recv() {
-                    .Ok(0u64) => {
-                        running = false
-                        break
-                    }
-                    .Ok(next_ms) => {
-                        target_ticks = debounce_ticks_for_ms(next_ms)
-                        reset = true
-                    }
-                    .Err(std.sync.TryRecvError.Empty) => break
-                    .Err(std.sync.TryRecvError.Closed) => {
-                        running = false
-                        break
-                    }
-                }
-            }
-            if !running {
-                break
-            }
-            if reset {
-                quiet_ticks = 0
-            } else {
-                quiet_ticks = quiet_ticks + 1
-            }
-        }
-        if running {
+        let due = st.poll_due(std.sys.Clock.now())
+        if due.fire_debounce {
             let _ = ev_tx.try_send(ActorEvent.FlushDebounce)
-            let now_done = std.sys.Clock.now()
-            last_debounce_ns = now_done
-            if pending_persist && now_done - first_dirty_ns >= PERSIST_MAX_DEFER_NS {
-                let _ = ev_tx.try_send(ActorEvent.FlushPersistence)
-                pending_persist = false
-                first_dirty_ns = 0u64
-            }
+        }
+        if due.fire_persist {
+            let _ = ev_tx.try_send(ActorEvent.FlushPersistence)
         }
     }
 }

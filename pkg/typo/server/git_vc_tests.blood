@@ -138,7 +138,7 @@ test "merge_external_change_3way handles clean, identical, single-conflict, and 
 }
 
 test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ hunk jumps, and C-x v d diff buffer" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let session = Session.new()
         session.open_file("docs/README.md")?
         let snap0 = session.snapshot()

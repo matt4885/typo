@@ -166,7 +166,7 @@ test "Smart auto-pairs: auto-close, skip-over, paired backspace, selection wrap,
 }
 
 test "M-| shell pipe on selections and M-! shell insert with atomic undo and stale-rev guard" {
-    provide { std.sys.Host } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let s = Session.new()
         let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
         let _ = s.step(typo.proto.ClientEvent.Paste("hello world\nsecond line\n"))
@@ -1366,12 +1366,13 @@ test "lsp_enabled = false disables all LSP lookup, sync, and interactive request
     }
 }
 
-test "lsp_debounce_ms parses, validates bounds, and drives debounce_ticks_for_ms" {
+test "lsp_debounce_ms parses, validates bounds, and drives clamp_debounce_window_ns" {
     let cfg = parse_config_toml("[editor]\nlsp_debounce_ms = 300\n")?
     assert cfg.lsp_debounce_ms == 300
-    assert debounce_ticks_for_ms(150) == 10
-    assert debounce_ticks_for_ms(300) == 20
-    assert debounce_ticks_for_ms(5) == 2
+    assert clamp_debounce_window_ns(150) == 150000000u64
+    assert clamp_debounce_window_ns(300) == 300000000u64
+    assert clamp_debounce_window_ns(5) == 20000000u64
+    assert clamp_debounce_window_ns(9999) == 2000000000u64
 
     provide { std.sys.MemFs } {
         let s = Session.new()

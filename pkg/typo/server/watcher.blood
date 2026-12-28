@@ -973,7 +973,7 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
     if git_changed {
         let prev_branch = s.git_ctx.branch.clone()
         s.git_ctx.refresh(s.workspace_root)
-        refresh_visible_git_diffs(mut s)
+        sync_open_git_diffs_from_disk(mut s)
         git_refreshed = true
         if !warned_any
             && reloaded_paths.is_empty()
@@ -985,7 +985,7 @@ pub fn Session.apply_watch_event(mut s: Session, move ev: WatchEvent) -> bool ne
             log_message(mut s, "Git branch switched to ${s.git_ctx.branch}")
         }
     } else if !reloaded_paths.is_empty() {
-        refresh_visible_git_diffs(mut s)
+        sync_open_git_diffs_from_disk(mut s)
     }
 
     // 4b. Auto-refresh open non-wdired Dired buffers whose directories changed

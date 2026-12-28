@@ -1,6 +1,7 @@
 Package {
     name: "custom_typo.plugins"
     version: "0.1.0"
+    caps: []
     deps: [
         Dep { name: "typo.core" }
         Dep { name: "typo.std" }

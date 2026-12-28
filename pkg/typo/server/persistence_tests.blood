@@ -162,3 +162,86 @@ test "Fast 150ms debounce skips recovery disk writes while coarse flush_persiste
         assert std.sys.Fs.exists(rec_path) ?? false
     }
 }
+
+test "SimFsFaults: EIO and ENOSPC during save preserve on-disk file, dirty flag, and recovery snapshot" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.write_text("/ws/important.txt", "original on-disk content\n")?
+
+        let s = Session.new()
+        s.workspace_root = "/ws"
+        s.state_dir = "/ws/.typo-state"
+        s.debounce_enabled = true
+        s.open_file("/ws/important.txt")?
+
+        // Edit in memory and write crash-recovery snapshot before injecting disk faults
+        let _ = s.step(typo.proto.ClientEvent.Paste("UNSAVED "))
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        assert s.flush_persistence()
+        let rec_path = recovery_artifact_path("/ws/.typo-state", s.workspace_root, "/ws/important.txt")
+        assert std.sys.Fs.exists(rec_path) ?? false
+
+        // 1. Inject ENOSPC (tight disk space cap) -> atomic save must fail cleanly!
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 10u64 })
+        let saved_nospc = s.save_buffer_at(s.active_buffer_index())
+        assert !saved_nospc
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        assert s.message.contains("Failed to save")
+
+        // Clear faults and confirm original file & recovery snapshot are completely intact
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 })
+        assert std.sys.Fs.read_text("/ws/important.txt")? == "original on-disk content\n"
+        assert std.sys.Fs.exists(rec_path) ?? false
+
+        // 2. Once disk recovers, retrying save succeeds, clears dirty flag, and cleans recovery
+        assert s.save_buffer_at(s.active_buffer_index())
+        assert !s.buffers[s.active_buffer_index()].is_dirty()
+        assert std.sys.Fs.read_text("/ws/important.txt")? == "UNSAVED original on-disk content\n"
+        assert !(std.sys.Fs.exists(rec_path) ?? false)
+    }
+
+    // 3. Dedicated EIO fault on atomic save (write #2 after initial file creation) preserves original file
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.write_text("/ws/eio.txt", "before eio\n")?
+
+        let s = Session.new()
+        s.workspace_root = "/ws"
+        s.open_file("/ws/eio.txt")?
+        let _ = s.step(typo.proto.ClientEvent.Paste("MUTATED "))
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 2u64, space: 0u64 })
+        assert !s.save_buffer_at(s.active_buffer_index())
+        assert s.buffers[s.active_buffer_index()].is_dirty()
+        assert s.message.contains("Failed to save")
+
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 })
+        assert std.sys.Fs.read_text("/ws/eio.txt")? == "before eio\n"
+        assert s.save_buffer_at(s.active_buffer_index())
+        assert std.sys.Fs.read_text("/ws/eio.txt")? == "MUTATED before eio\n"
+    }
+}
+
+test "Corrupt on-disk undo and recovery artifacts degrade gracefully on Session.open_file" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.write_text("/ws/doc.txt", "clean content\n")?
+
+        let undo_p = undo_artifact_path("/ws/.typo-state", "/ws", "/ws/doc.txt")
+        let rec_p = recovery_artifact_path("/ws/.typo-state", "/ws", "/ws/doc.txt")
+        std.sys.Fs.make_dir_all("/ws/.typo-state/undo")?
+        std.sys.Fs.make_dir_all("/ws/.typo-state/recovery")?
+        std.sys.write_text(undo_p, "NOT-A-VALID-ZSTD-UNDO-BLOB")?
+        std.sys.write_text(rec_p, "TRUNCATED-CORRUPT-RECOVERY")?
+
+        let s = Session.new()
+        s.workspace_root = "/ws"
+        s.state_dir = "/ws/.typo-state"
+        s.open_file("/ws/doc.txt")?
+        assert s.buffers[s.active_buffer_index()].rope.to_str() == "clean content\n"
+        assert s.buffers[s.active_buffer_index()].undo.node_count() == 1
+        assert !s.message.contains("Crash-recovery snapshot found")
+        assert !s.message.contains("undo history restored")
+    }
+}

@@ -12,7 +12,8 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             s.rows = rows
             sync_pane_dimensions(mut s)
             ensure_cursor_visible(mut s)
-            refresh_visible_git_diffs(mut s)
+            sync_open_git_diffs_from_disk(mut s)
+            probe_active_disk_grammars(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot_cached()))
         }
@@ -42,6 +43,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
         typo.proto.ClientEvent.Key(key) => {
             let pre_edit = capture_single_line_edit_pre(s, key)
             handle_key(mut s, key)
+            drain_pending_extension_effects(mut s)
             record_single_line_edit_post(mut s, pre_edit)
             s.rev = typo.core.Revision.next(s.rev)
             if s.closed {
@@ -94,6 +96,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 mark_buffer_mutated(mut s, bidx)
                 ensure_cursor_visible(mut s)
             }
+            drain_pending_extension_effects(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot_cached()))
         }
@@ -309,6 +312,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             } else {
                 apply_live_picker_preview(mut s)
             }
+            drain_pending_extension_effects(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot_cached()))
         }
@@ -327,6 +331,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
             } else {
                 request_resolve_for_selected_completion(mut s)
             }
+            drain_pending_extension_effects(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             .Some(typo.proto.ServerMsg.Frame(s.snapshot_cached()))
         }
@@ -351,6 +356,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                     }
                 }
             }
+            drain_pending_extension_effects(mut s)
             s.rev = typo.core.Revision.next(s.rev)
             if s.closed {
                 .Some(typo.proto.ServerMsg.Shutdown)

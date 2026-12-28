@@ -115,16 +115,15 @@ priv fn compute_gutter_digits(line_count: u64, min_width: u64) -> u64 {
     if d < floor { floor } else { d }
 }
 
-priv fn refresh_visible_git_diffs(mut s: Session) needs { std.sys.Fs } {
-    s.git_ctx.ensure_loaded(s.workspace_root)
-    if s.git_ctx.repo_root.is_empty() {
+priv fn refresh_visible_git_diffs(mut s: Session) {
+    if !s.git_ctx.loaded || s.git_ctx.repo_root.is_empty() {
         return
     }
     let i: u64 = 0
     while i < s.layout.panes.len() {
         let bid = s.layout.panes[i].buffer_id
         if s.find_buffer_index(bid) is .Some(bidx) {
-            let _ = s.git_ctx.buffer_diff(s.workspace_root, s.buffers[bidx])
+            let _ = s.git_ctx.recompute_cached_buffer_diff(s.buffers[bidx])
         }
         i = i + 1
     }

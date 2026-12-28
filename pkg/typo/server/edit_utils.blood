@@ -8,7 +8,7 @@ priv const MAX_ZAP_SCAN_BYTES: u64 = 65536
 
 /// Kill from each cursor through the `count`-th occurrence of `ch` (positive = forward,
 /// negative = backward; multi-cursor, single atomic undoable edit).
-pub fn apply_zap_to_char(mut s: Session, ch: u32, count: i64) needs { std.sys.Fs } {
+pub fn apply_zap_to_char(mut s: Session, ch: u32, count: i64) {
     if count == 0 {
         return
     }
@@ -229,7 +229,7 @@ priv fn find_word_ranges_for_transpose(rope: typo.core.Rope, pos: u64) -> Option
 }
 
 /// Swap the two words around each cursor (multi-cursor, single undoable edit).
-pub fn run_transpose_words(mut s: Session) needs { std.sys.Fs } {
+pub fn run_transpose_words(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -411,7 +411,7 @@ priv fn ident_bounds_at(rope: typo.core.Rope, pos: u64) -> Option<(u64, u64)> {
 }
 
 /// Cycle identifier case across all active selections or identifiers under cursor(s).
-pub fn run_cycle_identifier_case(mut s: Session) needs { std.sys.Fs } {
+pub fn run_cycle_identifier_case(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -523,7 +523,7 @@ priv fn find_signed_int_on_line(rope: typo.core.Rope, pos: u64) -> Option<(u64, 
 }
 
 /// Increment or decrement the integer under/after each cursor by `delta`.
-pub fn run_adjust_numbers(mut s: Session, delta: i64) needs { std.sys.Fs } {
+pub fn run_adjust_numbers(mut s: Session, delta: i64) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -566,7 +566,7 @@ pub fn run_adjust_numbers(mut s: Session, delta: i64) needs { std.sys.Fs } {
 /// Number cursors sequentially (`start, start+1, start+2, ...`).
 /// If the first cursor sits on a number, starts at that number and replaces each cursor's number
 /// (or selection); otherwise inserts `1, 2, 3, ...` at each cursor.
-pub fn run_sequence_numbers(mut s: Session) needs { std.sys.Fs } {
+pub fn run_sequence_numbers(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].read_only {
@@ -680,44 +680,6 @@ pub fn open_rename_current_file_prompt(mut s: Session) {
     })
 }
 
-pub fn execute_rename_current_file(mut s: Session, raw_target: str) needs { std.sys.Fs } {
-    let trimmed = raw_target.trim()
-    if trimmed.is_empty() {
-        s.message = "Rename cancelled"
-        return
-    }
-    let bidx = s.active_buffer_index()
-    let old_path = match s.buffers[bidx].path {
-        .Some(p) => p.clone()
-        .None => {
-            s.message = "Active buffer is not backed by a file on disk"
-            return
-        }
-    }
-    let new_path = if trimmed.starts_with("~/") || trimmed == "~" || trimmed.starts_with("/") {
-        expand_compile_dir(trimmed, s.workspace_root, s.home_dir)
-    } else if s.workspace_root.is_empty() || s.workspace_root == "." {
-        std.path.normalize(trimmed)
-    } else {
-        std.path.normalize(dired_join_child(s.workspace_root, trimmed))
-    }
-    if new_path == old_path {
-        s.message = "Rename unchanged"
-        return
-    }
-    if std.sys.Fs.exists(new_path) ?? false {
-        s.message = "Target already exists: ${new_path}"
-        return
-    }
-    let _ = ensure_parent_dir_exists(new_path)
-    if try_rename_path(old_path, new_path) {
-        sync_open_buffers_after_rename(mut s, old_path, new_path)
-        log_message(mut s, "Renamed to ${display_dir_label(new_path, s.workspace_root)}")
-    } else {
-        s.message = "Failed to rename ${old_path} -> ${new_path}"
-    }
-}
-
 pub fn open_delete_current_file_prompt(mut s: Session) {
     let bidx = s.active_buffer_index()
     if s.buffers[bidx].path.is_none() {
@@ -731,38 +693,6 @@ pub fn open_delete_current_file_prompt(mut s: Session) {
         input: ""
         cursor: 0
     })
-}
-
-pub fn execute_delete_current_file(mut s: Session, answer: str) needs { std.sys.Fs } {
-    let norm = ascii_lower(answer.trim())
-    if norm != "y" && norm != "yes" {
-        s.message = "Delete cancelled"
-        return
-    }
-    let bidx = s.active_buffer_index()
-    let path = match s.buffers[bidx].path {
-        .Some(p) => p.clone()
-        .None => return
-    }
-    let removed = try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-    if !removed {
-        s.message = "Failed to delete ${path}"
-        return
-    }
-    s.cached_workspace_files = .None
-    // Force-kill buffer cleanly even if dirty
-    s.ui.confirm_kill_pending = true
-    if s.buffers.len() > 2 {
-        kill_current_buffer(mut s)
-    } else {
-        dismiss_readonly_special_buffer(mut s, bidx)
-    }
-    log_message(mut s, "Deleted ${path}")
 }
 
 @derive(Copy, Eq)
