@@ -223,7 +223,7 @@ priv fn scan_dired_entries(
         }
         let git_badge: str = ""
         if !repo_root.is_empty() {
-            let rel = rel_path_in_repo(repo_root, full)
+            let rel = rel_path_in_repo_resolved(repo_root, s.git_ctx.repo_root_alias, full)
             if badges.get_view(rel) is .Some(b) {
                 git_badge = "${b}"
             }

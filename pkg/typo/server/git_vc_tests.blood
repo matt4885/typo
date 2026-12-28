@@ -260,3 +260,51 @@ test "format_status_state_detail distinguishes staged, unstaged, combined, untra
     let conflict = git.status.Entry { path: "e", index: .Unchanged, worktree: .Unchanged, conflict: .BothModified }
     assert format_status_state_detail(conflict) == "CONFLICT (both modified)"
 }
+
+test "rel_path_in_repo resolves canonical roots, symlink aliases (macOS /tmp -> /private/tmp), and enforces path boundaries" {
+    assert rel_path_in_repo("/private/tmp/repo", "/tmp/repo", "/private/tmp/repo/src/main.blood") == "src/main.blood"
+    assert rel_path_in_repo("/private/tmp/repo", "/tmp/repo", "/tmp/repo/src/main.blood") == "src/main.blood"
+    assert rel_path_in_repo("/private/tmp/repo", "/tmp/repo", "./src/main.blood") == "src/main.blood"
+    // Sibling directory sharing a prefix must NOT be stripped
+    assert rel_path_in_repo("/tmp/repo", "", "/tmp/repo2/file.blood") == "/tmp/repo2/file.blood"
+}
+
+test "GitContext resolves symlinked workspace roots and file paths for staged diff and ref lookup" {
+    provide { std.sys.Host } {
+        let stamp = std.sys.Clock.now()
+        let real_dir = "/tmp/typo_symlink_real_${stamp}"
+        let link_dir = "/tmp/typo_symlink_link_${stamp}"
+        let setup_script = """
+set -e
+mkdir -p '${real_dir}'
+cd '${real_dir}'
+git init -b main
+git config user.name "Typo Tester"
+git config user.email "tester@example.com"
+printf 'one\n' > hello.blood
+git add hello.blood
+git commit -m "init"
+printf 'one\ntwo\n' > hello.blood
+git add hello.blood
+ln -s '${real_dir}' '${link_dir}'
+"""
+        let setup_res = run_shell_pipe_once(setup_script, "/tmp", "", false)
+        assert setup_res is .Ok(_)
+
+        let gc = GitContext.new()
+        gc.refresh(link_dir)
+        assert !gc.repo_root.is_empty()
+        assert !gc.repo_root_alias.is_empty()
+
+        let linked_file = std.path.join(link_dir, "hello.blood")
+        assert rel_path_in_repo(gc.repo_root, gc.repo_root_alias, linked_file) == "hello.blood"
+
+        let staged = gc.format_staged_diff(link_dir, .Some(linked_file.clone()), 65536)
+        assert staged is .Some(patch) && patch.contains("+two")
+
+        let blob = gc.lookup_blob_at_ref(link_dir, "HEAD", linked_file)
+        assert blob is .Found(_)
+
+        let _ = run_shell_pipe_once("rm -rf '${real_dir}' '${link_dir}'", "/tmp", "", false)
+    }
+}

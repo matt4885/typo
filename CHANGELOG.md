@@ -4,6 +4,12 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-28
+
+### Fixed
+- **Symlinked Git Repository Path Resolution (macOS `/tmp -> /private/tmp` & Symlinked Workspaces) (`pkg/typo/server/git_vc.blood`, `pkg/typo/server/git_vc_tests.blood`)**:
+  - Tracked canonical `repo_root` alongside symlinked `repo_root_alias` on `GitContext`, added slash-boundary prefix matching in `rel_path_in_repo` (keeping hot-path `recompute_cached_buffer_diff` 100% capability-free) plus canonical `Fs.resolve` fallback in `rel_path_in_repo_resolved`, and ensured `diff_file_against_ref` loads repo metadata before computing relative paths — fixing file-scoped Git operations (`C-x v D/B/o/h/b`, status buffer matching, and Git gutter) on macOS `/tmp`/`/var` and symlinked workspaces, and restoring green `macos-arm64` release builds.
+
 ## [0.7.1] - 2026-12-28
 
 ### Changed
