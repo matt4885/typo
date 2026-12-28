@@ -28,23 +28,24 @@ Update every version reference (verify none are missed with `grep -rn "<prev-ver
 4. `CHANGELOG.md` — promote `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, leaving a fresh empty `## [Unreleased]` section at the top.
 5. `README.md` — for minor/major releases (or toolchain version changes), ensure highlights, keybinding cheat sheet, and Blood version requirement match the release, since `.github/workflows/release.yml` packages `README.md` and `CHANGELOG.md` into every release tarball.
 
-## 3. Local Verification & Release Binary Smoke Test
+## 3. Local Verification, Release Binary Smoke Test & Local Install
 
-Run the full validation suite matching `AGENTS.md` and `.github/workflows/release.yml`:
+Run the full validation suite matching `AGENTS.md` and `.github/workflows/release.yml`, then install the verified release binary locally:
 
 ```sh
 blood check
 blood lint typo.core typo.proto typo.std typo.server typo.tui typo custom_typo custom_typo.plugins
 blood test
-blood build typo.main --release -o /tmp/typo-release-smoke
-/tmp/typo-release-smoke --version
-/tmp/typo-release-smoke --health
-rm -f /tmp/typo-release-smoke
+blood build typo.main --release -o ./typo
+./typo --version
+./typo --health
+install -Dm755 ./typo ~/.local/bin/typo
 ```
 
 Confirm:
 - `blood check` succeeds, `blood lint` reports `0 lint findings`, and `blood test` passes 100%.
 - `--version` prints `typo X.Y.Z ...` and `--health` prints `typo X.Y.Z health check`.
+- `~/.local/bin/typo` is updated to the new `X.Y.Z` release binary.
 
 ## 4. Commit Release Preparation
 
