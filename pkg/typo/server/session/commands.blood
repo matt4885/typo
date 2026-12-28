@@ -715,7 +715,9 @@ priv fn dispatch_view_and_motion_command(
     bidx: u64,
     sels: typo.core.Selections,
 ) -> CmdDispatch {
-    let tw = s.buffer_config(bidx).tab_width
+    let eff = s.buffer_config(bidx)
+    let tw = eff.tab_width
+    let visual_wrap = eff.soft_wrap && eff.soft_wrap_visual_lines
     if name == "cursor.match-bracket" {
         run_match_bracket(mut s)
         return .Done
@@ -737,19 +739,35 @@ priv fn dispatch_view_and_motion_command(
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.line-down" {
-        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, 1, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_delta(s, pidx, bidx, sels, 1)
+        } else {
+            typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, 1, tw)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.line-up" {
-        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -1, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_delta(s, pidx, bidx, sels, -1)
+        } else {
+            typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -1, tw)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.line-start" {
-        s.layout.panes[pidx].selections = typo.core.move_line_start(sels, s.buffers[bidx].rope)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_edge(s, pidx, bidx, sels, false)
+        } else {
+            typo.core.move_line_start(sels, s.buffers[bidx].rope)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.line-end" {
-        s.layout.panes[pidx].selections = typo.core.move_line_end(sels, s.buffers[bidx].rope)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_edge(s, pidx, bidx, sels, true)
+        } else {
+            typo.core.move_line_end(sels, s.buffers[bidx].rope)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.word-forward" {
@@ -782,12 +800,20 @@ priv fn dispatch_view_and_motion_command(
         return .CursorMoved
     } else if name == "cursor.page-down" {
         let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
-        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, step, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_delta(s, pidx, bidx, sels, step)
+        } else {
+            typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, step, tw)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.page-up" {
         let step = (if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }).to_i64()
-        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -step, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_delta(s, pidx, bidx, sels, -step)
+        } else {
+            typo.core.move_line_delta_with_tab(sels, s.buffers[bidx].rope, -step, tw)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "cursor.buffer-start" {
@@ -860,25 +886,41 @@ priv fn dispatch_view_and_motion_command(
     } else if name == "selection.extend-line-down" {
         let ext = sels.clone_sels()
         ext.activate_mark_if_inactive()
-        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(ext, s.buffers[bidx].rope, 1, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_delta(s, pidx, bidx, ext, 1)
+        } else {
+            typo.core.move_line_delta_with_tab(ext, s.buffers[bidx].rope, 1, tw)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "selection.extend-line-up" {
         let ext = sels.clone_sels()
         ext.activate_mark_if_inactive()
-        s.layout.panes[pidx].selections = typo.core.move_line_delta_with_tab(ext, s.buffers[bidx].rope, -1, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_delta(s, pidx, bidx, ext, -1)
+        } else {
+            typo.core.move_line_delta_with_tab(ext, s.buffers[bidx].rope, -1, tw)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "selection.extend-line-start" {
         let ext = sels.clone_sels()
         ext.activate_mark_if_inactive()
-        s.layout.panes[pidx].selections = typo.core.move_line_start(ext, s.buffers[bidx].rope)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_edge(s, pidx, bidx, ext, false)
+        } else {
+            typo.core.move_line_start(ext, s.buffers[bidx].rope)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "selection.extend-line-end" {
         let ext = sels.clone_sels()
         ext.activate_mark_if_inactive()
-        s.layout.panes[pidx].selections = typo.core.move_line_end(ext, s.buffers[bidx].rope)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            move_visual_line_edge(s, pidx, bidx, ext, true)
+        } else {
+            typo.core.move_line_end(ext, s.buffers[bidx].rope)
+        }
         s.message = ""
         return .CursorMoved
     } else if name == "selection.extend-word-forward" {
@@ -1631,6 +1673,7 @@ priv fn run_command_single(mut s: Session, name: str) needs { std.sys.Fs } {
         || name == "view.recenter"
         || name == "set.soft-wrap"
         || name == "set.soft-wrap-at-fill-column"
+        || name == "set.soft-wrap-visual-lines"
         || name == "set.line-numbers"
         || name == "set.cursorline"
         || name == "set.indent-guides"

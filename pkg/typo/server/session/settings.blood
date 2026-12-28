@@ -80,6 +80,7 @@ pub enum SettingId {
     StatusFileStats
     SoftWrap
     SoftWrapAtFillColumn
+    SoftWrapVisualLines
     SoftWrapIndicator
     Whitespace
     WhitespaceSpace
@@ -309,6 +310,12 @@ pub fn all_setting_descriptors() -> Vec<SettingDescriptor> {
         title: "Soft wrap at fill column", category: "Appearance", default_display: "off",
         lang_override: true, effect: .EnsureCursorVisible,
         doc: "When soft_wrap is enabled, cap wrap width to fill_column instead of the full pane width.",
+    })
+    out.push(SettingDescriptor {
+        id: .SoftWrapVisualLines, key: "soft_wrap_visual_lines", cmd_name: "set.soft-wrap-visual-lines",
+        title: "Soft wrap visual line motion", status_label: "Visual line motion",
+        category: "Appearance", default_display: "off", lang_override: true,
+        doc: "When soft_wrap is enabled, move Up/Down/Page/Home/End across wrapped visual rows instead of logical lines.",
     })
     out.push(SettingDescriptor {
         id: .SoftWrapIndicator, key: "soft_wrap_indicator",
@@ -653,6 +660,7 @@ pub fn read_setting_value(config: EditorConfig, id: SettingId) -> SettingValue {
         .StatusFileStats => .Bool(config.status_file_stats)
         .SoftWrap => .Bool(config.soft_wrap)
         .SoftWrapAtFillColumn => .Bool(config.soft_wrap_at_fill_column)
+        .SoftWrapVisualLines => .Bool(config.soft_wrap_visual_lines)
         .SoftWrapIndicator => .Str(config.soft_wrap_indicator.clone())
         .Whitespace => .Str(format_whitespace_mode(config.whitespace))
         .WhitespaceSpace => .Str(config.whitespace_space.clone())
@@ -711,6 +719,7 @@ pub fn write_setting_bool(mut config: EditorConfig, id: SettingId, value: bool) 
         .StatusFileStats => { config.status_file_stats = value; true }
         .SoftWrap => { config.soft_wrap = value; true }
         .SoftWrapAtFillColumn => { config.soft_wrap_at_fill_column = value; true }
+        .SoftWrapVisualLines => { config.soft_wrap_visual_lines = value; true }
         .Cursorline => { config.cursorline = value; true }
         .MatchBrackets => { config.match_brackets = value; true }
         .IndentGuides => { config.indent_guides = value; true }
@@ -849,6 +858,7 @@ pub fn read_effective_bool(eff: EffectiveBufferConfig, id: SettingId) -> Option<
     match id {
         .SoftWrap => .Some(eff.soft_wrap)
         .SoftWrapAtFillColumn => .Some(eff.soft_wrap_at_fill_column)
+        .SoftWrapVisualLines => .Some(eff.soft_wrap_visual_lines)
         .IndentGuides => .Some(eff.indent_guides)
         .AutoPairs => .Some(eff.auto_pairs)
         .UseTabs => .Some(eff.use_tabs)
@@ -871,6 +881,7 @@ pub fn write_lang_override_bool(
         .UseTabs => if apply || ov.use_tabs.is_some() { ov.use_tabs = .Some(value); true } else { false }
         .SoftWrap => if apply || ov.soft_wrap.is_some() { ov.soft_wrap = .Some(value); true } else { false }
         .SoftWrapAtFillColumn => if apply || ov.soft_wrap_at_fill_column.is_some() { ov.soft_wrap_at_fill_column = .Some(value); true } else { false }
+        .SoftWrapVisualLines => if apply || ov.soft_wrap_visual_lines.is_some() { ov.soft_wrap_visual_lines = .Some(value); true } else { false }
         .AutoPairs => if apply || ov.auto_pairs.is_some() { ov.auto_pairs = .Some(value); true } else { false }
         .IndentGuides => if apply || ov.indent_guides.is_some() { ov.indent_guides = .Some(value); true } else { false }
         .AutoIndent => if apply || ov.auto_indent.is_some() { ov.auto_indent = .Some(value); true } else { false }

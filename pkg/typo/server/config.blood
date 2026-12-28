@@ -52,6 +52,7 @@ pub struct LanguageOverrideConfig {
     pub use_tabs: Option<bool> = .None
     pub soft_wrap: Option<bool> = .None
     pub soft_wrap_at_fill_column: Option<bool> = .None
+    pub soft_wrap_visual_lines: Option<bool> = .None
     pub fill_column: Option<u64> = .None
     pub ruler_column: Option<u64> = .None
     pub auto_pairs: Option<bool> = .None
@@ -69,6 +70,7 @@ pub struct EffectiveBufferConfig {
     pub use_tabs: bool
     pub soft_wrap: bool
     pub soft_wrap_at_fill_column: bool
+    pub soft_wrap_visual_lines: bool
     pub fill_column: u64
     pub ruler_column: u64
     pub auto_pairs: bool
@@ -106,6 +108,7 @@ pub struct EditorConfig {
     pub diagnostics_gutter: bool = true
     pub soft_wrap: bool = false
     pub soft_wrap_at_fill_column: bool = false
+    pub soft_wrap_visual_lines: bool = false
     pub soft_wrap_indicator: str = "↪ "
     pub whitespace: typo.proto.WhitespaceMode = .None
     pub whitespace_space: str = "·"
@@ -382,6 +385,7 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
         use_tabs: config.use_tabs
         soft_wrap: config.soft_wrap
         soft_wrap_at_fill_column: config.soft_wrap_at_fill_column
+        soft_wrap_visual_lines: config.soft_wrap_visual_lines
         fill_column: config.fill_column
         ruler_column: config.ruler_column
         auto_pairs: config.auto_pairs
@@ -402,6 +406,7 @@ pub fn EditorConfig.effective_for_lang(config: EditorConfig, lang: str) -> Effec
             if ov.use_tabs is .Some(v) { eff.use_tabs = v }
             if ov.soft_wrap is .Some(v) { eff.soft_wrap = v }
             if ov.soft_wrap_at_fill_column is .Some(v) { eff.soft_wrap_at_fill_column = v }
+            if ov.soft_wrap_visual_lines is .Some(v) { eff.soft_wrap_visual_lines = v }
             if ov.fill_column is .Some(v) { eff.fill_column = v }
             if ov.ruler_column is .Some(v) { eff.ruler_column = v }
             if ov.auto_pairs is .Some(v) { eff.auto_pairs = v }
@@ -535,6 +540,8 @@ diagnostics_gutter = true
 # Soft-wrap long lines at the pane width (or cap at fill_column) instead of scrolling horizontally:
 soft_wrap = false
 soft_wrap_at_fill_column = false
+# Move Up/Down/Page/Home/End across wrapped visual rows instead of logical lines when soft_wrap is enabled:
+soft_wrap_visual_lines = false
 # Gutter indicator shown on soft-wrapped continuation rows:
 # soft_wrap_indicator = "↪ "
 # Render visible whitespace markers (· for spaces, → for tabs): "none" | "trailing" | "all"

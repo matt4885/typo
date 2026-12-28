@@ -906,6 +906,139 @@ test "soft_wrap_at_fill_column caps wrapped width to fill_column (and works per-
     }
 }
 
+test "soft_wrap_visual_lines moves Up/Down/Home/End/Shift+Down across wrapped visual rows (with sticky_col, hard breaks, & per-language override)" {
+    assert !EditorConfig.default_config().soft_wrap_visual_lines
+    assert default_config_template().contains("soft_wrap_visual_lines = false")
+
+    let cfg_lang = parse_config_toml("[editor]\nsoft_wrap = false\n[languages.markdown]\nsoft_wrap = true\nsoft_wrap_visual_lines = true\n")?
+    assert !cfg_lang.soft_wrap_visual_lines
+    assert cfg_lang.effective_for_lang("markdown").soft_wrap_visual_lines
+    assert !cfg_lang.effective_for_lang("rust").soft_wrap_visual_lines
+
+    let cfg = parse_config_toml("[editor]\nsoft_wrap = true\nsoft_wrap_visual_lines = true\n")?
+    assert cfg.soft_wrap_visual_lines
+
+    provide { std.sys.MemFs } {
+        // Line 0 (len 30): "alpha beta gamma delta epsilon"
+        // Line 1 (len 5):  "short"
+        // Line 2 (len 20): "0123456789abcdefghij" (unbroken token -> hard mid-word wrap)
+        let body = "alpha beta gamma delta epsilon\nshort\n0123456789abcdefghij\n"
+        std.sys.write_text("visual_wrap.txt", body)?
+
+        let s = Session.new_with_config(move cfg)
+        // cols=20 -> gutter = 4 digits + 1 space + 1 git = 6 -> wrap_cols = 14
+        // Line 0 wraps into: "alpha beta" (0..10, next 11), "gamma delta" (11..22, next 23), "epsilon" (23..30)
+        // Line 2 wraps into: "0123456789abcd" (0..14, next 14), "efghij" (14..20)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 20, rows: 14 })
+        s.open_file("visual_wrap.txt")?
+
+        let bidx = s.active_buffer_index()
+        // Move right 3 chars to col 3 ('h' in "alpha beta")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+        assert s.layout.panes[0].selections.primary_sel().head == 3
+
+        // C-n walks through each visual row of Line 0, then Line 1, then both visual rows of Line 2
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let h1 = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.byte_to_line(h1) ?? 99) == 0
+        assert (s.buffers[bidx].rope.slice(h1, h1 + 1) ?? "") == "m" // "gamma delta"[3]
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let h2 = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.byte_to_line(h2) ?? 99) == 0
+        assert (s.buffers[bidx].rope.slice(h2, h2 + 1) ?? "") == "i" // "epsilon"[3]
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let h3 = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.byte_to_line(h3) ?? 99) == 1
+        assert (s.buffers[bidx].rope.slice(h3, h3 + 1) ?? "") == "r" // "short"[3]
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let h4 = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.byte_to_line(h4) ?? 99) == 2
+        assert (s.buffers[bidx].rope.slice(h4, h4 + 1) ?? "") == "3" // "0123456789abcd"[3]
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let h5 = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.byte_to_line(h5) ?? 99) == 2
+        assert (s.buffers[bidx].rope.slice(h5, h5 + 1) ?? "") == "h" // "efghij"[3]
+
+        // C-p walks back up through every visual row cleanly back to byte 3
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        assert s.layout.panes[0].selections.primary_sel().head == h4
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        assert s.layout.panes[0].selections.primary_sel().head == h3
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        assert s.layout.panes[0].selections.primary_sel().head == h2
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        assert s.layout.panes[0].selections.primary_sel().head == h1
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        assert s.layout.panes[0].selections.primary_sel().head == 3
+
+        // Visual Home (C-a) / End (C-e) operate on the current wrapped row
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n"))) // onto "gamma delta"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("a")))
+        let row1_start = s.layout.panes[0].selections.primary_sel().head
+        assert row1_start == 11
+        assert (s.buffers[bidx].rope.slice(row1_start, row1_start + 5) ?? "") == "gamma"
+
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let row1_end = s.layout.panes[0].selections.primary_sel().head
+        assert row1_end == 22 // trailing break space of "gamma delta" (still on row 1, not EOL 30)
+
+        // sticky_col preserves visual column across shorter rows ("epsilon" & "short") onto Line 2
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("a")))
+        let k: u64 = 0
+        while k < 9 {
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("f")))
+            k = k + 1
+        }
+        // Now at visual col 9 on "gamma delta" ('t')
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n"))) // "epsilon" (clamps)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n"))) // "short" (clamps)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n"))) // "0123456789abcd" -> col 9 ('9')
+        let h_sticky = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.byte_to_line(h_sticky) ?? 99) == 2
+        assert (s.buffers[bidx].rope.slice(h_sticky, h_sticky + 1) ?? "") == "9"
+
+        // Hard mid-word wrap: C-e on row 0 stays on row 0 ('d'), C-n enters row 1, C-p returns to row 0
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        let hard_end = s.layout.panes[0].selections.primary_sel().head
+        assert (s.buffers[bidx].rope.slice(hard_end, hard_end + 1) ?? "") == "d"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        let hard_row1 = s.layout.panes[0].selections.primary_sel().head
+        assert hard_row1 > hard_end
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
+        assert s.layout.panes[0].selections.primary_sel().head == hard_end
+
+        // Shift+Down extends selection across visual rows of Line 0
+        s.layout.panes[0].selections = typo.core.Selections.single(2)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent { code: .Down, mods: typo.core.KeyMods { shift: true } }))
+        let ext_sel = s.layout.panes[0].selections.primary_sel()
+        assert ext_sel.active
+        assert ext_sel.anchor == 2
+        assert (s.buffers[bidx].rope.byte_to_line(ext_sel.head) ?? 99) == 0
+        assert ext_sel.head > 10
+
+        // Toggle off via M-x set.soft-wrap-visual-lines -> restores logical line movement & updates fingerprint
+        let fp0 = s.shared_fingerprint()
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s, "set.soft-wrap-visual-lines")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert !s.config.soft_wrap_visual_lines
+        assert s.shared_fingerprint() != fp0
+
+        s.layout.panes[0].selections = typo.core.Selections.single(3)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+        assert (s.buffers[bidx].rope.byte_to_line(s.layout.panes[0].selections.primary_sel().head) ?? 99) == 1
+        s.layout.panes[0].selections = typo.core.Selections.single(3)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
+        assert s.layout.panes[0].selections.primary_sel().head == 30
+    }
+}
+
 test "soft_wrap_indicator and whitespace_chars (flat and [editor.whitespace_chars]) customize glyphs" {
     let toml_text = r#"
 [editor]
