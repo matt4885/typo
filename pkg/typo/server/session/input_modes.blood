@@ -266,7 +266,9 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
         let can_split = match s.ui.picker {
             .Some(p) => p.kind == .FindFile || p.kind == .RecentFiles || p.kind == .ProjectFiles || p.kind == .ProjectGrep
                 || p.kind == .Buffers || p.kind == .BufferOccur || p.kind == .GitStatus
-                || p.kind == .GitLog || p.kind == .Diagnostics || p.kind == .Locations || p.kind == .Symbols
+                || p.kind == .GitLog || p.kind == .GitFileLog
+                || p.kind == .GitRefFileDiff || p.kind == .GitRefFiles || p.kind == .GitRefShowFile
+                || p.kind == .Diagnostics || p.kind == .Locations || p.kind == .Symbols
             .None => false
         }
         if can_split {
@@ -278,7 +280,9 @@ priv fn handle_picker_key(mut s: Session, key: typo.core.KeyEvent) needs { std.s
         let can_split = match s.ui.picker {
             .Some(p) => p.kind == .FindFile || p.kind == .RecentFiles || p.kind == .ProjectFiles || p.kind == .ProjectGrep
                 || p.kind == .Buffers || p.kind == .BufferOccur || p.kind == .GitStatus
-                || p.kind == .GitLog || p.kind == .Diagnostics || p.kind == .Locations || p.kind == .Symbols
+                || p.kind == .GitLog || p.kind == .GitFileLog
+                || p.kind == .GitRefFileDiff || p.kind == .GitRefFiles || p.kind == .GitRefShowFile
+                || p.kind == .Diagnostics || p.kind == .Locations || p.kind == .Symbols
             .None => false
         }
         if can_split {

@@ -64,6 +64,12 @@ pub enum PickerKind {
     Languages
     GitStatus
     GitLog
+    GitFileLog
+    GitRefFileDiff
+    GitRefCompare
+    GitRefCompareDirect
+    GitRefFiles
+    GitRefShowFile
     Diagnostics
     Locations
     Symbols
@@ -93,6 +99,17 @@ pub enum PickerTarget {
     Setting(str)
     UndoNode { buffer_id: typo.core.BufferId, node_id: u64 }
     GitCommit { oid: str, summary: str }
+    GitFileCommit { oid: str, file_path: str, summary: str }
+    GitRef { ref_spec: str, file_path: str }
+    GitRefFile {
+        ref_label: str
+        path: str
+        delta: str
+        old_mode: u32
+        new_mode: u32
+        old_oid: Option<str>
+        new_oid: Option<str>
+    }
     ProjectDir(str)
     WorkspaceReplaceAll
     WorkspaceReplaceFile(u64)
@@ -130,6 +147,7 @@ pub struct PickerState {
     pub open_in_split: Option<typo.core.SplitAxis> = .None
     pub browse_dir: str = ""
     pub home_dir: str = ""
+    pub git_file_path: str = ""
     pub cached_preview_path: str = ""
     pub cached_preview_text: Option<str> = .None
 }
@@ -819,6 +837,50 @@ pub fn build_picker_overlay(
                     if p.cached_preview_path == "commit:${oid}" {
                         match p.cached_preview_text {
                             .Some(patch_text) => .Some(build_text_preview("${cand.label}.diff", patch_text, 1, vis, tab_width))
+                            .None => .None
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                PickerTarget.GitFileCommit { oid, file_path, summary: _ } => {
+                    if p.cached_preview_path == "file-commit:${oid}:${file_path}" {
+                        match p.cached_preview_text {
+                            .Some(patch_text) => .Some(build_text_preview("${cand.label}.diff", patch_text, 1, vis, tab_width))
+                            .None => .None
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                PickerTarget.GitRef { ref_spec, file_path } => {
+                    let key_prefix = match p.kind {
+                        PickerKind.GitRefFileDiff => "ref-file-diff"
+                        PickerKind.GitRefCompare => "ref-compare-mb"
+                        PickerKind.GitRefCompareDirect => "ref-compare-dir"
+                        PickerKind.GitRefShowFile => "ref-show-file"
+                        _ => "ref"
+                    }
+                    if p.cached_preview_path == "${key_prefix}:${ref_spec}:${file_path}" {
+                        match p.cached_preview_text {
+                            .Some(preview_body) => {
+                                let preview_title = match p.kind {
+                                    PickerKind.GitRefFileDiff => "${file_path} vs ${ref_spec}.diff"
+                                    PickerKind.GitRefShowFile => "${ref_spec}:${file_path}"
+                                    _ => "${ref_spec} — compare"
+                                }
+                                .Some(build_text_preview(preview_title, preview_body, 1, vis, tab_width))
+                            }
+                            .None => .None
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                PickerTarget.GitRefFile { ref_label, path, delta: _, old_mode: _, new_mode: _, old_oid: _, new_oid: _ } => {
+                    if p.cached_preview_path == "ref-file-patch:${ref_label}:${path}" {
+                        match p.cached_preview_text {
+                            .Some(patch_text) => .Some(build_text_preview("${path} (${ref_label}).diff", patch_text, 1, vis, tab_width))
                             .None => .None
                         }
                     } else {

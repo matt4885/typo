@@ -146,6 +146,56 @@ priv fn merge_external_active_buffer(mut s: Session) needs { std.sys.Fs } {
     }
 }
 
+priv fn open_or_replace_readonly_buffer(
+    mut s: Session,
+    buf_name: str,
+    content: str,
+    lang_override: Option<str>,
+    split_opt: Option<typo.core.SplitAxis>,
+) {
+    if split_opt is .Some(axis) {
+        let _ = s.layout.split_active(axis)
+        sync_pane_dimensions(mut s)
+    }
+    let existing_idx: Option<u64> = for i: u64 in 0..s.buffers.len() {
+        if s.buffers[i].name == buf_name {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let target_id = match existing_idx {
+        .Some(idx) => {
+            let bid = s.buffers[idx].id
+            let next_rev = typo.core.Revision.next(s.buffers[idx].rev)
+            let fresh = typo.core.Buffer.new_readonly(bid, buf_name, content)
+            fresh.rev = next_rev
+            fresh.language_override = match lang_override {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+            s.buffers[idx] = move fresh
+            bid
+        }
+        .None => {
+            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
+            s.next_buffer_id = s.next_buffer_id + 1
+            let fresh = typo.core.Buffer.new_readonly(new_id, buf_name, content)
+            fresh.language_override = match lang_override {
+                .Some(v) => .Some(v.clone())
+                .None => .None
+            }
+            s.buffers.push(move fresh)
+            new_id
+        }
+    }
+    switch_active_pane_to_buffer(mut s, target_id)
+    let pidx = s.layout.active_index()
+    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
+    s.layout.panes[pidx].scroll_line = 0
+    sync_pane_dimensions(mut s)
+}
+
 priv fn open_git_buffer_diff(mut s: Session) needs { std.sys.Fs } {
     let bidx = s.active_buffer_index()
     let path = match s.buffers[bidx].path {
@@ -165,36 +215,38 @@ priv fn open_git_buffer_diff(mut s: Session) needs { std.sys.Fs } {
     let cur_bytes = std.bytes.of_str(s.buffers[bidx].rope.to_str())
     let diff_text = format_buffer_unified_diff(path, base.view_of(), cur_bytes.view_of())
     let diff_name = "*diff: ${path}*"
+    open_or_replace_readonly_buffer(mut s, diff_name, diff_text, .None, .None)
+    s.message = "Diff vs HEAD: ${path}"
+}
 
-    let existing_idx: Option<u64> = for i: u64 in 0..s.buffers.len() {
-        if s.buffers[i].name == diff_name {
-            break .Some(i)
-        }
-    } else {
-        .None
+priv fn open_git_staged_diff(mut s: Session) needs { std.sys.Fs } {
+    s.git_ctx.ensure_loaded(s.workspace_root)
+    if s.git_ctx.repo_root.is_empty() {
+        s.message = "Not inside a Git repository"
+        return
     }
-    let target_id = match existing_idx {
-        .Some(idx) => {
-            let bid = s.buffers[idx].id
-            let next_rev = typo.core.Revision.next(s.buffers[idx].rev)
-            let fresh = typo.core.Buffer.new_readonly(bid, diff_name, diff_text)
-            fresh.rev = next_rev
-            s.buffers[idx] = move fresh
-            bid
+    let bidx = s.active_buffer_index()
+    let file_path_opt: Option<str> = match s.buffers[bidx].path {
+        .Some(p) => .Some(p.clone())
+        .None => .None
+    }
+    if file_path_opt is .Some(fp) {
+        if s.git_ctx.format_staged_diff(s.workspace_root, .Some(fp.clone()), 262144) is .Some(file_patch) {
+            let diff_name = "*diff-staged: ${fp}*.diff"
+            open_or_replace_readonly_buffer(mut s, diff_name, file_patch, .None, .None)
+            s.message = "Staged diff (HEAD -> index): ${fp}"
+            return
+        }
+    }
+    match s.git_ctx.format_staged_diff(s.workspace_root, .None, 262144) {
+        .Some(repo_patch) => {
+            open_or_replace_readonly_buffer(mut s, "*diff-staged*.diff", repo_patch, .None, .None)
+            s.message = "Staged diff (HEAD -> index): all staged files"
         }
         .None => {
-            let new_id = typo.core.BufferId { raw: s.next_buffer_id }
-            s.next_buffer_id = s.next_buffer_id + 1
-            s.buffers.push(typo.core.Buffer.new_readonly(new_id, diff_name, diff_text))
-            new_id
+            s.message = "No staged changes in index"
         }
     }
-    switch_active_pane_to_buffer(mut s, target_id)
-    let pidx = s.layout.active_index()
-    s.layout.panes[pidx].selections = typo.core.Selections.single(0)
-    s.layout.panes[pidx].scroll_line = 0
-    sync_pane_dimensions(mut s)
-    s.message = "Diff vs HEAD: ${path}"
 }
 
 priv fn jump_git_hunk(mut s: Session, forward: bool) needs { std.sys.Fs } {

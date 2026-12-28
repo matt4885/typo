@@ -681,7 +681,7 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
     for t in s.terminals {
         acc = acc + t.term_id * 17 + t.vt.generation() * 43 + (if t.running { 7 } else { 0 }) + (if t.line_mode { 29 } else { 0 })
     }
-    acc ^ hash_str_seeded(1u64, s.workspace_root) ^ hash_str_seeded(2u64, s.git_ctx.branch)
+    acc ^ hash_str_seeded(1u64, s.workspace_root) ^ hash_str_seeded(2u64, s.git_ctx.branch) ^ (s.git_ctx.ahead * 131071) ^ (s.git_ctx.behind * 524287)
 }
 
 /// Re-validate all panes in the currently active client view after another client edited or

@@ -254,3 +254,202 @@ test "Async WorkspaceReplace queues non-blocking BuildWorkspaceReplace and popul
         }
     }
 }
+
+test "Pure-Blood Git read suite: diverged 3-dot merge-base vs 2-dot direct, staged/unstaged split, C-x v B/c/o/D/h, and ahead/behind" {
+    provide { std.sys.Host } {
+        let stamp = std.sys.Clock.now()
+        let repo_dir = "/tmp/typo_git_suite_${stamp}"
+        std.sys.Fs.make_dir_all(repo_dir)?
+
+        let setup_script = """
+set -e
+git init -b main
+git config user.name "Typo Tester"
+git config user.email "tester@example.com"
+printf 'base line 1\nbase line 2\n' > shared.blood
+printf 'main base\n' > main_only.txt
+git add shared.blood main_only.txt
+git commit -m "initial commit"
+git tag v0.1.0
+
+# Create feat branch off merge-base B
+git checkout -b feat
+printf 'base line 1\nfeat modified line 2\n' > shared.blood
+printf 'feature file\n' > feat_only.blood
+git add shared.blood feat_only.blood
+git commit -m "feat: add feature file and update shared"
+
+# Advance main with an unrelated commit C
+git checkout main
+printf 'main updated\n' > main_only.txt
+git add main_only.txt
+git commit -m "main: update main_only"
+
+# Switch back to feat and track local main so ahead=1, behind=1
+git checkout feat
+git config branch.feat.remote .
+git config branch.feat.merge refs/heads/main
+
+# Create staged + unstaged edits on shared.blood
+printf 'base line 1\nstaged line 2\n' > shared.blood
+git add shared.blood
+printf 'base line 1\nstaged line 2\nunstaged line 3\n' > shared.blood
+"""
+        let setup_res = run_shell_pipe_once(setup_script, repo_dir, "", false)
+        assert setup_res is .Ok(_)
+
+        let s = Session.new()
+        s.workspace_root = repo_dir.clone()
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 24 })
+        s.git_ctx.refresh(repo_dir)
+
+        // 1. Ahead/behind computed natively against configured local tracking ref (feat vs main -> ↑1 ↓1)
+        assert s.git_ctx.branch == "feat"
+        assert s.git_ctx.ahead == 1
+        assert s.git_ctx.behind == 1
+        assert s.git_ctx.status_branch_label() == "feat ↑1 ↓1"
+        assert s.snapshot().status.git_branch == "feat ↑1 ↓1"
+
+        // 2. Ref listing discovers local branches + tags with current branch first
+        let refs = s.git_ctx.list_refs(repo_dir)
+        assert refs.len() >= 3
+        assert refs[0].short_name == "feat"
+        assert refs[0].is_current
+        let saw_main = false
+        let saw_tag = false
+        for r in refs {
+            if r.short_name == "main" && r.kind == "branch" { saw_main = true }
+            if r.short_name == "v0.1.0" && r.kind == "tag" { saw_tag = true }
+        }
+        assert saw_main
+        assert saw_tag
+
+        // 3. 3-dot merge-base compare vs main excludes main_only.txt, while 2-dot direct includes it!
+        match s.git_ctx.compare_against_ref(repo_dir, "main", true) {
+            .Some(mb_cmp) => {
+                assert mb_cmp.range_label.contains("main...HEAD")
+                assert mb_cmp.files.len() == 2
+                let has_main_only = for f in mb_cmp.files {
+                    if f.path == "main_only.txt" { break true }
+                } else { false }
+                assert !has_main_only
+            }
+            .None => assert false
+        }
+        match s.git_ctx.compare_against_ref(repo_dir, "main", false) {
+            .Some(dir_cmp) => {
+                assert dir_cmp.range_label.contains("main..HEAD")
+                assert dir_cmp.files.len() == 3
+                let has_main_only = for f in dir_cmp.files {
+                    if f.path == "main_only.txt" { break true }
+                } else { false }
+                assert has_main_only
+            }
+            .None => assert false
+        }
+
+        // 4. Staged + unstaged separation in git.status (C-x v s)
+        let shared_path = std.path.join(repo_dir, "shared.blood")
+        s.open_file(shared_path)?
+        let changed = s.git_ctx.list_changed_files(repo_dir, s.buffers)
+        assert changed.len() == 1
+        assert changed[0].state_detail == "staged + unstaged"
+        assert changed[0].unified_diff.contains("=== Staged (HEAD -> Index) ===")
+        assert changed[0].unified_diff.contains("=== Unstaged (Index -> Worktree) ===")
+        assert changed[0].unified_diff.contains("+staged line 2")
+        assert changed[0].unified_diff.contains("+unstaged line 3")
+
+        // 5. Staged diff command (C-x v D) shows ONLY staged change (HEAD -> Index), not unstaged line 3
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("D")))
+        let staged_text = s.buffers[s.active_buffer_index()].rope.to_str()
+        assert s.buffers[s.active_buffer_index()].name.starts_with("*diff-staged:")
+        assert staged_text.contains("+staged line 2")
+        assert !staged_text.contains("+unstaged line 3")
+
+        // Switch back to shared.blood for file-scoped ref commands
+        s.open_file(shared_path)?
+
+        // 6. C-x v B (git.diff-branch): diff active file against `main`
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("B")))
+        ws_type(mut s, "main")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].name.starts_with("*diff (main):")
+        let vs_main_diff = s.buffers[s.active_buffer_index()].rope.to_str()
+        assert vs_main_diff.contains("-base line 2")
+        assert vs_main_diff.contains("+staged line 2")
+        assert vs_main_diff.contains("+unstaged line 3")
+
+        // 7. C-x v o (git.show-at-ref): open shared.blood at tag `v0.1.0` with Blood syntax override
+        s.open_file(shared_path)?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("o")))
+        ws_type(mut s, "v0.1.0")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let at_ref_buf = s.buffers[s.active_buffer_index()]
+        assert at_ref_buf.read_only
+        assert at_ref_buf.name.contains("@v0.1.0*")
+        assert at_ref_buf.language_override == .Some("blood")
+        assert at_ref_buf.rope.to_str() == "base line 1\nbase line 2\n"
+
+        // 8. C-x v c (git.compare-branch): two-step picker (main -> changed files -> read-only .diff buffer)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("c")))
+        ws_type(mut s, "main")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        // Step 2 picker should now be open listing feat's 2 changed files
+        match s.snapshot().picker {
+            .Some(ov) => {
+                assert ov.title.contains("main...HEAD")
+                assert ov.total_count == 2
+                assert ov.preview.is_some()
+            }
+            .None => assert false
+        }
+        // Confirm first changed file -> opens read-only .diff buffer
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].read_only
+        assert s.buffers[s.active_buffer_index()].name.ends_with("*.diff")
+        assert s.buffers[s.active_buffer_index()].rope.to_str().contains("diff --git")
+
+        // 9. C-x v h (git.file-log): feat_only.blood has exactly 1 touching commit (skipping initial commit!)
+        let feat_path = std.path.join(repo_dir, "feat_only.blood")
+        s.open_file(feat_path)?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("h")))
+        match s.snapshot().picker {
+            .Some(ov) => {
+                assert ov.title.contains("Git File History:")
+                assert ov.total_count == 1
+                assert ov.preview.is_some()
+            }
+            .None => assert false
+        }
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].read_only
+        assert s.buffers[s.active_buffer_index()].rope.to_str().contains("File:   feat_only.blood")
+        assert s.buffers[s.active_buffer_index()].rope.to_str().contains("+feature file")
+
+        // 10. Arbitrary rev typing fallback (HEAD~1) + missing/invalid rev checks
+        assert s.git_ctx.lookup_blob_at_ref(repo_dir, "v0.1.0", "feat_only.blood") is .MissingAtRef
+        assert s.git_ctx.lookup_blob_at_ref(repo_dir, "definitely_not_a_ref", "shared.blood") is .InvalidRef
+
+        s.open_file(shared_path)?
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("v")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("B")))
+        ws_type(mut s, "HEAD~1")
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.buffers[s.active_buffer_index()].name.starts_with("*diff (HEAD~1):")
+        assert s.buffers[s.active_buffer_index()].rope.to_str().contains("-base line 2")
+
+        // Cleanup temp repo
+        let _ = run_shell_pipe_once("rm -rf '${repo_dir}'", "/tmp", "", false)
+    }
+}

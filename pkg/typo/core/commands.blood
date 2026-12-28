@@ -96,15 +96,21 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     out.push(CommandInfo { name: "term.kill", title: "Kill terminal process", doc: "Terminate the active integrated terminal's shell process", category: "Terminal" })
 
     // Version Control (Git)
-    out.push(CommandInfo { name: "git.status", title: "Git changed files", doc: "Browse modified/untracked files with live unified diff preview", category: "Git" })
+    out.push(CommandInfo { name: "git.status", title: "Git changed files", doc: "Browse staged, unstaged, untracked, and conflicted files with live unified diff preview", category: "Git" })
     out.push(CommandInfo { name: "git.diff", title: "Git buffer diff", doc: "Open a syntax-highlighted unified diff of the active buffer against HEAD", category: "Git" })
+    out.push(CommandInfo { name: "git.diff-staged", title: "Git staged diff", doc: "Open a syntax-highlighted unified diff of staged changes (HEAD vs index)", category: "Git" })
+    out.push(CommandInfo { name: "git.diff-branch", title: "Git diff file vs branch/ref", doc: "Pick any branch, remote, tag, or revision to diff the active buffer against", category: "Git" })
+    out.push(CommandInfo { name: "git.compare-branch", title: "Git compare branch (merge-base)", doc: "Pick a branch, remote, or tag to browse all changed files since merge-base (3-dot PR diff)", category: "Git" })
+    out.push(CommandInfo { name: "git.compare-branch-direct", title: "Git compare branch (direct 2-dot)", doc: "Pick a branch, remote, or tag to browse direct tree-to-tree differences against HEAD", category: "Git" })
+    out.push(CommandInfo { name: "git.show-at-ref", title: "Git open file at branch/ref", doc: "Pick any branch, remote, tag, or revision to view the active file at that snapshot", category: "Git" })
     out.push(CommandInfo { name: "git.log", title: "Git commit log", doc: "Browse recent Git commits with live unified patch previews", category: "Git" })
+    out.push(CommandInfo { name: "git.file-log", title: "Git file history", doc: "Browse recent commits touching the active file with live single-file patch previews", category: "Git" })
     out.push(CommandInfo { name: "git.blame", title: "Git blame line", doc: "Show native Git commit blame details for the line under cursor", category: "Git" })
     out.push(CommandInfo { name: "git.preview-hunk", title: "Preview Git hunk", doc: "Display a floating unified diff preview of the Git hunk under cursor", category: "Git" })
     out.push(CommandInfo { name: "git.revert-hunk", title: "Revert Git hunk", doc: "Restore only the Git hunk under cursor back to HEAD as a single undoable edit", category: "Git" })
     out.push(CommandInfo { name: "git.next-hunk", title: "Next Git hunk", doc: "Jump cursor to the next changed Git hunk in the buffer", category: "Git" })
     out.push(CommandInfo { name: "git.prev-hunk", title: "Previous Git hunk", doc: "Jump cursor to the previous changed Git hunk in the buffer", category: "Git" })
-    out.push(CommandInfo { name: "git.refresh", title: "Refresh Git status", doc: "Reload Git branch and HEAD baselines from repository", category: "Git" })
+    out.push(CommandInfo { name: "git.refresh", title: "Refresh Git status", doc: "Reload Git branch, ahead/behind counts, and HEAD baselines from repository", category: "Git" })
 
     // Buffers
     out.push(CommandInfo { name: "buffer.switch", title: "Switch buffer", doc: "Fuzzy-switch open buffers with live preview", category: "Buffer" })

@@ -60,6 +60,12 @@ priv fn is_repeatable_picker_kind(kind: PickerKind) -> bool {
         || kind == .Symbols
         || kind == .GitStatus
         || kind == .GitLog
+        || kind == .GitFileLog
+        || kind == .GitRefFileDiff
+        || kind == .GitRefCompare
+        || kind == .GitRefCompareDirect
+        || kind == .GitRefFiles
+        || kind == .GitRefShowFile
         || kind == .Buffers
         || kind == .Projects
         || kind == .Registers
@@ -83,6 +89,24 @@ priv fn clone_picker_target(t: PickerTarget) -> PickerTarget {
         PickerTarget.Setting(sk) => PickerTarget.Setting(sk.clone())
         PickerTarget.UndoNode { buffer_id, node_id } => PickerTarget.UndoNode { buffer_id: buffer_id, node_id: node_id }
         PickerTarget.GitCommit { oid, summary } => PickerTarget.GitCommit { oid: oid.clone(), summary: summary.clone() }
+        PickerTarget.GitFileCommit { oid, file_path, summary } => PickerTarget.GitFileCommit {
+            oid: oid.clone()
+            file_path: file_path.clone()
+            summary: summary.clone()
+        }
+        PickerTarget.GitRef { ref_spec, file_path } => PickerTarget.GitRef {
+            ref_spec: ref_spec.clone()
+            file_path: file_path.clone()
+        }
+        PickerTarget.GitRefFile { ref_label, path, delta, old_mode, new_mode, old_oid, new_oid } => PickerTarget.GitRefFile {
+            ref_label: ref_label.clone()
+            path: path.clone()
+            delta: delta.clone()
+            old_mode: old_mode
+            new_mode: new_mode
+            old_oid: match old_oid { .Some(v) => .Some(v.clone()), .None => .None }
+            new_oid: match new_oid { .Some(v) => .Some(v.clone()), .None => .None }
+        }
         PickerTarget.ProjectDir(d) => PickerTarget.ProjectDir(d.clone())
         PickerTarget.WorkspaceReplaceAll => PickerTarget.WorkspaceReplaceAll
         PickerTarget.WorkspaceReplaceFile(i) => PickerTarget.WorkspaceReplaceFile(i)
@@ -124,6 +148,7 @@ priv fn clone_picker_state_for_repeat(p: PickerState) -> PickerState {
         open_in_split: .None
         browse_dir: p.browse_dir.clone()
         home_dir: p.home_dir.clone()
+        git_file_path: p.git_file_path.clone()
     }
 }
 
@@ -754,6 +779,237 @@ priv fn open_git_log_picker(mut s: Session) needs { std.sys.Fs } {
     refresh_picker_disk_preview(mut s)
 }
 
+priv fn open_git_file_log_picker(mut s: Session) needs { std.sys.Fs } {
+    let bidx = s.active_buffer_index()
+    let path = match s.buffers[bidx].path {
+        .Some(p) => p.clone()
+        .None => {
+            s.message = "Git file history requires a file-backed buffer"
+            return
+        }
+    }
+    let commits = s.git_ctx.list_file_commits(s.workspace_root, path, 60)
+    if commits.is_empty() {
+        s.message = if s.git_ctx.repo_root.is_empty() {
+            "Not inside a Git repository"
+        } else {
+            "No Git commits found for ${path}"
+        }
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    for c in move commits {
+        cands.push(PickerCandidate {
+            label: "${c.short_oid}  ${c.summary}"
+            badge: c.author_name.clone()
+            search_text: "${c.short_oid} ${c.summary} ${c.author_name}"
+            target: PickerTarget.GitFileCommit {
+                oid: move c.full_oid
+                file_path: path.clone()
+                summary: move c.summary
+            }
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .GitFileLog
+        title: "Git File History: ${path} — C-x v h"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+        git_file_path: move path
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+priv fn open_git_ref_picker(mut s: Session, kind: PickerKind) needs { std.sys.Fs } {
+    let file_path = if kind == .GitRefFileDiff || kind == .GitRefShowFile {
+        let bidx = s.active_buffer_index()
+        match s.buffers[bidx].path {
+            .Some(p) => p.clone()
+            .None => {
+                s.message = "Active buffer has no file path"
+                return
+            }
+        }
+    } else {
+        ""
+    }
+    let refs = s.git_ctx.list_refs(s.workspace_root)
+    if refs.is_empty() {
+        s.message = if s.git_ctx.repo_root.is_empty() {
+            "Not inside a Git repository"
+        } else {
+            "No Git branches, remotes, or tags found"
+        }
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    for r in move refs {
+        let badge = if r.is_current { "current" } else { r.kind.clone() }
+        let detail = if r.summary.is_empty() {
+            r.short_oid.clone()
+        } else {
+            "${r.short_oid}  ${r.summary}"
+        }
+        cands.push(PickerCandidate {
+            label: r.short_name.clone()
+            detail: move detail
+            badge: move badge
+            search_text: "${r.short_name} ${r.kind} ${r.short_oid} ${r.summary}"
+            target: PickerTarget.GitRef {
+                ref_spec: move r.short_name
+                file_path: file_path.clone()
+            }
+            preview_text: .None
+        })
+    }
+    let title = match kind {
+        PickerKind.GitRefFileDiff => "Diff ${file_path} vs Ref (or type rev like HEAD~1) — C-x v B"
+        PickerKind.GitRefCompare => "Compare Branch vs Ref (merge-base 3-dot) — C-x v c"
+        PickerKind.GitRefCompareDirect => "Compare Branch vs Ref (direct 2-dot)"
+        PickerKind.GitRefShowFile => "Open ${file_path} at Ref (or type rev) — C-x v o"
+        _ => "Git Refs"
+    }
+    let p = PickerState {
+        kind: kind
+        title: move title
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+        git_file_path: move file_path
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+priv fn open_git_ref_files_picker(mut s: Session, ref_spec: str, use_merge_base: bool) needs { std.sys.Fs } {
+    let cmp = match s.git_ctx.compare_against_ref(s.workspace_root, ref_spec, use_merge_base) {
+        .Some(c) => c
+        .None => {
+            s.message = "Unknown Git revision: ${ref_spec}"
+            return
+        }
+    }
+    if cmp.files.is_empty() {
+        s.message = "No differences in ${cmp.range_label}"
+        return
+    }
+    let cands: Vec<PickerCandidate> = []
+    let range_label = cmp.range_label.clone()
+    for f in move cmp.files {
+        let detail = if f.delta == "A" {
+            "added"
+        } else if f.delta == "D" {
+            "deleted"
+        } else if f.delta == "T" {
+            "type changed"
+        } else {
+            "modified"
+        }
+        cands.push(PickerCandidate {
+            label: f.path.clone()
+            detail: move detail
+            badge: f.delta.clone()
+            search_text: "${f.delta} ${f.path}"
+            target: PickerTarget.GitRefFile {
+                ref_label: range_label.clone()
+                path: move f.path
+                delta: move f.delta
+                old_mode: f.old_mode
+                new_mode: f.new_mode
+                old_oid: move f.old_oid
+                new_oid: move f.new_oid
+            }
+            preview_text: .None
+        })
+    }
+    let p = PickerState {
+        kind: .GitRefFiles
+        title: "Git Diff: ${range_label} (${cands.len()} file(s) · Ret diff)"
+        query: ""
+        candidates: move cands
+        filtered: []
+        selected: 0
+        scroll_offset: 0
+    }
+    p.refilter()
+    s.ui.picker = .Some(move p)
+    refresh_picker_disk_preview(mut s)
+}
+
+priv fn active_or_disk_bytes_for(s: Session, file_path: str) -> Vec<u8> needs { std.sys.Fs } {
+    for b in s.buffers {
+        if b.path is .Some(bp) {
+            if bp == file_path {
+                return std.bytes.of_str(b.rope.to_str())
+            }
+        }
+    }
+    std.sys.Fs.read(file_path) ?? []
+}
+
+priv fn confirm_git_ref_action(
+    mut s: Session,
+    kind: PickerKind,
+    ref_spec: str,
+    file_path: str,
+    eff_split: Option<typo.core.SplitAxis>,
+) needs { std.sys.Fs } {
+    if kind == .GitRefFileDiff {
+        let cur_bytes = active_or_disk_bytes_for(s, file_path)
+        match s.git_ctx.diff_file_against_ref(s.workspace_root, ref_spec, file_path, cur_bytes.view_of()) {
+            .Some(diff_text) => {
+                let buf_name = "*diff (${ref_spec}): ${file_path}*.diff"
+                open_or_replace_readonly_buffer(mut s, buf_name, diff_text, .None, eff_split)
+                s.message = "Diff vs ${ref_spec}: ${file_path}"
+            }
+            .None => {
+                s.message = "Unknown Git revision: ${ref_spec}"
+            }
+        }
+    } else if kind == .GitRefCompare {
+        open_git_ref_files_picker(mut s, ref_spec, true)
+    } else if kind == .GitRefCompareDirect {
+        open_git_ref_files_picker(mut s, ref_spec, false)
+    } else if kind == .GitRefShowFile {
+        match s.git_ctx.lookup_blob_at_ref(s.workspace_root, ref_spec, file_path) {
+            GitRefBlobLookup.Found(blob) => {
+                if diff.is_binary(blob.view_of()) {
+                    s.message = "${file_path} at ${ref_spec} is binary"
+                    return
+                }
+                let text = std.text.from_utf8_lossy(blob.view_of())
+                let lang_info = detect_language(file_path)
+                let lang_ov: Option<str> = if lang_info.mode_name == "fundamental" {
+                    .None
+                } else {
+                    .Some(lang_info.mode_name)
+                }
+                let buf_name = "*${file_path}@${ref_spec}*"
+                open_or_replace_readonly_buffer(mut s, buf_name, text, lang_ov, eff_split)
+                s.message = "Opened ${file_path} at ${ref_spec} (read-only)"
+            }
+            GitRefBlobLookup.MissingAtRef => {
+                s.message = "${file_path} does not exist at ${ref_spec}"
+            }
+            GitRefBlobLookup.InvalidRef => {
+                s.message = "Unknown Git revision: ${ref_spec}"
+            }
+            GitRefBlobLookup.NotARepo => {
+                s.message = "Not inside a Git repository"
+            }
+        }
+    }
+}
+
 priv fn open_project_switch_picker(mut s: Session) needs { std.sys.Fs } {
     cancel_active_picker_search(mut s, false)
     let seen = Set.new<str>()
@@ -894,8 +1150,9 @@ priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
         }
         cands.push(PickerCandidate {
             label: item.path.clone()
+            detail: item.state_detail.clone()
             badge: item.xy.clone()
-            search_text: "${item.xy} ${item.path}"
+            search_text: "${item.xy} ${item.state_detail} ${item.path}"
             target: PickerTarget.File { path: move target }
             preview_text: .Some(move item.unified_diff)
         })
@@ -1090,6 +1347,64 @@ priv fn refresh_picker_disk_preview(mut s: Session) needs { std.sys.Fs } {
                 let cache_key = "commit:${oid}"
                 if p.cached_preview_path != cache_key {
                     let patch = s.git_ctx.format_commit_patch(s.workspace_root, oid, 65536) ?? "(could not load commit diff)"
+                    p.cached_preview_path = move cache_key
+                    p.cached_preview_text = .Some(move patch)
+                }
+            } else if cand.target is PickerTarget.GitFileCommit { oid, file_path, summary: _ } {
+                let cache_key = "file-commit:${oid}:${file_path}"
+                if p.cached_preview_path != cache_key {
+                    let patch = s.git_ctx.format_file_commit_patch(s.workspace_root, oid, file_path, 65536) ?? "(could not load file commit diff)"
+                    p.cached_preview_path = move cache_key
+                    p.cached_preview_text = .Some(move patch)
+                }
+            } else if cand.target is PickerTarget.GitRef { ref_spec, file_path } {
+                let key_prefix = match p.kind {
+                    PickerKind.GitRefFileDiff => "ref-file-diff"
+                    PickerKind.GitRefCompare => "ref-compare-mb"
+                    PickerKind.GitRefCompareDirect => "ref-compare-dir"
+                    PickerKind.GitRefShowFile => "ref-show-file"
+                    _ => "ref"
+                }
+                let cache_key = "${key_prefix}:${ref_spec}:${file_path}"
+                if p.cached_preview_path != cache_key {
+                    let preview_body: str = if p.kind == .GitRefFileDiff {
+                        let cur_bytes = active_or_disk_bytes_for(s, file_path)
+                        s.git_ctx.diff_file_against_ref(s.workspace_root, ref_spec, file_path, cur_bytes.view_of()) ?? "(could not diff against ${ref_spec})"
+                    } else if p.kind == .GitRefCompare {
+                        match s.git_ctx.compare_against_ref(s.workspace_root, ref_spec, true) {
+                            .Some(cmp) => cmp.summary_text
+                            .None => "(could not compare against ${ref_spec})"
+                        }
+                    } else if p.kind == .GitRefCompareDirect {
+                        match s.git_ctx.compare_against_ref(s.workspace_root, ref_spec, false) {
+                            .Some(cmp) => cmp.summary_text
+                            .None => "(could not compare against ${ref_spec})"
+                        }
+                    } else if p.kind == .GitRefShowFile {
+                        match s.git_ctx.lookup_blob_at_ref(s.workspace_root, ref_spec, file_path) {
+                            GitRefBlobLookup.Found(blob) => {
+                                if diff.is_binary(blob.view_of()) {
+                                    "(binary file at ${ref_spec} — preview skipped)"
+                                } else if blob.len() > MAX_PREVIEW_BYTES {
+                                    std.text.from_utf8_lossy(blob.view_of()[0..MAX_PREVIEW_BYTES])
+                                } else {
+                                    std.text.from_utf8_lossy(blob.view_of())
+                                }
+                            }
+                            GitRefBlobLookup.MissingAtRef => "(${file_path} does not exist at ${ref_spec})"
+                            GitRefBlobLookup.InvalidRef => "(unknown revision: ${ref_spec})"
+                            GitRefBlobLookup.NotARepo => "(not inside a Git repository)"
+                        }
+                    } else {
+                        ""
+                    }
+                    p.cached_preview_path = move cache_key
+                    p.cached_preview_text = .Some(move preview_body)
+                }
+            } else if cand.target is PickerTarget.GitRefFile { ref_label, path, delta: _, old_mode, new_mode, old_oid, new_oid } {
+                let cache_key = "ref-file-patch:${ref_label}:${path}"
+                if p.cached_preview_path != cache_key {
+                    let patch = s.git_ctx.format_ref_file_patch(s.workspace_root, path, old_mode, new_mode, old_oid, new_oid, 65536) ?? "(could not load file diff)"
                     p.cached_preview_path = move cache_key
                     p.cached_preview_text = .Some(move patch)
                 }
@@ -1490,16 +1805,22 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
             }
             PickerTarget.GitCommit { oid, summary: _ } => {
                 let patch = s.git_ctx.format_commit_patch(s.workspace_root, oid, 262144) ?? "(could not load commit diff)"
-                if eff_split is .Some(axis) {
-                    let _ = s.layout.split_active(axis)
-                    sync_pane_dimensions(mut s)
-                }
                 let buf_name = "*commit: ${cand.label}*.diff"
-                let new_id = typo.core.BufferId { raw: s.next_buffer_id }
-                s.next_buffer_id = s.next_buffer_id + 1
-                s.buffers.push(typo.core.Buffer.new_readonly(new_id, buf_name, patch))
-                switch_active_pane_to_buffer(mut s, new_id)
-                sync_pane_dimensions(mut s)
+                open_or_replace_readonly_buffer(mut s, buf_name, patch, .None, eff_split)
+            }
+            PickerTarget.GitFileCommit { oid, file_path, summary: _ } => {
+                let patch = s.git_ctx.format_file_commit_patch(s.workspace_root, oid, file_path, 262144) ?? "(could not load file commit diff)"
+                let buf_name = "*commit: ${cand.label} (${file_path})*.diff"
+                open_or_replace_readonly_buffer(mut s, buf_name, patch, .None, eff_split)
+            }
+            PickerTarget.GitRef { ref_spec, file_path } => {
+                confirm_git_ref_action(mut s, p.kind, ref_spec, file_path, eff_split)
+            }
+            PickerTarget.GitRefFile { ref_label, path, delta: _, old_mode, new_mode, old_oid, new_oid } => {
+                let patch = s.git_ctx.format_ref_file_patch(s.workspace_root, path, old_mode, new_mode, old_oid, new_oid, 262144) ?? "(could not load file diff)"
+                let buf_name = "*diff (${ref_label}): ${path}*.diff"
+                open_or_replace_readonly_buffer(mut s, buf_name, patch, .None, eff_split)
+                s.message = "Diff (${ref_label}): ${path}"
             }
             PickerTarget.ProjectDir(dir_path) => {
                 if !s.open_directory(dir_path, true) {
@@ -1588,6 +1909,15 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
         if !s.open_directory(target_dir, true) {
             s.message = "Directory not found: ${target_dir}"
         }
+    } else if (p.kind == .GitRefFileDiff || p.kind == .GitRefCompare || p.kind == .GitRefCompareDirect || p.kind == .GitRefShowFile)
+        && !p.query.trim().is_empty()
+    {
+        let raw_rev = p.query.trim().clone()
+        let eff_split: Option<typo.core.SplitAxis> = match split_override {
+            .Some(ax) => .Some(ax)
+            .None => p.open_in_split
+        }
+        confirm_git_ref_action(mut s, p.kind, raw_rev, p.git_file_path, eff_split)
     } else {
         if p.prev_theme is .Some(prev_theme) {
             s.config.theme = move prev_theme

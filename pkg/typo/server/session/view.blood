@@ -2627,7 +2627,7 @@ priv fn finish_snapshot(
             buffer_name: active_buf.name.clone()
             dirty: active_buf.is_dirty()
             mode_name: final_mode_label
-            git_branch: if s.config.status_git_branch { s.git_ctx.branch.clone() } else { "" }
+            git_branch: if s.config.status_git_branch { s.git_ctx.status_branch_label() } else { "" }
             lsp_status: if s.config.status_lsp { build_lsp_status(s, active_bidx) } else { "" }
             line_ending: if s.config.status_eol { detect_buffer_eol_label(active_buf.rope, active_eff.default_line_ending) } else { "" }
             file_stats: if s.config.status_file_stats { format_buffer_stats(active_buf.rope) } else { "" }

@@ -297,8 +297,28 @@ priv fn dispatch_git_compile_term_command(mut s: Session, name: str) -> CmdDispa
         let _ = s.flush_debounced_sync()
         open_git_buffer_diff(mut s)
         return .Done
+    } else if name == "git.diff-staged" {
+        let _ = s.flush_debounced_sync()
+        open_git_staged_diff(mut s)
+        return .Done
+    } else if name == "git.diff-branch" {
+        let _ = s.flush_debounced_sync()
+        open_git_ref_picker(mut s, .GitRefFileDiff)
+        return .Done
+    } else if name == "git.compare-branch" {
+        open_git_ref_picker(mut s, .GitRefCompare)
+        return .Done
+    } else if name == "git.compare-branch-direct" {
+        open_git_ref_picker(mut s, .GitRefCompareDirect)
+        return .Done
+    } else if name == "git.show-at-ref" {
+        open_git_ref_picker(mut s, .GitRefShowFile)
+        return .Done
     } else if name == "git.log" {
         open_git_log_picker(mut s)
+        return .Done
+    } else if name == "git.file-log" {
+        open_git_file_log_picker(mut s)
         return .Done
     } else if name == "git.blame" {
         let _ = s.flush_debounced_sync()

@@ -9,7 +9,46 @@ pub struct GitBufferDiff {
 pub struct GitChangedFile {
     pub path: str
     pub xy: str
+    pub state_detail: str = ""
     pub unified_diff: str
+}
+
+pub struct GitRefEntry {
+    pub short_name: str
+    pub full_name: str
+    pub kind: str
+    pub short_oid: str
+    pub full_oid: str
+    pub summary: str
+    pub is_current: bool
+}
+
+pub enum GitRefBlobLookup {
+    Found(Vec<u8>)
+    MissingAtRef
+    InvalidRef
+    NotARepo
+}
+
+pub struct GitRefChangedFile {
+    pub path: str
+    pub delta: str
+    pub old_mode: u32
+    pub new_mode: u32
+    pub old_oid: Option<str>
+    pub new_oid: Option<str>
+}
+
+pub struct GitRefCompareResult {
+    pub ref_spec: str
+    pub use_merge_base: bool
+    pub base_oid: str
+    pub base_short_oid: str
+    pub head_oid: str
+    pub head_short_oid: str
+    pub range_label: str
+    pub files: Vec<GitRefChangedFile>
+    pub summary_text: str
 }
 
 pub struct GitCommitSummary {
@@ -28,6 +67,8 @@ pub struct ExternalMergeResult {
 
 pub struct GitContext {
     pub branch: str
+    pub ahead: u64
+    pub behind: u64
     pub repo_root: str
     pub loaded: bool
     priv head_blobs: Map<str, Vec<u8>>
@@ -38,12 +79,31 @@ pub struct GitContext {
 pub fn GitContext.new() -> GitContext {
     GitContext {
         branch: ""
+        ahead: 0
+        behind: 0
         repo_root: ""
         loaded: false
         head_blobs: Map.new<str, Vec<u8>>()
         differs: Map.new<str, diff.Differ>()
         diff_cache: Map.new<u64, GitBufferDiff>()
     }
+}
+
+/// Format the statusline branch string, including local ahead/behind counters when non-zero.
+pub fn GitContext.status_branch_label(gc: GitContext) -> str {
+    if gc.branch.is_empty() {
+        return ""
+    }
+    if gc.ahead == 0 && gc.behind == 0 {
+        return gc.branch.clone()
+    }
+    if gc.ahead > 0 && gc.behind > 0 {
+        return "${gc.branch} ↑${gc.ahead} ↓${gc.behind}"
+    }
+    if gc.ahead > 0 {
+        return "${gc.branch} ↑${gc.ahead}"
+    }
+    "${gc.branch} ↓${gc.behind}"
 }
 
 /// Build per-line Git gutter markers (`Added`, `Modified`, `Deleted`) and 0-based hunk start lines
@@ -138,10 +198,60 @@ pub fn merge_external_change_3way(
 }
 
 pub fn format_buffer_unified_diff(path: str, base_bytes: [u8], current_bytes: [u8]) -> str {
+    if diff.is_binary(base_bytes) || diff.is_binary(current_bytes) {
+        if base_bytes.len() == current_bytes.len() {
+            let same = true
+            let i: u64 = 0
+            while i < base_bytes.len() {
+                if base_bytes[i] != current_bytes[i] {
+                    same = false
+                    break
+                }
+                i = i + 1
+            }
+            if same {
+                return "No differences for ${path}\n"
+            }
+        }
+        return "Binary files a/${path} and b/${path} differ\n"
+    }
     let raw = diff.format_unified(base_bytes, current_bytes, "a/${path}", "b/${path}", 3)
     let text = std.text.from_utf8_lossy(raw.view_of())
     if text.is_empty() {
         "No differences against HEAD for ${path}\n"
+    } else {
+        text
+    }
+}
+
+priv fn format_labeled_unified_diff(
+    old_label: str,
+    new_label: str,
+    base_bytes: [u8],
+    current_bytes: [u8],
+    empty_msg: str,
+) -> str {
+    if diff.is_binary(base_bytes) || diff.is_binary(current_bytes) {
+        if base_bytes.len() == current_bytes.len() {
+            let same = true
+            let i: u64 = 0
+            while i < base_bytes.len() {
+                if base_bytes[i] != current_bytes[i] {
+                    same = false
+                    break
+                }
+                i = i + 1
+            }
+            if same {
+                return empty_msg.clone()
+            }
+        }
+        return "Binary files ${old_label} and ${new_label} differ\n"
+    }
+    let raw = diff.format_unified(base_bytes, current_bytes, old_label, new_label, 3)
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    if text.is_empty() {
+        empty_msg.clone()
     } else {
         text
     }
@@ -183,11 +293,116 @@ priv fn read_head_blob_from_repo(repo: git.Repo, rel_path: str) -> Option<Vec<u8
     read_head_blob_fallible(repo, rel_path) ?? .None
 }
 
+/// Parse `[branch "<branch>"]` remote & merge keys from `.git/config` to find the configured
+/// upstream ref (e.g. `refs/remotes/origin/main`). Pure text parser over bounded config bytes.
+pub fn parse_branch_upstream_ref(config_text: str, branch: str) -> Option<str> {
+    if branch.is_empty() {
+        return .None
+    }
+    let target_header = "[branch \"${branch}\"]"
+    let in_section = false
+    let remote = ""
+    let merge_ref = ""
+    for raw_line in config_text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") {
+            in_section = line == target_header
+            continue
+        }
+        if !in_section {
+            continue
+        }
+        let eq_opt: Option<u64> = try { .Some(std.text.find(line, "=")?) } catch { NotFound => .None }
+        if eq_opt is .Some(eq_idx) {
+            let k = typo.core.ascii_lower(typo.core.slice_str(line, 0, eq_idx).trim())
+            let v = typo.core.slice_str(line, eq_idx + 1, line.len()).trim()
+            if k == "remote" {
+                remote = v.clone()
+            } else if k == "merge" {
+                merge_ref = v.clone()
+            }
+        }
+    }
+    if remote.is_empty() || merge_ref.is_empty() {
+        return .None
+    }
+    if remote == "." {
+        return .Some(move merge_ref)
+    }
+    let merge_branch = if merge_ref.starts_with("refs/heads/") {
+        merge_ref.strip_prefix("refs/heads/") ?? merge_ref
+    } else {
+        merge_ref
+    }
+    .Some("refs/remotes/${remote}/${merge_branch}")
+}
+
+priv const MAX_AHEAD_BEHIND_VISITED: u64 = 4096
+
+priv fn resolve_ref_fallible(
+    repo: git.Repo,
+    name: str,
+) -> Option<git.Oid> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(git.refs.resolve_ref(repo, name)?)
+}
+
+priv fn compute_ahead_behind_fallible(
+    repo: git.Repo,
+    branch: str,
+) -> (u64, u64) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if branch.is_empty() || branch == "HEAD" {
+        return (0u64, 0u64)
+    }
+    let head_oid = match git.refs.resolve_head(repo)? {
+        .Some(o) => o
+        .None => return (0u64, 0u64)
+    }
+    let cfg_path = std.path.join(repo.common_dir, "config")
+    let cfg_upstream: Option<str> = match read_file_bounded_text(cfg_path, 262144) {
+        SafeFileRead.Text(txt) => parse_branch_upstream_ref(txt, branch)
+        _ => .None
+    }
+    let up_oid_opt: Option<git.Oid> = match move cfg_upstream {
+        .Some(up_ref) => resolve_ref_fallible(repo, up_ref) ?? .None
+        .None => .None
+    }
+    let up_oid = match up_oid_opt {
+        .Some(o) => o
+        .None => {
+            let fallback: Option<git.Oid> = resolve_ref_fallible(repo, "refs/remotes/origin/${branch}") ?? .None
+            match fallback {
+                .Some(o2) => o2
+                .None => return (0u64, 0u64)
+            }
+        }
+    }
+    if head_oid == up_oid {
+        return (0u64, 0u64)
+    }
+    let store = git.object.Store.open(repo)?
+    let opts = git.rev.WalkOptions { max_visited: MAX_AHEAD_BEHIND_VISITED, ..git.rev.WalkOptions.default() }
+    let w_ahead = git.rev.Walk.new(opts)
+    w_ahead.push(head_oid)
+    w_ahead.hide(up_oid)
+    let ahead_entries = w_ahead.walk(mut store)?
+
+    let w_behind = git.rev.Walk.new(opts)
+    w_behind.push(up_oid)
+    w_behind.hide(head_oid)
+    let behind_entries = w_behind.walk(mut store)?
+    (ahead_entries.len(), behind_entries.len())
+}
+
 pub fn GitContext.refresh(mut gc: GitContext, workspace_root: str) needs { std.sys.Fs } {
     gc.head_blobs = Map.new<str, Vec<u8>>()
     gc.differs = Map.new<str, diff.Differ>()
     gc.diff_cache = Map.new<u64, GitBufferDiff>()
     gc.loaded = true
+    gc.ahead = 0
+    gc.behind = 0
     match discover_repo(workspace_root) {
         .None => {
             gc.branch = ""
@@ -200,6 +415,9 @@ pub fn GitContext.refresh(mut gc: GitContext, workspace_root: str) needs { std.s
                 .Some(b) => b
                 .None => "HEAD"
             }
+            let (ah, bh) = compute_ahead_behind_fallible(repo, gc.branch) ?? (0u64, 0u64)
+            gc.ahead = ah
+            gc.behind = bh
         }
     }
 }
@@ -313,8 +531,83 @@ pub fn GitContext.buffer_diff(
     .Some(GitBufferDiff { marks: move marks_copy, hunks: move hunks_copy, rev: rev })
 }
 
-/// List changed/untracked files in the Git repository along with live unified diffs against HEAD
-/// (incorporating unsaved open buffer contents when a changed file is open in the editor!).
+priv fn read_index_with_oids_fallible(
+    repo: git.Repo,
+) -> Option<git.index.Index> needs { std.sys.Fs } fails { git.index.Error, std.sys.IoError } {
+    .Some(git.index.read_with(repo.git_dir, git.index.Options.with_oids())?)
+}
+
+priv fn read_index_with_oids_opt(repo: git.Repo) -> Option<git.index.Index> needs { std.sys.Fs } {
+    read_index_with_oids_fallible(repo) ?? .None
+}
+
+priv fn read_blob_fallible(
+    mut store: git.object.Store,
+    oid: git.Oid,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(store.read_blob(oid)?)
+}
+
+priv fn read_index_blob_opt(
+    mut store: git.object.Store,
+    ix: git.index.Index,
+    rel_path: str,
+) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let path_bytes = std.bytes.of_str(rel_path)
+    let idx = match ix.find(path_bytes.view_of()) {
+        .Some(i) => i
+        .None => return .None
+    }
+    let oid = match ix.entry_oid(idx) {
+        .Some(o) => o
+        .None => return .None
+    }
+    read_blob_fallible(mut store, oid) ?? .None
+}
+
+priv fn bytes_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn format_status_state_detail(entry: git.status.Entry) -> str {
+    match entry.conflict {
+        git.status.ConflictState.BothDeleted => return "CONFLICT (both deleted)"
+        git.status.ConflictState.AddedByUs => return "CONFLICT (added by us)"
+        git.status.ConflictState.DeletedByThem => return "CONFLICT (deleted by them)"
+        git.status.ConflictState.AddedByThem => return "CONFLICT (added by them)"
+        git.status.ConflictState.DeletedByUs => return "CONFLICT (deleted by us)"
+        git.status.ConflictState.BothAdded => return "CONFLICT (both added)"
+        git.status.ConflictState.BothModified => return "CONFLICT (both modified)"
+        git.status.ConflictState.None => {}
+    }
+    if entry.worktree == .Untracked {
+        return "untracked"
+    }
+    let has_staged = entry.index != .Unchanged
+    let has_unstaged = entry.worktree != .Unchanged
+    if has_staged && has_unstaged {
+        "staged + unstaged"
+    } else if has_staged {
+        "staged"
+    } else if has_unstaged {
+        "unstaged"
+    } else {
+        ""
+    }
+}
+
+/// List changed/untracked files in the Git repository along with staged/unstaged/conflict-aware
+/// unified diffs (incorporating unsaved open buffer contents when a changed file is open!).
 pub fn GitContext.list_changed_files(
     mut gc: GitContext,
     workspace_root: str,
@@ -327,8 +620,11 @@ pub fn GitContext.list_changed_files(
         .None => return out
     }
     let entries: Vec<git.status.Entry> = git.status.status(repo, git.status.Options.default()) ?? []
+    let store_opt = open_store_opt(repo) ?? .None
+    let ix_opt = read_index_with_oids_opt(repo)
     for entry in entries {
         let rel = entry.path.clone()
+        let detail = format_status_state_detail(entry)
         let base = gc.head_blob_for(workspace_root, rel) ?? []
         let open_live: Option<Vec<u8>> = for b in open_buffers {
             if b.path is .Some(bp) {
@@ -350,10 +646,109 @@ pub fn GitContext.list_changed_files(
                 std.sys.Fs.read(disk_path) ?? []
             }
         }
-        let udiff = format_buffer_unified_diff(rel, base.view_of(), cur_bytes.view_of())
+        let idx_blob_opt: Option<Vec<u8>> = if entry.conflict == .None && entry.worktree != .Untracked {
+            match std.mem.take(mut store_opt) {
+                .Some(st) => {
+                    let b = match ix_opt {
+                        .Some(ix) => read_index_blob_opt(mut st, ix, rel)
+                        .None => .None
+                    }
+                    store_opt = .Some(move st)
+                    b
+                }
+                .None => .None
+            }
+        } else {
+            .None
+        }
+
+        let udiff: str = if entry.conflict != .None {
+            let hdr = "# ${detail} (${entry.xy()})\n# File: ${rel}\n\n"
+            let body = format_labeled_unified_diff(
+                "a/${rel} (HEAD)",
+                "b/${rel} (worktree)",
+                base.view_of(),
+                cur_bytes.view_of(),
+                "No diff vs HEAD (inspect conflict markers in file)\n",
+            )
+            "${hdr}${body}"
+        } else if entry.worktree == .Untracked {
+            format_labeled_unified_diff(
+                "/dev/null",
+                "b/${rel}",
+                [],
+                cur_bytes.view_of(),
+                "Empty untracked file: ${rel}\n",
+            )
+        } else if entry.index != .Unchanged && entry.worktree != .Unchanged {
+            let idx_bytes: Vec<u8> = if entry.index == .Deleted {
+                []
+            } else {
+                match move idx_blob_opt {
+                    .Some(v) => v
+                    .None => []
+                }
+            }
+            let staged_part = format_labeled_unified_diff(
+                "a/${rel} (HEAD)",
+                "b/${rel} (index)",
+                base.view_of(),
+                idx_bytes.view_of(),
+                "No staged text differences\n",
+            )
+            let unstaged_part = format_labeled_unified_diff(
+                "a/${rel} (index)",
+                "b/${rel} (worktree)",
+                idx_bytes.view_of(),
+                cur_bytes.view_of(),
+                "No unstaged text differences\n",
+            )
+            "# === Staged (HEAD -> Index) ===\n${staged_part}\n# === Unstaged (Index -> Worktree) ===\n${unstaged_part}"
+        } else if entry.index != .Unchanged {
+            let idx_bytes: Vec<u8> = if entry.index == .Deleted {
+                []
+            } else {
+                match move idx_blob_opt {
+                    .Some(v) => v
+                    .None => cur_bytes.clone()
+                }
+            }
+            let staged_part = format_labeled_unified_diff(
+                "a/${rel} (HEAD)",
+                "b/${rel} (index)",
+                base.view_of(),
+                idx_bytes.view_of(),
+                "No staged text differences\n",
+            )
+            if !bytes_equal(idx_bytes.view_of(), cur_bytes.view_of()) {
+                let unsaved_part = format_labeled_unified_diff(
+                    "a/${rel} (index)",
+                    "b/${rel} (unsaved buffer)",
+                    idx_bytes.view_of(),
+                    cur_bytes.view_of(),
+                    "",
+                )
+                "# === Staged (HEAD -> Index) ===\n${staged_part}\n# === Unsaved Buffer (Index -> Buffer) ===\n${unsaved_part}"
+            } else {
+                "# === Staged (HEAD -> Index) ===\n${staged_part}"
+            }
+        } else {
+            let ref_bytes: Vec<u8> = match move idx_blob_opt {
+                .Some(v) => v
+                .None => base
+            }
+            format_labeled_unified_diff(
+                "a/${rel} (index)",
+                "b/${rel} (worktree)",
+                ref_bytes.view_of(),
+                cur_bytes.view_of(),
+                "No differences for ${rel}\n",
+            )
+        }
         out.push(GitChangedFile {
             path: move rel
             xy: entry.xy()
+            state_detail: move detail
             unified_diff: move udiff
         })
     }
@@ -964,4 +1359,660 @@ pub fn GitContext.format_commit_patch(
     }
     let res: Option<str> = format_commit_patch_fallible(repo, full_oid, max_bytes) ?? .None
     res
+}
+
+priv fn delta_kind_tag(k: git.diff.DeltaKind) -> str {
+    match k {
+        git.diff.DeltaKind.Added => "A"
+        git.diff.DeltaKind.Deleted => "D"
+        git.diff.DeltaKind.Modified => "M"
+        git.diff.DeltaKind.TypeChanged => "T"
+    }
+}
+
+priv fn format_staged_diff_fallible(
+    repo: git.Repo,
+    rel_filter: Option<str>,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } fails { git.Error, git.index.Error, std.sys.IoError } {
+    let store = git.object.Store.open(repo)?
+    let head_tree: Option<git.Oid> = match git.refs.resolve_head(repo)? {
+        .Some(head_oid) => .Some(store.peel_to_tree(head_oid)?)
+        .None => .None
+    }
+    let ix = git.index.read_with(repo.git_dir, git.index.Options.with_oids())?
+    let diffs = git.diff.diff_tree_to_index(mut store, head_tree, ix, git.diff.TreeDiffOptions.default())?
+
+    let selected: Vec<git.diff.FileDiff> = []
+    for fd in move diffs {
+        match rel_filter {
+            .Some(ref_rel) => {
+                if fd.path == ref_rel {
+                    selected.push(move fd)
+                }
+            }
+            .None => selected.push(move fd)
+        }
+    }
+    if selected.is_empty() {
+        return .None
+    }
+
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("# Staged changes (HEAD -> Index): ${selected.len()} file(s)\n")
+    for fd in selected {
+        let tag = delta_kind_tag(fd.kind)
+        out.push_str("#   ${tag}  ${fd.path}\n")
+    }
+    out.push_str("\n")
+
+    for fd in selected {
+        if out.len() >= max_bytes {
+            out.push_str("\n... (patch truncated) ...\n")
+            break
+        }
+        let old_data: Vec<u8> = match fd.old_oid {
+            .Some(o) => store.read_blob(o) ?? []
+            .None => []
+        }
+        let new_data: Vec<u8> = match fd.new_oid {
+            .Some(n) => store.read_blob(n) ?? []
+            .None => []
+        }
+        let patch = git.diff.format_file_patch(
+            fd.path,
+            fd.old_mode,
+            fd.new_mode,
+            fd.old_oid,
+            fd.new_oid,
+            old_data.view_of(),
+            new_data.view_of(),
+            3u64,
+        )
+        let rem = if max_bytes > out.len() { max_bytes - out.len() } else { 0 }
+        if patch.len() <= rem {
+            out.push_bytes(patch.view_of())
+        } else {
+            let cap = if rem > 0 { rem } else { 0 }
+            out.push_bytes(patch.view_of()[0..cap])
+            out.push_str("\n... (patch truncated) ...\n")
+            break
+        }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Format bounded staged unified diff (`HEAD` -> index) for a single file (if `file_path_opt`
+/// is `.Some`) or across the entire repository (if `.None`). Returns `.None` if no staged diff.
+pub fn GitContext.format_staged_diff(
+    mut gc: GitContext,
+    workspace_root: str,
+    file_path_opt: Option<str>,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return .None
+    }
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let rel_filter: Option<str> = match file_path_opt {
+        .Some(fp) => .Some(rel_path_in_repo(gc.repo_root, fp))
+        .None => .None
+    }
+    let res: Option<str> = format_staged_diff_fallible(repo, rel_filter, max_bytes) ?? .None
+    res
+}
+
+priv fn ref_sort_priority(r: GitRefEntry) -> u64 {
+    if r.is_current {
+        return 0
+    }
+    if r.kind == "branch" {
+        if r.short_name == "main" || r.short_name == "master" {
+            return 1
+        }
+        return 2
+    }
+    if r.kind == "remote" {
+        if r.short_name == "origin/main" || r.short_name == "origin/master" {
+            return 3
+        }
+        return 4
+    }
+    5
+}
+
+priv fn peel_to_commit_opt(
+    mut store: git.object.Store,
+    oid: git.Oid,
+) -> Option<(git.Oid, git.object.Commit)> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(store.peel_to_commit(oid)?)
+}
+
+priv fn rev_parse_opt(
+    repo: git.Repo,
+    mut store: git.object.Store,
+    ref_spec: str,
+) -> Option<git.Oid> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(git.rev.rev_parse(repo, mut store, ref_spec)?)
+}
+
+priv fn peel_to_tree_opt(
+    mut store: git.object.Store,
+    oid: git.Oid,
+) -> Option<git.Oid> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    .Some(store.peel_to_tree(oid)?)
+}
+
+priv fn push_ref_entries(
+    mut out: Vec<GitRefEntry>,
+    mut store: git.object.Store,
+    refs: Vec<git.refs.Ref>,
+    prefix: str,
+    kind: str,
+    current_branch: str,
+) needs { std.sys.Fs } {
+    for r in refs {
+        let oid = match r.target {
+            git.refs.RefTarget.Direct { oid: o } => o
+            git.refs.RefTarget.Symbolic { target: _ } => continue
+        }
+        let short_name = if r.name.starts_with(prefix) {
+            r.name.strip_prefix(prefix) ?? r.name.clone()
+        } else {
+            r.name.clone()
+        }
+        if short_name.ends_with("/HEAD") || short_name == "HEAD" {
+            continue
+        }
+        let peeled_commit: Option<(git.Oid, git.object.Commit)> = peel_to_commit_opt(mut store, oid) ?? .None
+        let (target_oid, summary) = match move peeled_commit {
+            .Some((c_oid, commit)) => (c_oid, commit.summary)
+            .None => (oid, "")
+        }
+        let is_cur = kind == "branch" && !current_branch.is_empty() && short_name == current_branch
+        out.push(GitRefEntry {
+            short_name: move short_name
+            full_name: r.name.clone()
+            kind: kind.clone()
+            short_oid: target_oid.short_hex(7)
+            full_oid: target_oid.to_hex()
+            summary: move summary
+            is_current: is_cur
+        })
+    }
+}
+
+priv fn list_refs_fallible(
+    repo: git.Repo,
+    current_branch: str,
+) -> Vec<GitRefEntry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let store = git.object.Store.open(repo)?
+    let out: Vec<GitRefEntry> = []
+    let branches = git.refs.list_branches(repo)?
+    push_ref_entries(mut out, mut store, branches, "refs/heads/", "branch", current_branch)
+    let remotes = git.refs.list_refs(repo, "refs/remotes/")?
+    push_ref_entries(mut out, mut store, remotes, "refs/remotes/", "remote", current_branch)
+    let tags = git.refs.list_tags(repo)?
+    push_ref_entries(mut out, mut store, tags, "refs/tags/", "tag", current_branch)
+    out.sort_by(|a: GitRefEntry, b: GitRefEntry| -> std.Ordering {
+        let pa = ref_sort_priority(a)
+        let pb = ref_sort_priority(b)
+        if pa != pb {
+            return pa.cmp(pb)
+        }
+        if a.kind == "tag" && b.kind == "tag" {
+            // Reverse order for tags so newest release tags (e.g. v0.4.x) appear first
+            return b.short_name.cmp(a.short_name)
+        }
+        a.short_name.cmp(b.short_name)
+    })
+    out
+}
+
+/// List local branches, remote-tracking branches, and tags with resolved commit summaries.
+pub fn GitContext.list_refs(
+    mut gc: GitContext,
+    workspace_root: str,
+) -> Vec<GitRefEntry> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return []
+    }
+    list_refs_fallible(repo, gc.branch) ?? []
+}
+
+priv fn lookup_blob_at_ref_fallible(
+    repo: git.Repo,
+    ref_spec: str,
+    rel_path: str,
+) -> GitRefBlobLookup needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let store = git.object.Store.open(repo)?
+    let rev_oid = match rev_parse_opt(repo, mut store, ref_spec) ?? .None {
+        .Some(o) => o
+        .None => return .InvalidRef
+    }
+    let tree_oid = match peel_to_tree_opt(mut store, rev_oid) ?? .None {
+        .Some(t) => t
+        .None => return .InvalidRef
+    }
+    let entry_opt = read_tree_path_opt(mut store, tree_oid, rel_path) ?? .None
+    match move entry_opt {
+        .Some(ent) => {
+            if !ent.is_file() {
+                return .MissingAtRef
+            }
+            let blob = store.read_blob(ent.oid)?
+            .Found(move blob)
+        }
+        .None => .MissingAtRef
+    }
+}
+
+/// Look up `file_path`'s raw blob contents at any Git revision (`branch`, `origin/main`, tag,
+/// `HEAD~3`, short SHA) without shelling out.
+pub fn GitContext.lookup_blob_at_ref(
+    mut gc: GitContext,
+    workspace_root: str,
+    ref_spec: str,
+    file_path: str,
+) -> GitRefBlobLookup needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return .NotARepo
+    }
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .NotARepo
+    }
+    let rel = rel_path_in_repo(gc.repo_root, file_path)
+    lookup_blob_at_ref_fallible(repo, ref_spec, rel) ?? .InvalidRef
+}
+
+/// Compute a unified diff comparing `file_path` at `ref_spec` against `current_bytes` (live buffer).
+/// Returns `.None` if outside a repo or `ref_spec` is not a valid revision.
+pub fn GitContext.diff_file_against_ref(
+    mut gc: GitContext,
+    workspace_root: str,
+    ref_spec: str,
+    file_path: str,
+    current_bytes: [u8],
+) -> Option<str> needs { std.sys.Fs } {
+    if current_bytes.len() > MAX_GIT_DIFF_BYTES {
+        return .Some("Buffer too large for Git diff (> 4 MB)\n")
+    }
+    let rel = if !gc.repo_root.is_empty() {
+        rel_path_in_repo(gc.repo_root, file_path)
+    } else {
+        file_path.clone()
+    }
+    match gc.lookup_blob_at_ref(workspace_root, ref_spec, file_path) {
+        GitRefBlobLookup.NotARepo | GitRefBlobLookup.InvalidRef => .None
+        GitRefBlobLookup.MissingAtRef => {
+            let text = format_labeled_unified_diff(
+                "/dev/null (${ref_spec})",
+                "b/${rel}",
+                [],
+                current_bytes,
+                "File ${rel} did not exist at ${ref_spec} (current buffer is empty)\n",
+            )
+            .Some(move text)
+        }
+        GitRefBlobLookup.Found(base_bytes) => {
+            if base_bytes.len() > MAX_GIT_DIFF_BYTES {
+                return .Some("File at ${ref_spec} is too large for Git diff (> 4 MB)\n")
+            }
+            let text = format_labeled_unified_diff(
+                "a/${rel}@${ref_spec}",
+                "b/${rel}",
+                base_bytes.view_of(),
+                current_bytes,
+                "No differences against ${ref_spec} for ${rel}\n",
+            )
+            .Some(move text)
+        }
+    }
+}
+
+priv fn compare_against_ref_fallible(
+    repo: git.Repo,
+    ref_spec: str,
+    use_merge_base: bool,
+) -> Option<GitRefCompareResult> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let head_oid = match git.refs.resolve_head(repo)? {
+        .Some(o) => o
+        .None => return .None
+    }
+    let store = git.object.Store.open(repo)?
+    let target_oid = git.rev.rev_parse(repo, mut store, ref_spec)?
+    let (target_commit_oid, target_commit) = store.peel_to_commit(target_oid)?
+    let (head_commit_oid, head_commit) = store.peel_to_commit(head_oid)?
+
+    let (base_oid, range_label): (git.Oid, str) = if use_merge_base {
+        let mb_opt: Option<git.Oid> = git.rev.merge_base(mut store, target_commit_oid, head_commit_oid) ?? .None
+        match mb_opt {
+            .Some(mb) => (mb, "${ref_spec}...HEAD (merge-base ${mb.short_hex(7)})")
+            .None => (target_commit_oid, "${ref_spec}..HEAD (no merge-base)")
+        }
+    } else {
+        (target_commit_oid, "${ref_spec}..HEAD (direct)")
+    }
+
+    let base_tree = store.peel_to_tree(base_oid)?
+    let head_tree = head_commit.tree
+    let diffs = git.diff.diff_trees(mut store, .Some(base_tree), .Some(head_tree), git.diff.TreeDiffOptions.default())?
+
+    let files: Vec<GitRefChangedFile> = []
+    let summary = std.bytes.Bytes.with_capacity(2048)
+    summary.push_str("# Compare: ${range_label}\n")
+    summary.push_str("# Target:  ${ref_spec} (${target_commit_oid.short_hex(7)}) ${target_commit.summary}\n")
+    summary.push_str("# HEAD:    ${head_commit_oid.short_hex(7)} ${head_commit.summary}\n")
+    summary.push_str("# ${diffs.len()} file(s) changed\n\n")
+
+    let shown: u64 = 0
+    for fd in move diffs {
+        let tag = delta_kind_tag(fd.kind)
+        if shown < 120 {
+            summary.push_str("  ${tag}  ${fd.path}\n")
+            shown = shown + 1
+        }
+        let old_hex: Option<str> = match fd.old_oid {
+            .Some(o) => .Some(o.to_hex())
+            .None => .None
+        }
+        let new_hex: Option<str> = match fd.new_oid {
+            .Some(n) => .Some(n.to_hex())
+            .None => .None
+        }
+        files.push(GitRefChangedFile {
+            path: move fd.path
+            delta: move tag
+            old_mode: fd.old_mode
+            new_mode: fd.new_mode
+            old_oid: move old_hex
+            new_oid: move new_hex
+        })
+    }
+    if files.len() > shown {
+        summary.push_str("  ... (${files.len() - shown} more file(s)) ...\n")
+    }
+    if files.is_empty() {
+        summary.push_str("No differences in ${range_label}\n")
+    }
+
+    .Some(GitRefCompareResult {
+        ref_spec: ref_spec.clone()
+        use_merge_base: use_merge_base
+        base_oid: base_oid.to_hex()
+        base_short_oid: base_oid.short_hex(7)
+        head_oid: head_commit_oid.to_hex()
+        head_short_oid: head_commit_oid.short_hex(7)
+        range_label: move range_label
+        files: move files
+        summary_text: std.text.from_utf8_lossy(summary.view_of())
+    })
+}
+
+/// Compare `HEAD` against `ref_spec` via fast tree-to-tree diff (using 3-dot merge-base when
+/// `use_merge_base` is true, or 2-dot direct when false).
+pub fn GitContext.compare_against_ref(
+    mut gc: GitContext,
+    workspace_root: str,
+    ref_spec: str,
+    use_merge_base: bool,
+) -> Option<GitRefCompareResult> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let res: Option<GitRefCompareResult> = compare_against_ref_fallible(repo, ref_spec, use_merge_base) ?? .None
+    res
+}
+
+priv fn format_blob_pair_patch_fallible(
+    repo: git.Repo,
+    rel_path: str,
+    old_mode: u32,
+    new_mode: u32,
+    old_oid_hex: Option<str>,
+    new_oid_hex: Option<str>,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let store = git.object.Store.open(repo)?
+    let old_oid: Option<git.Oid> = match old_oid_hex {
+        .Some(h) => .Some(git.Oid.parse(h)?)
+        .None => .None
+    }
+    let new_oid: Option<git.Oid> = match new_oid_hex {
+        .Some(h) => .Some(git.Oid.parse(h)?)
+        .None => .None
+    }
+    let old_data: Vec<u8> = match old_oid {
+        .Some(o) => store.read_blob(o) ?? []
+        .None => []
+    }
+    let new_data: Vec<u8> = match new_oid {
+        .Some(n) => store.read_blob(n) ?? []
+        .None => []
+    }
+    let patch = git.diff.format_file_patch(
+        rel_path,
+        old_mode,
+        new_mode,
+        old_oid,
+        new_oid,
+        old_data.view_of(),
+        new_data.view_of(),
+        3u64,
+    )
+    if patch.len() <= max_bytes {
+        .Some(std.text.from_utf8_lossy(patch.view_of()))
+    } else {
+        let out = std.bytes.Bytes.with_capacity(max_bytes + 64)
+        out.push_bytes(patch.view_of()[0..max_bytes])
+        out.push_str("\n... (patch truncated) ...\n")
+        .Some(std.text.from_utf8_lossy(out.view_of()))
+    }
+}
+
+/// Lazily render a bounded unified diff patch for one file in a tree-to-tree branch comparison.
+pub fn GitContext.format_ref_file_patch(
+    mut gc: GitContext,
+    workspace_root: str,
+    rel_path: str,
+    old_mode: u32,
+    new_mode: u32,
+    old_oid_hex: Option<str>,
+    new_oid_hex: Option<str>,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let res: Option<str> = format_blob_pair_patch_fallible(repo, rel_path, old_mode, new_mode, old_oid_hex, new_oid_hex, max_bytes) ?? .None
+    res
+}
+
+priv const MAX_FILE_LOG_INSPECTED: u64 = 2048
+
+priv fn list_file_commits_fallible(
+    repo: git.Repo,
+    rel_path: str,
+    limit: u64,
+) -> Vec<GitCommitSummary> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let head_oid = match git.refs.resolve_head(repo)? {
+        .Some(o) => o
+        .None => return []
+    }
+    let store = git.object.Store.open(repo)?
+    let out: Vec<GitCommitSummary> = []
+    let cur_opt: Option<git.Oid> = .Some(head_oid)
+    let inspected: u64 = 0
+
+    while out.len() < limit && inspected < MAX_FILE_LOG_INSPECTED {
+        let oid = match cur_opt {
+            .Some(o) => o
+            .None => break
+        }
+        let commit = match read_commit_opt(mut store, oid) ?? .None {
+            .Some(c) => c
+            .None => break
+        }
+        inspected = inspected + 1
+
+        let cur_entry_opt = read_tree_path_opt(mut store, commit.tree, rel_path) ?? .None
+        let cur_blob_oid: Option<git.Oid> = match cur_entry_opt {
+            .Some(e) => .Some(e.oid)
+            .None => .None
+        }
+
+        let next_oid: Option<git.Oid> = if !commit.parents.is_empty() {
+            .Some(commit.parents[0])
+        } else {
+            .None
+        }
+        let parent_blob_oid: Option<git.Oid> = match next_oid {
+            .Some(poid) => match read_commit_opt(mut store, poid) ?? .None {
+                .Some(pcommit) => match read_tree_path_opt(mut store, pcommit.tree, rel_path) ?? .None {
+                    .Some(pe) => .Some(pe.oid)
+                    .None => .None
+                }
+                // Shallow boundary: treat parent as absent so current commit is recorded if file exists
+                .None => .None
+            }
+            .None => .None
+        }
+
+        let changed = match cur_blob_oid {
+            .Some(co) => match parent_blob_oid {
+                .Some(po) => co != po
+                .None => true
+            }
+            .None => parent_blob_oid.is_some()
+        }
+        if changed {
+            let short_id = oid.short_hex(7)
+            let full_id = oid.to_hex()
+            let date_str = format_unix_timestamp_utc(commit.author.timestamp)
+            let detail = "commit ${full_id}\nAuthor: ${commit.author.name} <${commit.author.email}>\nDate:   ${date_str}\n\n${commit.message}\n"
+            out.push(GitCommitSummary {
+                short_oid: move short_id
+                full_oid: move full_id
+                summary: commit.summary.clone()
+                author_name: commit.author.name.clone()
+                author_email: commit.author.email.clone()
+                detail_text: move detail
+            })
+        }
+        cur_opt = next_oid
+    }
+    out
+}
+
+/// List recent commits (first-parent) that modified, added, or deleted `file_path`.
+pub fn GitContext.list_file_commits(
+    mut gc: GitContext,
+    workspace_root: str,
+    file_path: str,
+    limit: u64,
+) -> Vec<GitCommitSummary> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return []
+    }
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return []
+    }
+    let rel = rel_path_in_repo(gc.repo_root, file_path)
+    list_file_commits_fallible(repo, rel, limit) ?? []
+}
+
+priv fn format_file_commit_patch_fallible(
+    repo: git.Repo,
+    full_oid: str,
+    rel_path: str,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let oid = git.Oid.parse(full_oid)?
+    let store = git.object.Store.open(repo)?
+    let commit = store.read_commit(oid)?
+    let date_str = format_unix_timestamp_utc(commit.author.timestamp)
+
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("commit ${full_oid}\n")
+    out.push_str("Author: ${commit.author.name} <${commit.author.email}>\n")
+    out.push_str("Date:   ${date_str}\n")
+    out.push_str("File:   ${rel_path}\n\n")
+    out.push_str(commit.message)
+    if !commit.message.ends_with("\n") {
+        out.push_str("\n")
+    }
+    out.push_str("\n")
+
+    let new_entry = read_tree_path_opt(mut store, commit.tree, rel_path) ?? .None
+    let old_entry: Option<git.object.TreeEntry> = if !commit.parents.is_empty() {
+        match read_commit_opt(mut store, commit.parents[0]) ?? .None {
+            .Some(pcommit) => read_tree_path_opt(mut store, pcommit.tree, rel_path) ?? .None
+            .None => .None
+        }
+    } else {
+        .None
+    }
+
+    let (old_mode, old_oid, old_data): (u32, Option<git.Oid>, Vec<u8>) = match old_entry {
+        .Some(e) => (e.mode, .Some(e.oid), store.read_blob(e.oid) ?? [])
+        .None => (0u32, .None, [])
+    }
+    let (new_mode, new_oid, new_data): (u32, Option<git.Oid>, Vec<u8>) = match new_entry {
+        .Some(e) => (e.mode, .Some(e.oid), store.read_blob(e.oid) ?? [])
+        .None => (0u32, .None, [])
+    }
+
+    let patch = git.diff.format_file_patch(
+        rel_path,
+        old_mode,
+        new_mode,
+        old_oid,
+        new_oid,
+        old_data.view_of(),
+        new_data.view_of(),
+        3u64,
+    )
+    let rem = if max_bytes > out.len() { max_bytes - out.len() } else { 0 }
+    if patch.len() <= rem {
+        out.push_bytes(patch.view_of())
+    } else {
+        let cap = if rem > 0 { rem } else { 0 }
+        out.push_bytes(patch.view_of()[0..cap])
+        out.push_str("\n... (patch truncated) ...\n")
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Format commit metadata + single-file unified diff patch for `file_path` at `full_oid`.
+pub fn GitContext.format_file_commit_patch(
+    mut gc: GitContext,
+    workspace_root: str,
+    full_oid: str,
+    file_path: str,
+    max_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } {
+    gc.ensure_loaded(workspace_root)
+    if gc.repo_root.is_empty() {
+        return .None
+    }
+    let repo = match discover_repo(workspace_root) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let rel = rel_path_in_repo(gc.repo_root, file_path)
+    format_file_commit_patch_fallible(repo, full_oid, rel, max_bytes) ?? .None
 }

@@ -193,3 +193,70 @@ test "C-x v menu discovers real Git repo branch, live gutter marks, C-x v ] / [ 
         }
     }
 }
+
+test "parse_branch_upstream_ref parses .git/config branch tracking sections accurately" {
+    let cfg = r#"
+[core]
+    repositoryformatversion = 0
+[branch "main"]
+    remote = origin
+    merge = refs/heads/main
+[branch "feat/auth"]
+    remote = upstream
+    merge = refs/heads/develop
+[branch "local-track"]
+    remote = .
+    merge = refs/heads/main
+"#
+    assert parse_branch_upstream_ref(cfg, "main") == .Some("refs/remotes/origin/main")
+    assert parse_branch_upstream_ref(cfg, "feat/auth") == .Some("refs/remotes/upstream/develop")
+    assert parse_branch_upstream_ref(cfg, "local-track") == .Some("refs/heads/main")
+    assert parse_branch_upstream_ref(cfg, "missing") == .None
+    assert parse_branch_upstream_ref(cfg, "") == .None
+}
+
+test "GitContext.status_branch_label formats ahead/behind counters and shared_fingerprint reacts" {
+    let gc = GitContext.new()
+    assert gc.status_branch_label() == ""
+
+    gc.branch = "main"
+    assert gc.status_branch_label() == "main"
+
+    gc.ahead = 2
+    assert gc.status_branch_label() == "main ↑2"
+
+    gc.ahead = 0
+    gc.behind = 3
+    assert gc.status_branch_label() == "main ↓3"
+
+    gc.ahead = 4
+    gc.behind = 1
+    assert gc.status_branch_label() == "main ↑4 ↓1"
+
+    let s = Session.new()
+    s.git_ctx.branch = "main"
+    let fp0 = s.shared_fingerprint()
+    s.git_ctx.ahead = 1
+    let fp1 = s.shared_fingerprint()
+    s.git_ctx.behind = 2
+    let fp2 = s.shared_fingerprint()
+    assert fp0 != fp1
+    assert fp1 != fp2
+}
+
+test "format_status_state_detail distinguishes staged, unstaged, combined, untracked, and conflict states" {
+    let staged = git.status.Entry { path: "a", index: .Modified, worktree: .Unchanged, conflict: .None }
+    assert format_status_state_detail(staged) == "staged"
+
+    let unstaged = git.status.Entry { path: "b", index: .Unchanged, worktree: .Modified, conflict: .None }
+    assert format_status_state_detail(unstaged) == "unstaged"
+
+    let both = git.status.Entry { path: "c", index: .Added, worktree: .Modified, conflict: .None }
+    assert format_status_state_detail(both) == "staged + unstaged"
+
+    let untracked = git.status.Entry { path: "d", index: .Unchanged, worktree: .Untracked, conflict: .None }
+    assert format_status_state_detail(untracked) == "untracked"
+
+    let conflict = git.status.Entry { path: "e", index: .Unchanged, worktree: .Unchanged, conflict: .BothModified }
+    assert format_status_state_detail(conflict) == "CONFLICT (both modified)"
+}

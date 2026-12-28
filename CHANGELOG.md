@@ -4,6 +4,15 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Pure-Blood Native Git Read Suite (`C-x v B`, `C-x v c`, `C-x v o`, `C-x v D`, `C-x v h`, Statusline Ahead/Behind)** (`pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/git_vc.blood`, `pkg/typo/server/picker.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/session/`):
+  - **Compare File vs. Branch/Ref (`C-x v B` / `git.diff-branch`)**: browse local branches, remote-tracking branches, and tags (or type any arbitrary rev spec like `HEAD~3` / short SHA via `git.rev.rev_parse`) with live syntax-highlighted unified diff previews of the active buffer against the selected ref; confirm opens a read-only `*diff (<ref>): <path>*.diff` buffer (`C-o` / `M-o` split supported).
+  - **Compare Branch/Repo vs. Ref (`C-x v c` / `git.compare-branch` & `M-x git.compare-branch-direct`)**: two-step ref picker with merge-base stat preview defaulting to 3-dot PR-style `merge_base(ref, HEAD)..HEAD` (plus 2-dot direct `ref..HEAD` via `git.compare-branch-direct`), drilling into a changed-files picker (`git.diff.diff_trees`) with lazy live unified diff previews and read-only `.diff` buffers on confirm.
+  - **Open File at Branch/Ref (`C-x v o` / `git.show-at-ref`)**: preview and open any file's snapshot at another branch, remote, tag, or revision in a read-only buffer preserving language syntax highlighting.
+  - **Staged vs. Unstaged & Conflict-Aware Status (`C-x v s`) + Staged Diff (`C-x v D` / `git.diff-staged`)**: upgraded `git.status` to read the Git index (`git.index`) and separate `staged`, `unstaged`, `staged + unstaged`, `untracked`, and `CONFLICT (...)` entries with distinct `HEAD -> Index` and `Index -> Worktree` diff sections; added `git.diff-staged` (`git.diff.diff_tree_to_index`) for the active file (or repo-wide staged diff).
+  - **Per-File Commit History (`C-x v h` / `git.file-log`)**: fast O(1) blob-OID-filtered first-parent commit history for the active file with live single-file unified patch previews.
+  - **Native Statusline Ahead/Behind Counters**: computes local ahead/behind counts (`↑N ↓M`) against configured `.git/config` upstream tracking refs (falling back to `refs/remotes/origin/<branch>`) in pure Blood and syncs them via `Session.shared_fingerprint`.
+
 ## [0.6.1] - 2026-12-27
 
 ### Fixed
