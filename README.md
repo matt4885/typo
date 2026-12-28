@@ -13,9 +13,9 @@
 ## Highlights
 
 - **Pure Emacs Ergonomics + First-Class Multi-Cursor**: Full Emacs motions (`C-f/b/n/p`, `M-f/b/a/e`, `M-{/}`, `M-m`, `M-r`, `M-]`), universal & numeric prefix arguments (`C-u`, `M-0..9`, `M--`), unified point+mark & multi-cursor editing (`M-s n/m/l`), kill ring with live preview (`M-y`), interactive literal/regex query-replace (`M-%` / `C-M-%`), `M-z` zap-to-char, `M-t` transpose-words, `C-c C` case cycling, `C-c +/-` number increment/decrement, language-aware `M-;` comment DWIM, `M-q` paragraph/comment reflow, keyboard macros (`C-x (` / `)` / `e`), smart auto-indent, and region indentation (`Tab`, `C-c >/<`).
-- **Helix Glass TUI & Directory / Docs Workflows**: Floating two-pane fuzzy pickers with live syntax-highlighted previews (`M-x`, `C-x p f`, `C-x p o` recent files, `C-x '` repeat last picker, ido-style directory-stepping `C-x C-f`, `C-x b`, `M-s g`, `M-s o`, `C-x t`), full interactive **Dired & Writable Dired (`wdired`)** (`C-x d` / `C-x C-j` / `C-x C-q`), go-to-path-at-point (`M-g F`), native `M-x manual` (`C-h m`) man-page viewer with xref following, clickable 2-column prefix-hint popups (`C-x`, `C-x p`, `C-x v`, `C-c`, `M-s`, `M-g`), binary split panes (`C-x 2/3/0/1/o`), soft wrap (`C-x w`), relative line numbers, and **223 built-in themes** with Oklab surface tinting and WCAG 2.1 AA contrast derivation.
+- **Helix Glass TUI & Directory / Docs Workflows**: Floating two-pane fuzzy pickers with live syntax-highlighted previews (`M-x`, `C-x p f`, `C-x p o` recent files, `C-x '` repeat last picker, ido-style directory-stepping `C-x C-f`, `C-x b`, `M-s g`, `M-s o`, `C-x t`), full interactive **Dired & Writable Dired (`wdired`)** (`C-x d` / `C-x C-j` / `C-x C-q`), go-to-path-at-point (`M-g F`), native `M-x manual` (`C-h m`) man-page viewer with xref following, clickable 2-column prefix-hint popups (`C-x`, `C-x p`, `C-x v`, `C-c`, `M-s`, `M-g`), binary split panes (`C-x 2/3/0/1/o`), soft wrap (`C-x w`) with optional visual-row navigation (`soft_wrap_visual_lines`), sub-row scrolling & hard-wrap affinity, relative line numbers, and **223 built-in themes** with automatic OS dark/light appearance tracking (`theme_mode = "auto"`, `C-c t T`), Oklab surface tinting, and WCAG 2.1 AA contrast derivation.
 - **IDE Intelligence (LSP & AST)**: Lazy, multi-language async LSP supervisor (`blood lsp`, `tsc`, `rust-analyzer`, `pyright-langserver`, `clangd`, or custom `[lsp.<lang>]`) with wavy diagnostic undercurls, floating completion popup (`C-c c` / `M-/`), hover docs (`C-c h`), goto-definition & jump-back (`M-.` / `M-,`), symbols, references, code actions (`C-c a`), workspace rename (`C-c r`), formatting (`C-c f`), and `tree_sitter` AST structural motions (`C-c e/E`, `C-M-h/a/e/n/p`).
-- **Native Git, Live Watcher, Compile & Integrated Terminal**: Zero-shell-out Git status/diff/log/gutter (`C-x v`) + 3-way external-edit merge (`C-x v m`), live filesystem auto-reload watcher (`watch`), async `M-x compile` (`C-x p c/d/r`, `C-x \``), and full interactive PTY + VT terminal panes (`M-x term` / `C-x p t`) with Emacs copy/line mode (`C-x p m`).
+- **Native Git, Live Watcher, Compile & Integrated Terminal**: Pure-Blood zero-shell-out Git suite — staged/unstaged/conflict-aware status (`C-x v s`), working-tree & staged diffs (`C-x v d` / `D`), file & branch-vs-ref comparisons (`C-x v B` / `c`), open file at branch/ref (`C-x v o`), commit & per-file history (`C-x v l` / `h`), blame (`C-x v b`), hunk preview/revert (`C-x v p` / `u`), 3-way merge (`C-x v m`), gutter signs, and statusline ahead/behind counters (`↑N ↓M`) — plus live filesystem auto-reload watcher (`watch`), async `M-x compile` (`C-x p c/d/r`, `C-x \``), and full interactive PTY + VT terminal panes (`M-x term` / `C-x p t`) with Emacs copy/line mode (`C-x p m`).
 - **Daemon/Client & Data Safety**: Multi-client authenticated loopback TCP daemon (`typo --daemon` / `typo attach`) with full parity (shared buffers, live LSP, watcher, compile, PTY term, `kv` frecency/cursor memory), atomic saves, Zstd-compressed persistent undo trees, and crash-recovery snapshots (`M-x buffer.recover`).
 - **Large-File & Keystroke Performance**: O(log N) UTF-8 B-tree Rope with zero-copy single-leaf views, dirty-line viewport rendering cache (~11–14 µs/keystroke), 64 KB streaming search, non-blocking background workspace search/replace, and local-window highlighting keep both everyday editing and 100 MB files responsive at sub-millisecond latency.
 
@@ -109,9 +109,9 @@ blood build typo.main --release -o ./typo
 | `C-x 2` / `3` / `0` / `1` / `o` | Horizontal split / vertical split / close / only / other pane |
 | `C-x p c` / `d` / `r` / `k` / `e` / `s` | Compile / compile in dir / recompile / kill / errors picker / show `*compilation*` |
 | `C-x p t` / `T` / `m` / `K` | Open terminal / new terminal / toggle char & copy mode / kill terminal |
-| `C-x v s` / `d` / `l` / `m` / `]` / `[` | Git changed files / diff / commit log / 3-way merge / next & prev hunk |
+| `C-x v s` / `d` / `D` / `B` / `c` / `o` / `l` / `h` / `b` / `m` | Git status / diff / staged diff / diff vs ref / compare branch / open at ref / log / file history / blame / 3-way merge |
 | `C-c c` / `h` / `d` / `a` / `f` / `r` / `l` | LSP complete / hover / diagnostics / code actions / format / rename / restart |
-| `C-c t` (`w` `l` `c` `i` `r` `d` `p` `g` `a` `Tab` `t` `,` `R`) | Live Toggles & Settings submenu (wrap, line numbers, cursorline, guides, ruler, inline diags, auto-pairs, git gutter, auto-complete, tabs/spaces, theme, settings picker, reload) |
+| `C-c t` (`w` `l` `c` `i` `r` `d` `p` `g` `a` `Tab` `t` `T` `,` `R`) | Live Toggles & Settings submenu (wrap, line numbers, cursorline, guides, ruler, inline diags, auto-pairs, git gutter, auto-complete, tabs/spaces, theme, theme mode, settings picker, reload) |
 | `M-.` / `M-,` / `M-g s` / `M-g w` / `M-g r` / `M-g e` / `E` | Goto definition / jump back / doc symbols / workspace symbols / references / next & prev compile error |
 | `C-c e` / `C-c E` / `C-M-h` / `C-M-a/e/n/p` | AST expand/shrink selection, select function, definition/sibling jumps |
 | `C-x t` / `C-x .` / `C-x ,` | Live Theme Picker (223 themes) / Live Settings Picker / open `config.toml` |
@@ -126,10 +126,14 @@ Press `C-x ,` inside `typo` to open `~/.config/typo/config.toml` (auto-created w
 ```toml
 [editor]
 theme = "tokyo-night"      # 223 built-in themes (C-x t to preview)
+# theme_mode = "auto"      # "manual" | "auto" | "dark" | "light" (tracks OS appearance live)
+# theme_dark = "tokyo-night"
+# theme_light = "one-light"
 tab_width = 4
 use_tabs = false
 line_numbers = "absolute"  # "absolute" | "relative" | "none"
 soft_wrap = false
+soft_wrap_visual_lines = false
 fill_column = 80
 git_gutter = true
 auto_complete = true

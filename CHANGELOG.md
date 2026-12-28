@@ -4,6 +4,8 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
 ### Added
 - **Automatic Light/Dark Theme Switching & Live OS Appearance Tracking (`theme_mode`, `theme_dark`, `theme_light`, `C-c t T`)** (`pkg/typo/proto/proto.blood`, `pkg/typo/core/commands.blood`, `pkg/typo/core/keymap.blood`, `pkg/typo/server/config.blood`, `pkg/typo/server/server.blood`, `pkg/typo/server/picker.blood`, `pkg/typo/server/session/`, `pkg/typo/tui/input.blood`, `app/typo/`):
   - Added `[editor].theme_mode` (`"manual"` | `"auto"` | `"dark"` | `"light"`, default `"manual"` so commenting out `theme_mode` disables auto-switching and uses `theme`), `[editor].theme_dark` (default `"tokyo-night"`), and `[editor].theme_light` (default `"one-light"`), all live-editable via `M-x set.theme-mode` (`C-c t T`), `M-x set.theme-dark`, `M-x set.theme-light`, `C-x t` (targeting the active theme slot), and `C-x .` Settings picker with `C-s` persistence and Damerau-Levenshtein config validation.
