@@ -728,6 +728,7 @@ pub fn default_emacs_keymap() -> KeymapTrie {
     cct.insert(KeyEvent.ch("h"), KeyBinding.Command { name: "set.prefix-hints", title: "Prefix hints" })
     cct.insert(KeyEvent.plain(.Tab), KeyBinding.Command { name: "set.use-tabs", title: "Tabs vs spaces" })
     cct.insert(KeyEvent.ch("t"), KeyBinding.Command { name: "set.theme", title: "Color theme" })
+    cct.insert(KeyEvent.ch("T"), KeyBinding.Command { name: "set.theme-mode", title: "Theme mode" })
     cct.insert(KeyEvent.ch(","), KeyBinding.Command { name: "config.settings", title: "All settings..." })
     cct.insert(KeyEvent.ch("R"), KeyBinding.Command { name: "config.reload", title: "Reload config" })
 

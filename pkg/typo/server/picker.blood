@@ -133,6 +133,13 @@ pub struct RankedCandidate {
     pub score: i64
 }
 
+@derive(Copy, Eq)
+pub enum ThemePickerSlot {
+    Theme
+    ThemeDark
+    ThemeLight
+}
+
 pub struct PickerState {
     pub kind: PickerKind
     pub title: str
@@ -143,6 +150,7 @@ pub struct PickerState {
     pub selected: u64
     pub scroll_offset: u64
     pub prev_theme: Option<str> = .None
+    pub theme_slot: ThemePickerSlot = .Theme
     pub prev_language: Option<LanguageBeforePicker> = .None
     pub open_in_split: Option<typo.core.SplitAxis> = .None
     pub browse_dir: str = ""

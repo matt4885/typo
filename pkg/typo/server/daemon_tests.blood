@@ -631,3 +631,63 @@ test "DaemonHub + ActorSinks: project.switch re-attaches watcher, resets LSP wor
         assert extra_lsp.is_empty()
     }
 }
+
+test "DaemonHub keeps per-client OS color_scheme independent under theme_mode = auto and broadcasts theme config changes" {
+    provide { std.sys.MemFs } {
+        let cfg = EditorConfig.default_config()
+        cfg.theme_mode = .Auto
+        cfg.theme_dark = "tokyo-night"
+        cfg.theme_light = "one-light"
+        let hub = DaemonHub.new(move cfg, "tok")
+        hub.connect_client(1)
+        hub.connect_client(2)
+
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Auth { token: "tok" })
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+        let _ = hub.handle_event(2, typo.proto.ClientEvent.Hello { kind: .Tui, cols: 80, rows: 24 })
+
+        // Client 2 switches to OS Light mode -> only Client 2 switches to one-light; Client 1 stays Dark!
+        let d_c2 = hub.handle_event(2, typo.proto.ClientEvent.SetColorScheme(.Light))
+        assert d_c2.len() == 1
+        assert d_c2[0].client_id == 2
+        match d_c2[0].msg {
+            typo.proto.ServerMsg.Frame(f) => assert f.theme_name == "one-light"
+            _ => assert false
+        }
+
+        // Client 1's own frame still renders tokyo-night
+        let d_c1 = hub.handle_event(1, typo.proto.ClientEvent.Resize { cols: 82, rows: 24 })
+        assert d_c1.len() == 1
+        assert d_c1[0].client_id == 1
+        match d_c1[0].msg {
+            typo.proto.ServerMsg.Frame(f) => assert f.theme_name == "tokyo-night"
+            _ => assert false
+        }
+
+        // Client 1 changes theme_light via M-x set.theme-light -> shared_fingerprint broadcasts updated light theme to Client 2!
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Paste("set.theme-light"))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = hub.handle_event(1, typo.proto.ClientEvent.Paste("catppuccin-latte"))
+        let d_commit = hub.handle_event(1, typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert d_commit.len() == 2
+        let saw_c1_dark = false
+        let saw_c2_latte = false
+        for deliv in d_commit {
+            match deliv.msg {
+                typo.proto.ServerMsg.Frame(f) => {
+                    if deliv.client_id == 1 && f.theme_name == "tokyo-night" {
+                        saw_c1_dark = true
+                    }
+                    if deliv.client_id == 2 && f.theme_name == "catppuccin-latte" {
+                        saw_c2_latte = true
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert saw_c1_dark
+        assert saw_c2_latte
+    }
+}

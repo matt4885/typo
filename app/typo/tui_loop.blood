@@ -55,6 +55,19 @@ priv fn new_tui_client_state(
     }
 }
 
+/// Apply any terminal protocol modes unlocked by startup probe replies via `terminal.Host.apply`
+/// (including DEC Mode 2031 live light/dark notifications, with automatic teardown on exit).
+priv fn tui_sync_host_modes(mut ui: TuiClientState, mut h: terminal.Host) -> bool needs {
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    if ui.rt.modes.want != 0u8 {
+        return h.apply(mut ui.rt.modes)
+    }
+    true
+}
+
 priv fn resolve_terminal_cursor_shape(frame: typo.proto.ViewFrame) -> terminal.CursorShape {
     let in_input = frame.picker.is_some() || frame.prompt.is_some() || frame.search_prompt.is_some()
     if in_input {
@@ -165,6 +178,9 @@ priv fn tui_render_if_dirty(
     std.os.Libc,
     std.os.ExitCleanup,
 } {
+    if !tui_sync_host_modes(mut ui, mut h) {
+        return false
+    }
     if !ui.rt.is_dirty() {
         return true
     }

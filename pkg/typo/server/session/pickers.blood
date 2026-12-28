@@ -182,12 +182,21 @@ priv fn reopen_last_picker(mut s: Session) needs { std.sys.Fs } {
     refresh_picker_disk_preview(mut s)
 }
 
+priv fn restore_theme_picker_slot(mut s: Session, slot: ThemePickerSlot, move prev_theme: str) {
+    match slot {
+        ThemePickerSlot.Theme => s.config.theme = move prev_theme
+        ThemePickerSlot.ThemeDark => s.config.theme_dark = move prev_theme
+        ThemePickerSlot.ThemeLight => s.config.theme_light = move prev_theme
+    }
+    s.ui.theme_preview = .None
+}
+
 priv fn close_picker_and_cancel(mut s: Session) {
     let was_async = match std.mem.take(mut s.ui.picker) {
         .Some(p) => {
             remember_last_picker(mut s, p)
             if p.prev_theme is .Some(prev_theme) {
-                s.config.theme = move prev_theme
+                restore_theme_picker_slot(mut s, p.theme_slot, move prev_theme)
             }
             if p.prev_language is .Some(lbp) {
                 if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
@@ -198,6 +207,7 @@ priv fn close_picker_and_cancel(mut s: Session) {
         }
         .None => false
     }
+    s.ui.theme_preview = .None
     if s.ui.active_ext_picker_id is .Some(prev_id) {
         clear_ext_picker_entry(mut s, prev_id)
         s.ui.active_ext_picker_id = .None
@@ -1170,7 +1180,24 @@ priv fn open_git_status_picker(mut s: Session) needs { std.sys.Fs } {
     s.ui.picker = .Some(move p)
 }
 
+priv fn active_theme_picker_slot(s: Session) -> ThemePickerSlot {
+    match s.config.theme_mode {
+        typo.proto.ThemeMode.Manual => .Theme
+        typo.proto.ThemeMode.Dark => .ThemeDark
+        typo.proto.ThemeMode.Light => .ThemeLight
+        typo.proto.ThemeMode.Auto => match s.ui.color_scheme {
+            typo.proto.ColorScheme.Dark => .ThemeDark
+            typo.proto.ColorScheme.Light => .ThemeLight
+        }
+    }
+}
+
 priv fn open_theme_picker(mut s: Session) {
+    let slot = active_theme_picker_slot(s)
+    open_theme_picker_for_slot(mut s, slot)
+}
+
+priv fn open_theme_picker_for_slot(mut s: Session, slot: ThemePickerSlot) {
     let themes = typo.core.builtin_themes()
     let sample_code = r#"namespace demo
 
@@ -1183,12 +1210,22 @@ pub fn greet(name: str) -> str {
 }
 "#
 
-    let prev_theme = s.config.theme.clone()
+    let current_theme = match slot {
+        ThemePickerSlot.Theme => s.config.theme.clone()
+        ThemePickerSlot.ThemeDark => s.config.theme_dark.clone()
+        ThemePickerSlot.ThemeLight => s.config.theme_light.clone()
+    }
+    let prev_theme = current_theme.clone()
+    let picker_title = match slot {
+        ThemePickerSlot.Theme => "Color Theme (C-x t) — preview.blood"
+        ThemePickerSlot.ThemeDark => "Dark Color Theme (theme_dark) — preview.blood"
+        ThemePickerSlot.ThemeLight => "Light Color Theme (theme_light) — preview.blood"
+    }
     let cands: Vec<PickerCandidate> = []
     let active_idx: u64 = 0
     let i: u64 = 0
     for info in themes {
-        let is_cur = info.name == s.config.theme
+        let is_cur = info.name == current_theme
         if is_cur {
             active_idx = i
         }
@@ -1204,13 +1241,14 @@ pub fn greet(name: str) -> str {
     }
     let p = PickerState {
         kind: .Themes
-        title: "Color Theme (C-x t) — preview.blood"
+        title: move picker_title
         query: ""
         candidates: move cands
         filtered: []
         selected: 0
         scroll_offset: 0
         prev_theme: .Some(move prev_theme)
+        theme_slot: slot
     }
     p.refilter()
     if active_idx > 0 {
@@ -1218,6 +1256,9 @@ pub fn greet(name: str) -> str {
         p.move_selection(active_idx.to_i64(), vis)
     }
     s.ui.picker = .Some(move p)
+    if slot != .Theme || s.config.theme_mode != .Manual {
+        s.ui.theme_preview = .Some(move current_theme)
+    }
 }
 
 priv fn open_language_picker(mut s: Session) {
@@ -1311,7 +1352,16 @@ priv fn apply_live_theme_preview(mut s: Session) {
         if p.kind == .Themes {
             if p.selected_candidate_index() is .Some(cidx) {
                 if p.candidates[cidx].target is PickerTarget.Theme(th) {
-                    s.config.theme = th.clone()
+                    if p.theme_slot == .Theme {
+                        s.config.theme = th.clone()
+                        if s.config.theme_mode != .Manual {
+                            s.ui.theme_preview = .Some(th.clone())
+                        }
+                    } else {
+                        // Keep dark/light slot previews client-local until confirm so other daemon
+                        // clients are not flashed while browsing themes.
+                        s.ui.theme_preview = .Some(th.clone())
+                    }
                 }
             }
         }
@@ -1699,8 +1749,21 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
                 }
             }
             PickerTarget.Theme(th) => {
-                s.config.theme = th.clone()
-                log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")
+                s.ui.theme_preview = .None
+                match p.theme_slot {
+                    ThemePickerSlot.Theme => {
+                        s.config.theme = th.clone()
+                        log_message(mut s, "Theme: ${th} (session only — set in C-x , to save)")
+                    }
+                    ThemePickerSlot.ThemeDark => {
+                        s.config.theme_dark = th.clone()
+                        log_message(mut s, "Dark theme: ${th} (session only — set theme_dark in C-x , to save)")
+                    }
+                    ThemePickerSlot.ThemeLight => {
+                        s.config.theme_light = th.clone()
+                        log_message(mut s, "Light theme: ${th} (session only — set theme_light in C-x , to save)")
+                    }
+                }
             }
             PickerTarget.Language { name: lang, buffer_id: _, line: _ } => {
                 let target_bidx = match p.prev_language {
@@ -1920,8 +1983,9 @@ priv fn confirm_picker_with_split(mut s: Session, split_override: Option<typo.co
         confirm_git_ref_action(mut s, p.kind, raw_rev, p.git_file_path, eff_split)
     } else {
         if p.prev_theme is .Some(prev_theme) {
-            s.config.theme = move prev_theme
+            restore_theme_picker_slot(mut s, p.theme_slot, move prev_theme)
         }
+        s.ui.theme_preview = .None
         if p.prev_language is .Some(lbp) {
             if s.find_buffer_index(lbp.buffer_id) is .Some(bidx) {
                 s.buffers[bidx].language_override = move lbp.prev

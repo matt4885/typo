@@ -1,5 +1,21 @@
 namespace typo.server
 
+pub fn format_theme_mode(mode: typo.proto.ThemeMode) -> str {
+    match mode {
+        .Manual => "manual"
+        .Auto => "auto"
+        .Dark => "dark"
+        .Light => "light"
+    }
+}
+
+pub fn format_color_scheme(scheme: typo.proto.ColorScheme) -> str {
+    match scheme {
+        .Dark => "dark"
+        .Light => "light"
+    }
+}
+
 pub fn format_line_numbers_mode(mode: typo.proto.LineNumbers) -> str {
     match mode {
         .Absolute => "absolute"
@@ -66,6 +82,9 @@ pub fn format_search_case_mode(mode: typo.core.SearchCaseMode) -> str {
 @derive(Copy, Eq)
 pub enum SettingId {
     Theme
+    ThemeMode
+    ThemeDark
+    ThemeLight
     LineNumbers
     MinGutterWidth
     TabBar
@@ -224,6 +243,22 @@ pub fn all_setting_descriptors() -> Vec<SettingDescriptor> {
         id: .Theme, key: "theme", cmd_name: "set.theme",
         title: "Color theme", category: "Appearance", default_display: "tokyo-night", kind: .Theme,
         doc: "Editor color palette with Oklab surface tinting and WCAG AA contrast derivation.",
+    })
+    out.push(SettingDescriptor {
+        id: .ThemeMode, key: "theme_mode", cmd_name: "set.theme-mode",
+        title: "Theme mode", category: "Appearance", default_display: "manual",
+        kind: .Cycle { options: "manual|auto|dark|light" },
+        doc: "Theme selection mode: manual uses `theme`; auto follows OS/terminal appearance live (DEC Mode 2031 / OSC 11); dark and light force `theme_dark` or `theme_light`.",
+    })
+    out.push(SettingDescriptor {
+        id: .ThemeDark, key: "theme_dark", cmd_name: "set.theme-dark",
+        title: "Dark color theme", category: "Appearance", default_display: "tokyo-night", kind: .Theme,
+        doc: "Color palette used when `theme_mode` is `dark` or when `theme_mode` is `auto` on a dark OS/terminal.",
+    })
+    out.push(SettingDescriptor {
+        id: .ThemeLight, key: "theme_light", cmd_name: "set.theme-light",
+        title: "Light color theme", category: "Appearance", default_display: "one-light", kind: .Theme,
+        doc: "Color palette used when `theme_mode` is `light` or when `theme_mode` is `auto` on a light OS/terminal.",
     })
     out.push(SettingDescriptor {
         id: .LineNumbers, key: "line_numbers", cmd_name: "set.line-numbers",
@@ -646,6 +681,9 @@ pub fn find_setting_by_command(cmd_name: str) -> Option<SettingDescriptor> {
 pub fn read_setting_value(config: EditorConfig, id: SettingId) -> SettingValue {
     match id {
         .Theme => .Str(config.theme.clone())
+        .ThemeMode => .Str(format_theme_mode(config.theme_mode))
+        .ThemeDark => .Str(config.theme_dark.clone())
+        .ThemeLight => .Str(config.theme_light.clone())
         .LineNumbers => .Str(format_line_numbers_mode(config.line_numbers))
         .MinGutterWidth => .Int(config.min_gutter_width)
         .TabBar => .Str(format_tab_bar_mode(config.tab_bar))
@@ -768,6 +806,8 @@ pub fn write_setting_u64(mut config: EditorConfig, id: SettingId, value: u64) ->
 pub fn write_setting_str(mut config: EditorConfig, id: SettingId, move value: str) -> bool {
     match id {
         .Theme => { config.theme = move value; true }
+        .ThemeDark => { config.theme_dark = move value; true }
+        .ThemeLight => { config.theme_light = move value; true }
         .SoftWrapIndicator => { config.soft_wrap_indicator = move value; true }
         .WhitespaceSpace => { config.whitespace_space = move value; true }
         .WhitespaceTab => { config.whitespace_tab = move value; true }
@@ -804,6 +844,7 @@ pub fn validate_str_setting(rule: StrValidation, raw: str) -> Option<str> {
 
 pub fn parse_and_set_enum_setting(mut config: EditorConfig, id: SettingId, raw: str) -> bool {
     match id {
+        .ThemeMode => if parse_theme_mode(raw) is .Some(m) { config.theme_mode = m; true } else { false }
         .LineNumbers => if parse_line_numbers(raw) is .Some(m) { config.line_numbers = m; true } else { false }
         .TabBar => if parse_tab_bar_mode(raw) is .Some(m) { config.tab_bar = m; true } else { false }
         .PaneHeaders => if parse_pane_headers_mode(raw) is .Some(m) { config.pane_headers = m; true } else { false }
@@ -818,6 +859,15 @@ pub fn parse_and_set_enum_setting(mut config: EditorConfig, id: SettingId, raw: 
 
 pub fn cycle_enum_setting(mut config: EditorConfig, id: SettingId) -> Option<str> {
     match id {
+        .ThemeMode => {
+            config.theme_mode = match config.theme_mode {
+                .Manual => .Auto
+                .Auto => .Dark
+                .Dark => .Light
+                .Light => .Manual
+            }
+            .Some(format_theme_mode(config.theme_mode))
+        }
         .LineNumbers => {
             config.line_numbers = match config.line_numbers { .Absolute => .Relative, .Relative => .None, .None => .Absolute }
             .Some(format_line_numbers_mode(config.line_numbers))
@@ -1244,7 +1294,16 @@ priv fn toggle_or_cycle_setting_desc(mut s: Session, desc: SettingDescriptor) ->
                     sync_active_lang_override_eol(mut s, s.config.default_line_ending)
                 }
                 apply_setting_side_effect(mut s, desc.effect, true)
-                s.message = "${label}: ${val_str}"
+                if desc.id == .ThemeMode {
+                    let eff_theme = s.effective_theme_name()
+                    if s.config.theme_mode == .Auto {
+                        s.message = "${label}: auto (${format_color_scheme(s.ui.color_scheme)} → ${eff_theme})"
+                    } else {
+                        s.message = "${label}: ${val_str} (${eff_theme})"
+                    }
+                } else {
+                    s.message = "${label}: ${val_str}"
+                }
                 true
             } else {
                 false
@@ -1387,7 +1446,15 @@ priv fn apply_settings_picker_action(
     move p: PickerState,
 ) needs { std.sys.Fs } {
     if key == "theme" {
-        open_theme_picker(mut s)
+        open_theme_picker_for_slot(mut s, .Theme)
+        return
+    }
+    if key == "theme_dark" {
+        open_theme_picker_for_slot(mut s, .ThemeDark)
+        return
+    }
+    if key == "theme_light" {
+        open_theme_picker_for_slot(mut s, .ThemeLight)
         return
     }
     if toggle_or_cycle_setting(mut s, key) {
@@ -1439,7 +1506,11 @@ priv fn dispatch_settings_command(mut s: Session, name: str) -> CmdDispatch need
         }
     }
     match desc.kind {
-        SettingKind.Theme => open_theme_picker(mut s)
+        SettingKind.Theme => match desc.id {
+            .ThemeDark => open_theme_picker_for_slot(mut s, .ThemeDark)
+            .ThemeLight => open_theme_picker_for_slot(mut s, .ThemeLight)
+            _ => open_theme_picker(mut s)
+        }
         SettingKind.Bool { .. } | SettingKind.Cycle { .. } => {
             let _ = toggle_or_cycle_setting_desc(mut s, desc)
         }

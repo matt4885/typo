@@ -33,6 +33,8 @@ test "wire codec round-trips ClientEvent and handles partial frames" {
         target: typo.core.PaneId { raw: 1 }
         zone: .Bottom
     }, mut buf)
+    encode_client_event(ClientEvent.SetColorScheme(.Light), mut buf)
+    encode_client_event(ClientEvent.SetColorScheme(.Dark), mut buf)
 
     let raw = buf.view_of()
     // Partial prefix returns NeedMore
@@ -85,6 +87,20 @@ test "wire codec round-trips ClientEvent and handles partial frames" {
             assert source == typo.core.PaneId { raw: 2 }
             assert target == typo.core.PaneId { raw: 1 }
             assert zone == .Bottom
+            off = off + consumed
+        }
+        _ => assert false
+    }
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.SetColorScheme(scheme), consumed } => {
+            assert scheme == .Light
+            off = off + consumed
+        }
+        _ => assert false
+    }
+    match try_decode_client_event(raw[off..raw.len()]) {
+        FrameDecode.Message { msg: ClientEvent.SetColorScheme(scheme), consumed } => {
+            assert scheme == .Dark
             off = off + consumed
         }
         _ => assert false

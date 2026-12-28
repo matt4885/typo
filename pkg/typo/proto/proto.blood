@@ -47,6 +47,7 @@ pub enum ClientEvent {
     PrefixEntryClick { index: u64 }
     DismissOverlay
     Resize { cols: u32, rows: u32 }
+    SetColorScheme(ColorScheme)
     Disconnect
     ShutdownDaemon
 }
@@ -136,6 +137,20 @@ pub enum WhitespaceMode {
     None
     Trailing
     All
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum ThemeMode {
+    Manual
+    Auto
+    Dark
+    Light
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum ColorScheme {
+    Dark
+    Light
 }
 
 @derive(Copy, Eq, bind.Pack)

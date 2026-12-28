@@ -40,7 +40,7 @@ priv fn is_kitty_functional_or_control(code: u32) -> bool {
         || (code >= 55296u32 && code <= 63743u32)
 }
 
-/// Translate non-mouse `pkg/terminal` input events (keys, paste, resize) into `typo.proto.ClientEvent`.
+/// Translate non-mouse `pkg/terminal` input events (keys, paste, resize, background/color-scheme) into `typo.proto.ClientEvent`.
 pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.ClientEvent> {
     match ev {
         terminal.Event.Key { code, mods, kind, key: _, us_key: _ } => {
@@ -149,6 +149,14 @@ pub fn translate_event(ev: terminal.Event, rx: [u8]) -> Option<typo.proto.Client
         }
         terminal.Event.Resize { cols, rows, width: _, height: _, inband: _ } => {
             .Some(typo.proto.ClientEvent.Resize { cols: cols, rows: rows })
+        }
+        terminal.Event.Background { light, rgb: _ } => {
+            let scheme = if light {
+                typo.proto.ColorScheme.Light
+            } else {
+                typo.proto.ColorScheme.Dark
+            }
+            .Some(typo.proto.ClientEvent.SetColorScheme(scheme))
         }
         _ => .None
     }

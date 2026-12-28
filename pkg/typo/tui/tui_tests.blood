@@ -1723,3 +1723,15 @@ test "TestApp renders signature help popup on-screen when cursor column exceeds 
     assert app.contains("a: u64")
     assert app.contains("First parameter")
 }
+
+test "translate_event maps OSC 11 and DEC Mode 2031 Background events to SetColorScheme" {
+    let empty_rx: [u8; 0] = []
+    match translate_event(terminal.Event.Background { light: true, rgb: .None }, empty_rx) {
+        .Some(typo.proto.ClientEvent.SetColorScheme(scheme)) => assert scheme == .Light
+        _ => assert false
+    }
+    match translate_event(terminal.Event.Background { light: false, rgb: .Some(0x1a1b26u32) }, empty_rx) {
+        .Some(typo.proto.ClientEvent.SetColorScheme(scheme)) => assert scheme == .Dark
+        _ => assert false
+    }
+}

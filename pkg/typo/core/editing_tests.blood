@@ -129,7 +129,7 @@ test "keymap trie resolves Emacs chords and generates prefix hints" {
     match km.resolve(cct.view_of()) {
         KeyLookup.Prefix { title, hints } => {
             assert title == "Toggles & Settings"
-            assert hints.len() == 18
+            assert hints.len() == 19
         }
         _ => assert false
     }

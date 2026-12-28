@@ -157,4 +157,32 @@ test "help_text documents current CLI subcommands, flags, and keybindings" {
     assert h.contains("C-x ' repeat picker")
     assert h.contains("F file at point")
     assert h.contains("C cycle case")
+    assert h.contains("t/T theme/mode")
+}
+
+test "TuiClientState decodes DECRPM 2031, live Mode 2031 (?997;1/2n), and OSC 11 into SetColorScheme" {
+    let ws = terminal.Winsize { ws_row: 24u16, ws_col: 80u16, ws_xpixel: 0u16, ws_ypixel: 0u16 }
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false }
+    let cfg = default_tui_run_config("typo", true)
+    let ui = new_tui_client_state(ws, move caps, cfg, "")
+    assert !ui.rt.caps.color_scheme_updates
+
+    // Feed DECRPM 2031;2$y (Mode 2031 reset, settable) + OSC 11 light background + Mode 2031 dark & light updates
+    let wire = std.bytes.of_str("\u{1b}[?2031;2$$y\u{1b}]11;rgb:ffff/ffff/ffff\u{1b}\\\u{1b}[?997;1n\u{1b}[?997;2n")
+    ui.events.clear()
+    ui.rt.step_bytes(wire.view_of(), 1_000_000u64, mut ui.events)
+
+    let schemes: Vec<typo.proto.ColorScheme> = []
+    for ev in ui.events {
+        let _ = ui.rt.route_event(ev)
+        if typo.tui.translate_event(ev, ui.rt.rx.view_of()) is .Some(typo.proto.ClientEvent.SetColorScheme(sc)) {
+            schemes.push(sc)
+        }
+    }
+    assert ui.rt.caps.color_scheme_updates
+    assert ui.rt.modes.want != 0u8
+    assert schemes.len() == 3
+    assert schemes[0] == .Light
+    assert schemes[1] == .Dark
+    assert schemes[2] == .Light
 }

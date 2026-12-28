@@ -219,6 +219,8 @@ priv struct ClientUiState {
     render_cache_misses: u64
     render_cache_reused_lines: u64
     render_cache_rebuilt_lines: u64
+    color_scheme: typo.proto.ColorScheme
+    theme_preview: Option<str>
 }
 
 priv fn ClientUiState.new() -> ClientUiState {
@@ -271,6 +273,8 @@ priv fn ClientUiState.new() -> ClientUiState {
         render_cache_misses: 0
         render_cache_reused_lines: 0
         render_cache_rebuilt_lines: 0
+        color_scheme: .Dark
+        theme_preview: .None
     }
 }
 
@@ -575,6 +579,24 @@ priv fn hash_str_seeded(seed: u64, s: str) -> u64 {
     h.finish()
 }
 
+/// Resolve the effective active theme name for the current client, honoring any open live
+/// theme picker preview first, then `theme_mode` (`manual`, `auto`, `dark`, `light`) and the
+/// client's detected OS/terminal color scheme.
+pub fn Session.effective_theme_name(s: Session) -> str {
+    if s.ui.theme_preview is .Some(preview) {
+        return preview.clone()
+    }
+    match s.config.theme_mode {
+        typo.proto.ThemeMode.Manual => s.config.theme.clone()
+        typo.proto.ThemeMode.Dark => s.config.theme_dark.clone()
+        typo.proto.ThemeMode.Light => s.config.theme_light.clone()
+        typo.proto.ThemeMode.Auto => match s.ui.color_scheme {
+            typo.proto.ColorScheme.Dark => s.config.theme_dark.clone()
+            typo.proto.ColorScheme.Light => s.config.theme_light.clone()
+        }
+    }
+}
+
 /// Fingerprint of shared workspace state (buffers, buffer revisions, dirty state, workspace root,
 /// Git branch, and theme/config) used by `DaemonHub` to broadcast fresh frames to other clients.
 pub fn Session.shared_fingerprint(s: Session) -> u64 {
@@ -588,6 +610,15 @@ pub fn Session.shared_fingerprint(s: Session) -> u64 {
         }
     }
     acc = acc + s.config.theme.len() * 7 + (if !s.config.theme.is_empty() { s.config.theme.byte(0).to_u64() * 257 } else { 0 })
+    let tm_tag: u64 = match s.config.theme_mode {
+        typo.proto.ThemeMode.Manual => 0
+        typo.proto.ThemeMode.Auto => 71
+        typo.proto.ThemeMode.Dark => 139
+        typo.proto.ThemeMode.Light => 211
+    }
+    acc = acc + tm_tag
+    acc = acc + s.config.theme_dark.len() * 11 + (if !s.config.theme_dark.is_empty() { s.config.theme_dark.byte(0).to_u64() * 263 } else { 0 })
+    acc = acc + s.config.theme_light.len() * 17 + (if !s.config.theme_light.is_empty() { s.config.theme_light.byte(0).to_u64() * 269 } else { 0 })
     let ln_tag: u64 = match s.config.line_numbers {
         typo.proto.LineNumbers.None => 0
         typo.proto.LineNumbers.Absolute => 521
@@ -1436,8 +1467,10 @@ priv fn reload_config_live(mut s: Session) -> str needs { std.sys.Fs } {
             refresh_visible_git_diffs(mut s)
             if res.loaded_count == 0 {
                 "Using default config (no config.toml found)"
-            } else {
+            } else if s.config.theme_mode == .Manual {
                 "Config reloaded (${s.config.theme})"
+            } else {
+                "Config reloaded (${s.effective_theme_name()}, mode: ${format_theme_mode(s.config.theme_mode)})"
             }
         }
     }

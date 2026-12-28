@@ -92,6 +92,9 @@ pub fn EffectiveBufferConfig.tab_text(eff: EffectiveBufferConfig) -> str {
 
 pub struct EditorConfig {
     pub theme: str = "tokyo-night"
+    pub theme_mode: typo.proto.ThemeMode = .Manual
+    pub theme_dark: str = "tokyo-night"
+    pub theme_light: str = "one-light"
     pub tab_width: u64 = 4
     pub use_tabs: bool = false
     pub scrolloff: u64 = 3
@@ -159,6 +162,16 @@ pub struct EditorConfig {
     pub tree_sitter_grammars: Vec<TreeSitterGrammarConfig>
     pub language_overrides: Vec<LanguageOverrideConfig> = []
     pub file_types: Vec<FileTypeMapping> = []
+}
+
+pub fn parse_theme_mode(raw: str) -> Option<typo.proto.ThemeMode> {
+    match ascii_lower(raw.trim()) {
+        "manual" => .Some(.Manual)
+        "auto" | "system" => .Some(.Auto)
+        "dark" => .Some(.Dark)
+        "light" => .Some(.Light)
+        _ => .None
+    }
 }
 
 pub fn parse_tab_bar_mode(raw: str) -> Option<typo.proto.TabBarMode> {
@@ -513,6 +526,13 @@ pub fn default_config_template() -> str {
 #   "tokyo-night" | "catppuccin-mocha" | "gruvbox-dark" | "rose-pine" | "nord" | "one-light"
 #   Plus all Helix themes: "default", "dracula", "kanagawa", "everforest-dark", "solarized-light", ...
 theme = "tokyo-night"
+# Automatic light/dark theme switching ("manual" | "auto" | "dark" | "light"):
+#   "manual" uses `theme` above; "auto" follows OS/terminal appearance live (DEC Mode 2031 / OSC 11);
+#   "dark" and "light" force `theme_dark` or `theme_light`.
+# Comment out `theme_mode` to disable auto-switching and always use `theme`.
+# theme_mode = "auto"
+# theme_dark = "tokyo-night"
+# theme_light = "one-light"
 
 tab_width = 4
 use_tabs = false
@@ -712,7 +732,7 @@ pub fn merge_config_toml(mut base: EditorConfig, text: str) fails { toml.Error }
                 SettingKind.Theme => {
                     if ed.get_str(desc.key) is .Some(th) {
                         if !th.is_empty() {
-                            base.theme = th.clone()
+                            let _ = write_setting_str(mut base, desc.id, th.clone())
                         }
                     }
                 }
@@ -1023,7 +1043,18 @@ pub fn format_health_report(filter_lang: Option<str>) -> str needs { std.sys.Fs,
         out.push_str("\n")
     }
     out.push_str("  Theme       : ")
-    out.push_str(loaded.config.theme)
+    if loaded.config.theme_mode == .Manual {
+        out.push_str(loaded.config.theme)
+    } else {
+        out.push_str(loaded.config.theme)
+        out.push_str(" (mode: ")
+        out.push_str(format_theme_mode(loaded.config.theme_mode))
+        out.push_str(", dark: ")
+        out.push_str(loaded.config.theme_dark)
+        out.push_str(", light: ")
+        out.push_str(loaded.config.theme_light)
+        out.push_str(")")
+    }
     out.push_str("\n")
 
     let term_env = std.sys.Env.var("TERM") ?? "(unset)"
@@ -1297,13 +1328,26 @@ priv fn format_expected_choices(choices: Vec<str>) -> str {
     out
 }
 
-priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
-    if !typo.core.is_builtin_theme(config.theme) {
+priv fn validate_theme_field(key: str, theme_name: str, fallback: str) -> Option<str> {
+    if !typo.core.is_builtin_theme(theme_name) {
         let valid_themes = typo.core.builtin_theme_names()
-        return match suggest_closest(config.theme, valid_themes, 3) {
-            .Some(hint) => .Some("Unknown theme '${config.theme}' — did you mean '${hint}'?")
-            .None => .Some("Unknown theme '${config.theme}' (using tokyo-night fallback)")
+        return match suggest_closest(theme_name, valid_themes, 3) {
+            .Some(hint) => .Some("Unknown ${key} '${theme_name}' — did you mean '${hint}'?")
+            .None => .Some("Unknown ${key} '${theme_name}' (using ${fallback} fallback)")
         }
+    }
+    .None
+}
+
+priv fn validate_config_semantics(config: EditorConfig) -> Option<str> {
+    if validate_theme_field("theme", config.theme, "tokyo-night") is .Some(w) {
+        return .Some(move w)
+    }
+    if validate_theme_field("theme_dark", config.theme_dark, "tokyo-night") is .Some(w) {
+        return .Some(move w)
+    }
+    if validate_theme_field("theme_light", config.theme_light, "one-light") is .Some(w) {
+        return .Some(move w)
     }
 
     for desc in all_setting_descriptors() {

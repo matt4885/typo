@@ -2934,7 +2934,7 @@ priv fn finish_snapshot(
         transparent_bg: s.config.transparent_bg
         whitespace: s.config.whitespace
         soft_wrap_indicator: s.config.soft_wrap_indicator.clone()
-        theme_name: s.config.theme.clone()
+        theme_name: s.effective_theme_name()
         tabs: move tabs
         layout: move layout_view
         status: typo.proto.StatusModel {

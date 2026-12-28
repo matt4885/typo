@@ -1748,3 +1748,137 @@ test "SettingDescriptor table invariants: unique keys/commands, formatting, pick
         }
     }
 }
+
+test "theme_mode (manual/auto/dark/light), theme_dark/theme_light, live OS SetColorScheme, picker slots, and TOML persistence" {
+    provide { std.sys.MemFs } {
+        // 1. Default / commented-out theme_mode stays manual and ignores OS color scheme updates
+        let manual_toml = r#"
+[editor]
+theme = "dracula"
+# theme_mode = "auto"
+# theme_dark = "tokyo-night"
+# theme_light = "one-light"
+"#
+        let cfg_manual = parse_config_toml(manual_toml) ?? EditorConfig.default_config()
+        assert cfg_manual.theme == "dracula"
+        assert cfg_manual.theme_mode == .Manual
+        assert cfg_manual.theme_dark == "tokyo-night"
+        assert cfg_manual.theme_light == "one-light"
+
+        let s_manual = Session.new_with_config(move cfg_manual)
+        let _ = s_manual.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 28 })
+        assert s_manual.snapshot().theme_name == "dracula"
+        // OS switches to Light while in manual mode: remembered silently, no forced redraw
+        assert s_manual.step(typo.proto.ClientEvent.SetColorScheme(.Light)).is_none()
+        assert s_manual.snapshot().theme_name == "dracula"
+
+        // Cycling theme_mode via C-c t T switches manual -> auto and immediately uses remembered Light scheme!
+        let _ = s_manual.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("c")))
+        let _ = s_manual.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s_manual.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("T")))
+        assert s_manual.config.theme_mode == .Auto
+        assert s_manual.snapshot().theme_name == "one-light"
+
+        // 2. Explicit theme_mode = "auto" with custom dark/light pair switches live on SetColorScheme
+        let auto_toml = r#"
+[editor]
+theme = "dracula"
+theme_mode = "auto"
+theme_dark = "catppuccin-mocha"
+theme_light = "catppuccin-latte"
+"#
+        let cfg_auto = parse_config_toml(auto_toml) ?? EditorConfig.default_config()
+        assert cfg_auto.theme_mode == .Auto
+        assert cfg_auto.theme_dark == "catppuccin-mocha"
+        assert cfg_auto.theme_light == "catppuccin-latte"
+
+        let s = Session.new_with_config(move cfg_auto)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 100, rows: 28 })
+        assert s.snapshot().theme_name == "catppuccin-mocha"
+
+        // OS switches to Light -> immediate Frame with theme_light
+        match s.step(typo.proto.ClientEvent.SetColorScheme(.Light)) {
+            .Some(typo.proto.ServerMsg.Frame(f)) => assert f.theme_name == "catppuccin-latte"
+            _ => assert false
+        }
+        // Duplicate Light notification -> no redundant redraw
+        assert s.step(typo.proto.ClientEvent.SetColorScheme(.Light)).is_none()
+        // OS switches back to Dark -> immediate Frame with theme_dark
+        match s.step(typo.proto.ClientEvent.SetColorScheme(.Dark)) {
+            .Some(typo.proto.ServerMsg.Frame(f)) => assert f.theme_name == "catppuccin-mocha"
+            _ => assert false
+        }
+
+        // 3. Forced dark and light modes ignore OS updates
+        s.config.theme_mode = .Light
+        assert s.snapshot().theme_name == "catppuccin-latte"
+        assert s.step(typo.proto.ClientEvent.SetColorScheme(.Dark)).is_none()
+        assert s.snapshot().theme_name == "catppuccin-latte"
+
+        s.config.theme_mode = .Dark
+        assert s.snapshot().theme_name == "catppuccin-mocha"
+        assert s.step(typo.proto.ClientEvent.SetColorScheme(.Light)).is_none()
+        assert s.snapshot().theme_name == "catppuccin-mocha"
+
+        // 4. C-x t in auto+light targets theme_light with live preview, C-g restores, Ret commits
+        s.config.theme_mode = .Auto
+        assert s.snapshot().theme_name == "catppuccin-latte"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Paste("one-light"))
+        assert s.snapshot().theme_name == "one-light"
+        assert s.config.theme_light == "catppuccin-latte"
+        // Cancel restores catppuccin-latte
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("g")))
+        assert s.config.theme_light == "catppuccin-latte"
+        assert s.snapshot().theme_name == "catppuccin-latte"
+        // Re-open and commit one-light
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("t")))
+        let _ = s.step(typo.proto.ClientEvent.Paste("one-light"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.theme_light == "one-light"
+        assert s.config.theme_dark == "catppuccin-mocha"
+        assert s.snapshot().theme_name == "one-light"
+
+        // 5. Editing theme_dark via M-x set.theme-dark previews live even while currently in Light mode,
+        //    and returns to active Light theme once confirmed!
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        let _ = s.step(typo.proto.ClientEvent.Paste("set.theme-dark"))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        let _ = s.step(typo.proto.ClientEvent.Paste("gruvbox-dark"))
+        assert s.snapshot().theme_name == "gruvbox-dark"
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s.config.theme_dark == "gruvbox-dark"
+        assert s.snapshot().theme_name == "one-light"
+        // Now switching OS to Dark uses the newly chosen gruvbox-dark
+        match s.step(typo.proto.ClientEvent.SetColorScheme(.Dark)) {
+            .Some(typo.proto.ServerMsg.Frame(f)) => assert f.theme_name == "gruvbox-dark"
+            _ => assert false
+        }
+
+        // 6. Persisting theme_mode / theme_dark / theme_light uncomments template lines cleanly
+        let tmpl = default_config_template()
+        let u1 = upsert_toml_editor_key(tmpl, "theme_mode", "\"auto\"")
+        let u2 = upsert_toml_editor_key(u1, "theme_dark", "\"gruvbox-dark\"")
+        let u3 = upsert_toml_editor_key(u2, "theme_light", "\"catppuccin-latte\"")
+        let reparsed = parse_config_toml(u3) ?? EditorConfig.default_config()
+        assert reparsed.theme_mode == .Auto
+        assert reparsed.theme_dark == "gruvbox-dark"
+        assert reparsed.theme_light == "catppuccin-latte"
+
+        // 7. Semantic config validation warns with typo hints for bad theme_mode / theme_dark / theme_light
+        std.sys.Fs.write_atomic("/cfg_bad_mode.toml", std.bytes.of_str("[editor]\ntheme_mode = \"autp\"\n").view_of())?
+        let bad_mode = load_layered_config("/cfg_bad_mode.toml", "/no_local")
+        match bad_mode.warning {
+            .Some(w) => assert w.contains("theme_mode") && w.contains("auto")
+            .None => assert false
+        }
+        std.sys.Fs.write_atomic("/cfg_bad_light.toml", std.bytes.of_str("[editor]\ntheme_light = \"one-ligh\"\n").view_of())?
+        let bad_light = load_layered_config("/cfg_bad_light.toml", "/no_local")
+        match bad_light.warning {
+            .Some(w) => assert w.contains("theme_light") && w.contains("one-light")
+            .None => assert false
+        }
+    }
+}
