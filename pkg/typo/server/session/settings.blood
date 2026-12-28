@@ -350,7 +350,7 @@ pub fn all_setting_descriptors() -> Vec<SettingDescriptor> {
         id: .SoftWrapVisualLines, key: "soft_wrap_visual_lines", cmd_name: "set.soft-wrap-visual-lines",
         title: "Soft wrap visual line motion", status_label: "Visual line motion",
         category: "Appearance", default_display: "off", lang_override: true,
-        doc: "When soft_wrap is enabled, move Up/Down/Page/Home/End across wrapped visual rows instead of logical lines.",
+        doc: "When soft_wrap is enabled, treat wrapped visual rows as individual lines for Up/Down/Page/Home/End, C-k, and M-s u/d.",
     })
     out.push(SettingDescriptor {
         id: .SoftWrapIndicator, key: "soft_wrap_indicator",
@@ -1192,9 +1192,11 @@ priv fn apply_setting_side_effect(mut s: Session, effect: SettingEffect, enabled
             ensure_cursor_visible(mut s)
         }
         .SoftWrapToggle => {
-            if enabled {
-                for pane in mut s.layout.panes {
+            for pane in mut s.layout.panes {
+                if enabled {
                     pane.scroll_col = 0
+                } else {
+                    pane.scroll_sub_row = 0
                 }
             }
             ensure_cursor_visible(mut s)
@@ -1275,7 +1277,15 @@ priv fn toggle_or_cycle_setting_desc(mut s: Session, desc: SettingDescriptor) ->
             }
             apply_setting_side_effect(mut s, desc.effect, next)
             s.message = match style {
-                BoolStyle.OnOff => if next { "${label} enabled" } else { "${label} disabled" }
+                BoolStyle.OnOff => {
+                    if desc.id == .SoftWrapVisualLines && next && !s.buffer_config(s.active_buffer_index()).soft_wrap {
+                        "${label} enabled (enable soft_wrap via C-c t w to activate)"
+                    } else if next {
+                        "${label} enabled"
+                    } else {
+                        "${label} disabled"
+                    }
+                }
                 BoolStyle.ShownHidden => if next { "${label} shown" } else { "${label} hidden" }
                 BoolStyle.TabsSpaces => {
                     let tw = s.buffer_config(s.active_buffer_index()).tab_width

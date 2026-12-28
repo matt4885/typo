@@ -729,6 +729,7 @@ pub fn Session.reconcile_active_view(mut s: Session) {
             s.layout.panes[i].buffer_id = fallback_id
             s.layout.panes[i].selections = typo.core.Selections.single(0)
             s.layout.panes[i].scroll_line = 0
+            s.layout.panes[i].scroll_sub_row = 0
             s.layout.panes[i].scroll_col = 0
         } else {
             clamp_pane_selections(mut s, i)
@@ -886,10 +887,12 @@ priv fn switch_active_pane_to_buffer(mut s: Session, target_id: typo.core.Buffer
     if s.ui.saved_views.get_view(target_id.raw) is .Some(sv) {
         s.layout.panes[pidx].selections = sv.selections.clone_sels()
         s.layout.panes[pidx].scroll_line = sv.scroll_line
+        s.layout.panes[pidx].scroll_sub_row = 0
         s.layout.panes[pidx].scroll_col = sv.scroll_col
     } else {
         s.layout.panes[pidx].selections = typo.core.Selections.single(0)
         s.layout.panes[pidx].scroll_line = 0
+        s.layout.panes[pidx].scroll_sub_row = 0
         s.layout.panes[pidx].scroll_col = 0
     }
     clamp_pane_selections(mut s, pidx)

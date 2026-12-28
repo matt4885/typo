@@ -230,31 +230,21 @@ pub fn Buffer.delete_forward(mut b: Buffer, sels: Selections) -> Selections fail
 }
 
 /// Emacs `C-k`: kill to end of line, or kill the line break (`\r\n` / `\n`) if already at EOL.
-pub fn Buffer.kill_line(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+pub fn Buffer.kill_ranges(mut b: Buffer, sels: Selections, ranges: Vec<(u64, u64)>) -> (Selections, Vec<str>) fails { Error } {
     if b.read_only {
         return (sels.clone_sels(), [])
     }
-    let doc_len = b.rope.byte_len()
-    let ranges: Vec<(u64, u64)> = []
+    let non_empty: Vec<(u64, u64)> = []
     let killed: Vec<str> = []
-    for sel in sels.items {
-        let line = b.rope.byte_to_line(sel.head)?
-        let line_end = b.rope.line_end_byte(line)?
-        let kill_end = if sel.head < line_end {
-            line_end
-        } else if sel.head < doc_len {
-            b.rope.next_grapheme_boundary(sel.head)
-        } else {
-            sel.head
-        }
-        if sel.head < kill_end {
-            killed.push(b.rope.slice(sel.head, kill_end)?)
-            ranges.push((sel.head, kill_end))
+    for r in ranges {
+        if r.0 < r.1 {
+            killed.push(b.rope.slice(r.0, r.1)?)
+            non_empty.push(r)
         } else {
             killed.push("")
         }
     }
-    let edits = coalesce_delete_edits(move ranges)
+    let edits = coalesce_delete_edits(move non_empty)
     if edits.is_empty() {
         return (sels.clone_sels(), move killed)
     }
@@ -267,6 +257,27 @@ pub fn Buffer.kill_line(mut b: Buffer, sels: Selections) -> (Selections, Vec<str
     let after = Selections.normalize(move next_items, sels.primary)
     b.apply_edit(move cs, sels, after, .Command)?
     (move after, move killed)
+}
+
+pub fn Buffer.kill_line(mut b: Buffer, sels: Selections) -> (Selections, Vec<str>) fails { Error } {
+    if b.read_only {
+        return (sels.clone_sels(), [])
+    }
+    let doc_len = b.rope.byte_len()
+    let ranges: Vec<(u64, u64)> = []
+    for sel in sels.items {
+        let line = b.rope.byte_to_line(sel.head)?
+        let line_end = b.rope.line_end_byte(line)?
+        let kill_end = if sel.head < line_end {
+            line_end
+        } else if sel.head < doc_len {
+            b.rope.next_grapheme_boundary(sel.head)
+        } else {
+            sel.head
+        }
+        ranges.push((sel.head, kill_end))
+    }
+    b.kill_ranges(sels, ranges)?
 }
 
 /// Emacs `M-w`: copy active regions without modifying the buffer.

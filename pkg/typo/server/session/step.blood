@@ -176,19 +176,11 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                     let lc = s.buffers[bidx].rope.line_count()
 
                     if action == .Drag && auto_scroll != 0 {
-                        let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
-                        let raw = s.layout.panes[pidx].scroll_line.to_i64() + auto_scroll.to_i64()
-                        s.layout.panes[pidx].scroll_line = if raw < 0 {
-                            0u64
-                        } else if raw.to_u64() > max_scroll {
-                            max_scroll
-                        } else {
-                            raw.to_u64()
-                        }
+                        scroll_pane_visual_rows(mut s, pidx, bidx, auto_scroll.to_i64())
                     }
 
                     let eff = s.buffer_config(bidx)
-                    let (target_line, clicked_off) = if eff.soft_wrap {
+                    let (target_line, clicked_off, clicked_aff) = if eff.soft_wrap {
                         resolve_wrapped_mouse_target(s, pidx, bidx, line_in_view, col_in_text)
                     } else {
                         let raw_line = s.layout.panes[pidx].scroll_line + line_in_view
@@ -199,7 +191,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                             target_disp_col,
                             eff.tab_width,
                         ) ?? 0
-                        (tl, off)
+                        (tl, off, false)
                     }
 
                     match action {
@@ -222,7 +214,13 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                                 }
                             } else if mods.meta || mods.ctrl {
                                 let cur = s.layout.panes[pidx].selections.clone_sels()
-                                s.layout.panes[pidx].selections = cur.add_selection(typo.core.Selection.caret(clicked_off))
+                                s.layout.panes[pidx].selections = cur.add_selection(typo.core.Selection {
+                                    anchor: clicked_off
+                                    head: clicked_off
+                                    active: false
+                                    sticky_col: 0
+                                    wrap_end_affinity: clicked_aff
+                                })
                                 s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
                             } else if mods.shift {
                                 let primary = s.layout.panes[pidx].selections.primary_sel()
@@ -232,10 +230,19 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                                     head: clicked_off
                                     active: clicked_off != primary.anchor
                                     sticky_col: 0
+                                    wrap_end_affinity: clicked_aff
                                 })
                                 s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
                             } else {
-                                s.layout.panes[pidx].selections = typo.core.Selections.single(clicked_off)
+                                let items: Vec<typo.core.Selection> = []
+                                items.push(typo.core.Selection {
+                                    anchor: clicked_off
+                                    head: clicked_off
+                                    active: false
+                                    sticky_col: 0
+                                    wrap_end_affinity: clicked_aff
+                                })
+                                s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
                                 s.message = ""
                             }
                         }
@@ -248,6 +255,7 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                                 head: clicked_off
                                 active: clicked_off != primary.anchor
                                 sticky_col: 0
+                                wrap_end_affinity: clicked_aff
                             })
                             s.layout.panes[pidx].selections = typo.core.Selections { items: move items, primary: 0 }
                         }
@@ -278,18 +286,9 @@ pub fn Session.step(mut s: Session, move ev: typo.proto.ClientEvent) -> Option<t
                 }
                 if !handle_terminal_scroll(mut s, pidx, delta_lines) {
                     let bidx = s.find_buffer_index(s.layout.panes[pidx].buffer_id) ?? 0
-                    let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
-                    let cur_scroll = s.layout.panes[pidx].scroll_line.to_i64()
                     let step = s.config.scroll_lines.to_i64()
                     let scaled_delta: i64 = if delta_lines < 0 { -step } else if delta_lines > 0 { step } else { 0 }
-                    let next_raw = cur_scroll + scaled_delta
-                    s.layout.panes[pidx].scroll_line = if next_raw < 0 {
-                        0u64
-                    } else if next_raw.to_u64() > max_scroll {
-                        max_scroll
-                    } else {
-                        next_raw.to_u64()
-                    }
+                    scroll_pane_visual_rows(mut s, pidx, bidx, scaled_delta)
                 }
             }
             s.rev = typo.core.Revision.next(s.rev)

@@ -926,10 +926,10 @@ test "soft_wrap_visual_lines moves Up/Down/Home/End/Shift+Down across wrapped vi
         std.sys.write_text("visual_wrap.txt", body)?
 
         let s = Session.new_with_config(move cfg)
-        // cols=20 -> gutter = 4 digits + 1 space + 1 git = 6 -> wrap_cols = 14
+        // cols=21 -> gutter = 4 digits + 1 space + 1 git = 6 -> text_cols = 15 -> wrap_cols = 14 (1 cell reserved for cursor)
         // Line 0 wraps into: "alpha beta" (0..10, next 11), "gamma delta" (11..22, next 23), "epsilon" (23..30)
         // Line 2 wraps into: "0123456789abcd" (0..14, next 14), "efghij" (14..20)
-        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 20, rows: 14 })
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 21, rows: 14 })
         s.open_file("visual_wrap.txt")?
 
         let bidx = s.active_buffer_index()
@@ -1003,15 +1003,48 @@ test "soft_wrap_visual_lines moves Up/Down/Home/End/Shift+Down across wrapped vi
         assert (s.buffers[bidx].rope.byte_to_line(h_sticky) ?? 99) == 2
         assert (s.buffers[bidx].rope.slice(h_sticky, h_sticky + 1) ?? "") == "9"
 
-        // Hard mid-word wrap: C-e on row 0 stays on row 0 ('d'), C-n enters row 1, C-p returns to row 0
+        // Hard mid-word wrap visual affinity:
+        // C-e on row 0 lands at byte 14 with wrap_end_affinity=true, renders cursor at end of row 0 (NOT row 1),
+        // stays visible inside text_cols=15, navigates C-n/C-p cleanly, and typing inserts AFTER 'd'!
+        let line2_start = s.buffers[bidx].rope.line_to_byte(2) ?? 0
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
-        let hard_end = s.layout.panes[0].selections.primary_sel().head
-        assert (s.buffers[bidx].rope.slice(hard_end, hard_end + 1) ?? "") == "d"
+        let hard_sel = s.layout.panes[0].selections.primary_sel()
+        assert hard_sel.head == line2_start + 14
+        assert hard_sel.wrap_end_affinity
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv_aff) {
+            let found_on_row0 = false
+            let found_on_row1 = false
+            for vl in pv_aff.lines {
+                if vl.line_number == 3 {
+                    let has_cur = false
+                    let row_w: u64 = 0
+                    for sp in vl.spans {
+                        row_w = row_w + ui.tokens.str_width_with(sp.text, .Unicode)
+                        if sp.kind == .PrimaryCursor { has_cur = true }
+                    }
+                    assert row_w <= 15 // cursor cell fits strictly inside text_cols (never clipped!)
+                    if !vl.is_continuation && has_cur { found_on_row0 = true }
+                    if vl.is_continuation && has_cur { found_on_row1 = true }
+                }
+            }
+            assert found_on_row0
+            assert !found_on_row1
+        } else {
+            assert false
+        }
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
-        let hard_row1 = s.layout.panes[0].selections.primary_sel().head
-        assert hard_row1 > hard_end
+        let hard_row1 = s.layout.panes[0].selections.primary_sel()
+        assert hard_row1.head == line2_start + 20 // EOL of "efghij"
+        assert !hard_row1.wrap_end_affinity
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("p")))
-        assert s.layout.panes[0].selections.primary_sel().head == hard_end
+        let hard_back = s.layout.panes[0].selections.primary_sel()
+        assert hard_back.head == line2_start + 14
+        assert hard_back.wrap_end_affinity
+        // Typing 'X' inserts AFTER 'd' (at byte 14), not before 'd', and clears wrap_end_affinity
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("X")))
+        let line2_after = s.buffers[bidx].rope.slice(line2_start, s.buffers[bidx].rope.line_end_byte(2) ?? line2_start) ?? ""
+        assert line2_after == "0123456789abcdXefghij"
+        assert !s.layout.panes[0].selections.primary_sel().wrap_end_affinity
 
         // Shift+Down extends selection across visual rows of Line 0
         s.layout.panes[0].selections = typo.core.Selections.single(2)
@@ -1036,6 +1069,112 @@ test "soft_wrap_visual_lines moves Up/Down/Home/End/Shift+Down across wrapped vi
         s.layout.panes[0].selections = typo.core.Selections.single(3)
         let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("e")))
         assert s.layout.panes[0].selections.primary_sel().head == 30
+    }
+}
+
+test "soft_wrap sub-row scroll, visual C-k / M-s d / C-l / M-r, mouse scroll & click, and hint when soft_wrap off" {
+    provide { std.sys.MemFs } {
+        // 1. Enabling soft_wrap_visual_lines while soft_wrap is off prints a helpful hint
+        let s_hint = Session.new()
+        assert !s_hint.config.soft_wrap
+        let _ = s_hint.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("x")))
+        polish_type_ascii(mut s_hint, "set.soft-wrap-visual-lines")
+        let _ = s_hint.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.plain(.Enter)))
+        assert s_hint.config.soft_wrap_visual_lines
+        assert s_hint.message.contains("soft_wrap")
+
+        // 2. Single huge logical paragraph taller than the 6-row viewport scrolls via scroll_sub_row
+        let cfg = parse_config_toml("[editor]\nsoft_wrap = true\nsoft_wrap_visual_lines = true\nscrolloff = 1\n")?
+        let tall_para = "word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 word14 word15 word16\n"
+        std.sys.write_text("tall_para.txt", tall_para)?
+        let s = Session.new_with_config(move cfg)
+        // cols=20 -> gutter=6 -> text_cols=14 -> wrap_cols=13 -> each visual row holds 1 word ("wordNN" = 6, 2 words = 13 -> 2 words/row = 8 rows!)
+        // rows=7 -> pane_rows=5 (5 < 8 visual rows, all on logical line 0!)
+        let _ = s.step(typo.proto.ClientEvent.Hello { kind: .Tui, cols: 20, rows: 7 })
+        s.open_file("tall_para.txt")?
+
+        let bidx = s.active_buffer_index()
+        // Walk down 6 visual rows inside logical line 0 -> scroll_sub_row MUST advance so cursor stays visible!
+        let step_i: u64 = 0
+        while step_i < 6 {
+            let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("n")))
+            step_i = step_i + 1
+        }
+        assert s.layout.panes[0].scroll_line == 0
+        assert s.layout.panes[0].scroll_sub_row > 0
+        if s.snapshot().layout is typo.proto.LayoutView.Leaf(pv_sub) {
+            assert pv_sub.lines.len() == 5
+            assert pv_sub.lines[0].is_continuation // top visible row is a continuation row!
+            let cur_vis = false
+            for vl in pv_sub.lines {
+                for sp in vl.spans {
+                    if sp.kind == .PrimaryCursor { cur_vis = true }
+                }
+            }
+            assert cur_vis
+        } else {
+            assert false
+        }
+
+        // Mouse click on visual row 0 of scrolled pane maps into the scrolled continuation row (NOT byte 0!)
+        let pid = s.layout.active
+        let _ = s.step(typo.proto.ClientEvent.PaneMouse {
+            pane: pid
+            action: .Press
+            line_in_view: 0
+            col_in_text: 2
+            mods: typo.core.KeyMods {}
+            clicks: 1u8
+            auto_scroll: 0
+        })
+        assert s.layout.panes[0].selections.primary_sel().head > 10
+
+        // M-r cycles center -> top -> bottom across visible wrapped rows without scrolling scroll_sub_row
+        let sub_before_mr = s.layout.panes[0].scroll_sub_row
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("r")))
+        let h_center = s.layout.panes[0].selections.primary_sel().head
+        assert s.layout.panes[0].scroll_sub_row == sub_before_mr
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("r")))
+        let h_top = s.layout.panes[0].selections.primary_sel().head
+        assert h_top < h_center
+        assert s.layout.panes[0].scroll_sub_row == sub_before_mr
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("r")))
+        let h_bot = s.layout.panes[0].selections.primary_sel().head
+        assert h_bot > h_center
+        assert s.layout.panes[0].scroll_sub_row == sub_before_mr
+
+        // C-l recenter cycles center -> top -> bottom in visual rows using scroll_sub_row
+        s.layout.panes[0].recenter_phase = 0u8
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("l"))) // center
+        let sub_center = s.layout.panes[0].scroll_sub_row
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("l"))) // top -> sub == cursor_sub
+        let sub_top = s.layout.panes[0].scroll_sub_row
+        assert sub_top > sub_center
+
+        // PaneScroll scrolls scroll_sub_row smoothly back to (0, 0) on a single tall logical line
+        let _ = s.step(typo.proto.ClientEvent.PaneScroll { pane: .Some(pid), delta_lines: -1 })
+        assert s.layout.panes[0].scroll_sub_row < sub_top
+        let _ = s.step(typo.proto.ClientEvent.PaneScroll { pane: .Some(pid), delta_lines: -1 })
+        let _ = s.step(typo.proto.ClientEvent.PaneScroll { pane: .Some(pid), delta_lines: -1 })
+        assert s.layout.panes[0].scroll_line == 0
+        assert s.layout.panes[0].scroll_sub_row == 0
+
+        // 3. Visual M-s d (add-below) adds a cursor on the next wrapped visual row of the same logical line
+        s.layout.panes[0].selections = typo.core.Selections.single(0)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.meta_ch("s")))
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ch("d")))
+        assert s.layout.panes[0].selections.len() == 2
+        assert s.layout.panes[0].selections.items[0].head == 0
+        assert (s.buffers[bidx].rope.byte_to_line(s.layout.panes[0].selections.items[1].head) ?? 99) == 0
+        assert s.layout.panes[0].selections.items[1].head > 0
+
+        // 4. Visual C-k (edit.kill-line) kills only the current visual row, keeping subsequent visual rows intact
+        std.sys.write_text("kill_wrap.txt", "alpha beta gamma delta epsilon\nsecond\n")?
+        s.open_file("kill_wrap.txt")?
+        let kbidx = s.active_buffer_index()
+        s.layout.panes[0].selections = typo.core.Selections.single(0)
+        let _ = s.step(typo.proto.ClientEvent.Key(typo.core.KeyEvent.ctrl_ch("k")))
+        assert s.buffers[kbidx].rope.to_str() == "gamma delta epsilon\nsecond\n"
     }
 }
 

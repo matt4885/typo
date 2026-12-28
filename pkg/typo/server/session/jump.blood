@@ -67,6 +67,7 @@ priv fn collect_pane_jump_candidates(
         .None
     }
 
+    let eff = s.buffer_config(bidx)
     let vrows: u64 = 0
     let line_idx = pane.scroll_line
     while vrows < pane_rows && line_idx < lc {
@@ -76,10 +77,23 @@ priv fn collect_pane_jump_candidates(
 
         if line_len <= MAX_HIGHLIGHT_LINE_BYTES {
             let ltxt = buf.rope.slice(line_start, line_end) ?? ""
-            if s.config.soft_wrap {
+            if eff.soft_wrap {
                 let rem_rows = pane_rows - vrows
-                let segs = compute_wrap_segments(ltxt, wrap_cols, tw, rem_rows)
+                let start_sub = if line_idx == pane.scroll_line { pane.scroll_sub_row } else { 0 }
+                let segs = compute_wrap_segments(ltxt, wrap_cols, tw, start_sub + rem_rows)
+                let skip_sub = if start_sub < segs.len() {
+                    start_sub
+                } else if segs.is_empty() {
+                    0
+                } else {
+                    segs.len() - 1
+                }
+                let seg_idx: u64 = 0
                 for seg in segs {
+                    if seg_idx < skip_sub {
+                        seg_idx = seg_idx + 1
+                        continue
+                    }
                     if vrows >= pane_rows {
                         break
                     }
@@ -104,6 +118,7 @@ priv fn collect_pane_jump_candidates(
                         mut out,
                     )
                     vrows = vrows + 1
+                    seg_idx = seg_idx + 1
                 }
             } else {
                 let win_start = pane.scroll_col

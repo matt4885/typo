@@ -153,10 +153,12 @@ priv fn pane_text_cols(s: Session, pidx: u64, bidx: u64) -> u64 {
 }
 
 priv fn pane_wrap_cols_for(text_cols: u64, eff: EffectiveBufferConfig) -> u64 {
-    let capped = if eff.soft_wrap_at_fill_column && eff.fill_column > 0 && eff.fill_column < text_cols {
+    // Reserve 1 cell for the trailing EOL / break-space / hard-wrap cursor when wrapping to pane width
+    let pane_cap = if text_cols > 4 { text_cols - 1 } else { text_cols }
+    let capped = if eff.soft_wrap_at_fill_column && eff.fill_column > 0 && eff.fill_column < pane_cap {
         eff.fill_column
     } else {
-        text_cols
+        pane_cap
     }
     if capped < 4 { 4 } else { capped }
 }
@@ -292,13 +294,20 @@ priv fn wrapped_row_count(
     if segs.is_empty() { 1 } else { segs.len() }
 }
 
-priv fn find_wrap_sub_row_in_segs(segs: Vec<WrapSegment>, rel: u64) -> u64 {
+priv fn find_wrap_sub_row_for_sel(segs: Vec<WrapSegment>, rel: u64, wrap_end_affinity: bool) -> u64 {
     if segs.is_empty() {
         return 0
     }
     let i: u64 = 0
     while i < segs.len() {
         if i + 1 == segs.len() || rel < segs[i].next_byte {
+            return i
+        }
+        if wrap_end_affinity
+            && rel == segs[i].end_byte
+            && segs[i].end_byte == segs[i].next_byte
+            && rel > segs[i].start_byte
+        {
             return i
         }
         i = i + 1
@@ -310,6 +319,7 @@ priv fn cursor_wrap_sub_row(
     rope: typo.core.Rope,
     line_idx: u64,
     head_byte: u64,
+    wrap_end_affinity: bool,
     wrap_cols: u64,
     tab_width: u64,
 ) -> (u64, u64) {
@@ -325,7 +335,22 @@ priv fn cursor_wrap_sub_row(
         return (0, 1)
     }
     let rel = if head_byte > ls { head_byte - ls } else { 0 }
-    (find_wrap_sub_row_in_segs(segs, rel), segs.len())
+    (find_wrap_sub_row_for_sel(segs, rel, wrap_end_affinity), segs.len())
+}
+
+priv fn next_seg_grapheme(ltxt: str, pos: u64, end_byte: u64, dcol: u64, tw: u64) -> (u64, u64) {
+    let b = ltxt.byte(pos)
+    let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == end_byte || ltxt.byte(pos + 1) < 128u8)
+    if is_plain_ascii {
+        return (pos + 1, 1u64)
+    }
+    if b == 9u8 {
+        return (pos + 1, tw - (dcol % tw))
+    }
+    let ng = std.text.next_grapheme(ltxt, pos)
+    let next = if ng <= pos || ng > end_byte { end_byte } else { ng }
+    let g: view str = ltxt[pos..next]
+    (next, std.text.grapheme_width(g))
 }
 
 priv fn seg_byte_to_visual_col(ltxt: str, seg: WrapSegment, rel_byte: u64, tab_width: u64) -> u64 {
@@ -335,23 +360,7 @@ priv fn seg_byte_to_visual_col(ltxt: str, seg: WrapSegment, rel_byte: u64, tab_w
     let vcol: u64 = 0
     let dcol = seg.start_col
     while pos < limit {
-        let b = ltxt.byte(pos)
-        let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == seg.end_byte || ltxt.byte(pos + 1) < 128u8)
-        let is_tab = !is_plain_ascii && b == 9u8
-        let next = if is_plain_ascii || is_tab {
-            pos + 1
-        } else {
-            let ng = std.text.next_grapheme(ltxt, pos)
-            if ng <= pos || ng > seg.end_byte { seg.end_byte } else { ng }
-        }
-        let w = if is_plain_ascii {
-            1u64
-        } else if is_tab {
-            tw - (dcol % tw)
-        } else {
-            let g: view str = ltxt[pos..next]
-            std.text.grapheme_width(g)
-        }
+        let (next, w) = next_seg_grapheme(ltxt, pos, seg.end_byte, dcol, tw)
         vcol = vcol + w
         dcol = dcol + w
         pos = next
@@ -359,26 +368,8 @@ priv fn seg_byte_to_visual_col(ltxt: str, seg: WrapSegment, rel_byte: u64, tab_w
     vcol
 }
 
-priv fn seg_last_cursor_byte(ltxt: str, seg: WrapSegment, is_last: bool) -> u64 {
-    if is_last || seg.next_byte > seg.end_byte || seg.end_byte <= seg.start_byte {
-        return seg.end_byte
-    }
-    let pos = seg.start_byte
-    let last_start = seg.start_byte
-    while pos < seg.end_byte {
-        last_start = pos
-        let b = ltxt.byte(pos)
-        if (b >= 32u8 && b < 127u8 && (pos + 1 == seg.end_byte || ltxt.byte(pos + 1) < 128u8)) || b == 9u8 {
-            pos = pos + 1
-        } else {
-            let ng = std.text.next_grapheme(ltxt, pos)
-            if ng <= pos || ng > seg.end_byte {
-                break
-            }
-            pos = ng
-        }
-    }
-    last_start
+priv fn seg_is_hard_wrap_end(seg: WrapSegment, is_last: bool) -> bool {
+    !is_last && seg.next_byte == seg.end_byte && seg.end_byte > seg.start_byte
 }
 
 priv fn seg_visual_col_to_byte(
@@ -387,41 +378,24 @@ priv fn seg_visual_col_to_byte(
     is_last: bool,
     target_vcol: u64,
     tab_width: u64,
-) -> u64 {
+) -> (u64, bool) {
     let tw = if tab_width == 0 { 4 } else { tab_width }
-    let max_rel = seg_last_cursor_byte(ltxt, seg, is_last)
     let pos = seg.start_byte
     let vcol: u64 = 0
     let dcol = seg.start_col
     while pos < seg.end_byte {
         if vcol >= target_vcol {
-            return if pos > max_rel { max_rel } else { pos }
+            return (pos, false)
         }
-        let b = ltxt.byte(pos)
-        let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == seg.end_byte || ltxt.byte(pos + 1) < 128u8)
-        let is_tab = !is_plain_ascii && b == 9u8
-        let next = if is_plain_ascii || is_tab {
-            pos + 1
-        } else {
-            let ng = std.text.next_grapheme(ltxt, pos)
-            if ng <= pos || ng > seg.end_byte { seg.end_byte } else { ng }
-        }
-        let w = if is_plain_ascii {
-            1u64
-        } else if is_tab {
-            tw - (dcol % tw)
-        } else {
-            let g: view str = ltxt[pos..next]
-            std.text.grapheme_width(g)
-        }
+        let (next, w) = next_seg_grapheme(ltxt, pos, seg.end_byte, dcol, tw)
         if vcol + w > target_vcol {
-            return if pos > max_rel { max_rel } else { pos }
+            return (pos, false)
         }
         vcol = vcol + w
         dcol = dcol + w
         pos = next
     }
-    max_rel
+    (seg.end_byte, seg_is_hard_wrap_end(seg, is_last))
 }
 
 priv fn visual_line_col_byte(
@@ -431,32 +405,50 @@ priv fn visual_line_col_byte(
     target_vcol: u64,
     wrap_cols: u64,
     tw: u64,
-) -> u64 {
+) -> (u64, bool) {
     let ls = rope.line_to_byte(line_idx) ?? 0
     let le = rope.line_end_byte(line_idx) ?? ls
     let len = le - ls
     if len == 0 {
-        return ls
+        return (ls, false)
     }
     if len > MAX_SOFT_WRAP_LINE_BYTES {
-        return rope.display_col_to_byte(line_idx, target_vcol, tw) ?? ls
+        return (rope.display_col_to_byte(line_idx, target_vcol, tw) ?? ls, false)
     }
     let ltxt = rope.slice(ls, le) ?? ""
     let limit = if to_last_sub { 0 } else { 2 }
     let segs = compute_wrap_segments(ltxt, wrap_cols, tw, limit)
     if segs.is_empty() {
-        return ls
+        return (ls, false)
     }
     let sub = if to_last_sub { segs.len() - 1 } else { 0 }
     let is_last = sub + 1 == segs.len()
-    ls + seg_visual_col_to_byte(ltxt, segs[sub], is_last, target_vcol, tw)
+    let (rel, aff) = seg_visual_col_to_byte(ltxt, segs[sub], is_last, target_vcol, tw)
+    (ls + rel, aff)
 }
 
-priv fn move_sel_head_visual(sel: typo.core.Selection, new_head: u64, sticky_col: u32) -> typo.core.Selection {
+priv fn move_sel_head_visual(
+    sel: typo.core.Selection,
+    new_head: u64,
+    sticky_col: u32,
+    wrap_end_affinity: bool,
+) -> typo.core.Selection {
     if sel.active {
-        typo.core.Selection { anchor: sel.anchor, head: new_head, active: true, sticky_col: sticky_col }
+        typo.core.Selection {
+            anchor: sel.anchor
+            head: new_head
+            active: true
+            sticky_col: sticky_col
+            wrap_end_affinity: wrap_end_affinity
+        }
     } else {
-        typo.core.Selection { anchor: new_head, head: new_head, active: false, sticky_col: sticky_col }
+        typo.core.Selection {
+            anchor: new_head
+            head: new_head
+            active: false
+            sticky_col: sticky_col
+            wrap_end_affinity: wrap_end_affinity
+        }
     }
 }
 
@@ -476,38 +468,53 @@ priv fn move_visual_line_delta(
     let tw = if eff.tab_width == 0 { 4 } else { eff.tab_width }
     let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
 
+    let cached_line: Option<u64> = .None
+    let cached_ls: u64 = 0
+    let cached_le: u64 = 0
+    let cached_ltxt = ""
+    let cached_segs: Vec<WrapSegment> = []
+
     let out: Vec<typo.core.Selection> = []
     for sel in sels.items {
         let cur_line = rope.byte_to_line(sel.head) ?? 0
-        let ls = rope.line_to_byte(cur_line) ?? 0
-        let le = rope.line_end_byte(cur_line) ?? ls
-        let len = le - ls
-        let cur_ltxt = ""
-        let cur_segs: Vec<WrapSegment> = []
+        if cached_line != .Some(cur_line) {
+            cached_line = .Some(cur_line)
+            cached_ls = rope.line_to_byte(cur_line) ?? 0
+            cached_le = rope.line_end_byte(cur_line) ?? cached_ls
+            let len = cached_le - cached_ls
+            if len > 0 && len <= MAX_SOFT_WRAP_LINE_BYTES {
+                cached_ltxt = rope.slice(cached_ls, cached_le) ?? ""
+                cached_segs = compute_wrap_segments(cached_ltxt, wrap_cols, tw, 0)
+            } else {
+                cached_ltxt = ""
+                cached_segs = []
+            }
+        }
+        let ls = cached_ls
+        let len = cached_le - cached_ls
         let cur_sub: u64 = 0
         let cur_segs_len: u64 = 1
         let cur_vcol: u64 = 0
-        if len > 0 && len <= MAX_SOFT_WRAP_LINE_BYTES {
-            cur_ltxt = rope.slice(ls, le) ?? ""
-            cur_segs = compute_wrap_segments(cur_ltxt, wrap_cols, tw, 0)
-            if !cur_segs.is_empty() {
-                let rel = if sel.head > ls { sel.head - ls } else { 0 }
-                cur_sub = find_wrap_sub_row_in_segs(cur_segs, rel)
-                cur_segs_len = cur_segs.len()
-                cur_vcol = seg_byte_to_visual_col(cur_ltxt, cur_segs[cur_sub], rel, tw)
-            }
+        if !cached_segs.is_empty() {
+            let rel = if sel.head > ls { sel.head - ls } else { 0 }
+            cur_sub = find_wrap_sub_row_for_sel(cached_segs, rel, sel.wrap_end_affinity)
+            cur_segs_len = cached_segs.len()
+            cur_vcol = seg_byte_to_visual_col(cached_ltxt, cached_segs[cur_sub], rel, tw)
         } else if len > MAX_SOFT_WRAP_LINE_BYTES {
             cur_vcol = rope.byte_to_display_col(sel.head, tw)
         }
 
         let target_vcol = if sel.sticky_col > 0 { sel.sticky_col.to_u64() } else { cur_vcol }
         let new_head = sel.head
+        let new_aff = false
 
         if delta > 0 {
             let rem = delta.to_u64()
-            if cur_sub + rem < cur_segs_len && !cur_segs.is_empty() {
+            if cur_sub + rem < cur_segs_len && !cached_segs.is_empty() {
                 let tsub = cur_sub + rem
-                new_head = ls + seg_visual_col_to_byte(cur_ltxt, cur_segs[tsub], tsub + 1 == cur_segs_len, target_vcol, tw)
+                let (rel, aff) = seg_visual_col_to_byte(cached_ltxt, cached_segs[tsub], tsub + 1 == cur_segs_len, target_vcol, tw)
+                new_head = ls + rel
+                new_aff = aff
             } else {
                 rem = rem - (cur_segs_len - cur_sub)
                 let line = cur_line + 1
@@ -519,6 +526,7 @@ priv fn move_visual_line_delta(
                     if llen == 0 || llen > MAX_SOFT_WRAP_LINE_BYTES {
                         if rem == 0 {
                             new_head = if llen == 0 { lls } else { rope.display_col_to_byte(line, target_vcol, tw) ?? lls }
+                            new_aff = false
                             landed = true
                             break
                         }
@@ -529,10 +537,13 @@ priv fn move_visual_line_delta(
                         let scnt = if segs2.is_empty() { 1 } else { segs2.len() }
                         if rem < scnt {
                             let is_last = rem + 1 == scnt
-                            new_head = if segs2.is_empty() {
-                                lls
+                            if segs2.is_empty() {
+                                new_head = lls
+                                new_aff = false
                             } else {
-                                lls + seg_visual_col_to_byte(ltxt2, segs2[rem], is_last, target_vcol, tw)
+                                let (rel, aff) = seg_visual_col_to_byte(ltxt2, segs2[rem], is_last, target_vcol, tw)
+                                new_head = lls + rel
+                                new_aff = aff
                             }
                             landed = true
                             break
@@ -542,14 +553,18 @@ priv fn move_visual_line_delta(
                     line = line + 1
                 }
                 if !landed {
-                    new_head = visual_line_col_byte(rope, lc - 1, true, target_vcol, wrap_cols, tw)
+                    let (h, aff) = visual_line_col_byte(rope, lc - 1, true, target_vcol, wrap_cols, tw)
+                    new_head = h
+                    new_aff = aff
                 }
             }
         } else {
             let rem = (-delta).to_u64()
-            if rem <= cur_sub && !cur_segs.is_empty() {
+            if rem <= cur_sub && !cached_segs.is_empty() {
                 let tsub = cur_sub - rem
-                new_head = ls + seg_visual_col_to_byte(cur_ltxt, cur_segs[tsub], tsub + 1 == cur_segs_len, target_vcol, tw)
+                let (rel, aff) = seg_visual_col_to_byte(cached_ltxt, cached_segs[tsub], tsub + 1 == cur_segs_len, target_vcol, tw)
+                new_head = ls + rel
+                new_aff = aff
             } else {
                 rem = rem - cur_sub
                 let line = cur_line
@@ -562,6 +577,7 @@ priv fn move_visual_line_delta(
                     if llen == 0 || llen > MAX_SOFT_WRAP_LINE_BYTES {
                         if rem == 1 {
                             new_head = if llen == 0 { lls } else { rope.display_col_to_byte(line, target_vcol, tw) ?? lls }
+                            new_aff = false
                             landed = true
                             break
                         }
@@ -572,10 +588,13 @@ priv fn move_visual_line_delta(
                         let scnt = if segs2.is_empty() { 1 } else { segs2.len() }
                         if rem <= scnt {
                             let tsub = scnt - rem
-                            new_head = if segs2.is_empty() {
-                                lls
+                            if segs2.is_empty() {
+                                new_head = lls
+                                new_aff = false
                             } else {
-                                lls + seg_visual_col_to_byte(ltxt2, segs2[tsub], tsub + 1 == scnt, target_vcol, tw)
+                                let (rel, aff) = seg_visual_col_to_byte(ltxt2, segs2[tsub], tsub + 1 == scnt, target_vcol, tw)
+                                new_head = lls + rel
+                                new_aff = aff
                             }
                             landed = true
                             break
@@ -584,13 +603,15 @@ priv fn move_visual_line_delta(
                     }
                 }
                 if !landed {
-                    new_head = visual_line_col_byte(rope, 0, false, target_vcol, wrap_cols, tw)
+                    let (h, aff) = visual_line_col_byte(rope, 0, false, target_vcol, wrap_cols, tw)
+                    new_head = h
+                    new_aff = aff
                 }
             }
         }
 
         let keep_col = if target_vcol > 0 { target_vcol.to_u32() } else { 0u32 }
-        out.push(move_sel_head_visual(sel, new_head, keep_col))
+        out.push(move_sel_head_visual(sel, new_head, keep_col, new_aff))
     }
     typo.core.Selections.normalize(move out, sels.primary)
 }
@@ -611,28 +632,272 @@ priv fn move_visual_line_edge(
     let tw = if eff.tab_width == 0 { 4 } else { eff.tab_width }
     let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
 
+    let cached_line: Option<u64> = .None
+    let cached_ls: u64 = 0
+    let cached_le: u64 = 0
+    let cached_segs: Vec<WrapSegment> = []
+
     let out: Vec<typo.core.Selection> = []
     for sel in sels.items {
         let cur_line = rope.byte_to_line(sel.head) ?? 0
-        let ls = rope.line_to_byte(cur_line) ?? 0
-        let le = rope.line_end_byte(cur_line) ?? ls
-        let len = le - ls
-        let new_head = if to_end { le } else { ls }
-        if len > 0 && len <= MAX_SOFT_WRAP_LINE_BYTES {
-            let ltxt = rope.slice(ls, le) ?? ""
-            let segs = compute_wrap_segments(ltxt, wrap_cols, tw, 0)
-            if !segs.is_empty() {
-                let rel = if sel.head > ls { sel.head - ls } else { 0 }
-                let sub = find_wrap_sub_row_in_segs(segs, rel)
-                let seg = segs[sub]
-                let is_last = sub + 1 == segs.len()
-                let target_rel = if to_end { seg_last_cursor_byte(ltxt, seg, is_last) } else { seg.start_byte }
-                new_head = ls + target_rel
+        if cached_line != .Some(cur_line) {
+            cached_line = .Some(cur_line)
+            cached_ls = rope.line_to_byte(cur_line) ?? 0
+            cached_le = rope.line_end_byte(cur_line) ?? cached_ls
+            let len = cached_le - cached_ls
+            if len > 0 && len <= MAX_SOFT_WRAP_LINE_BYTES {
+                let ltxt = rope.slice(cached_ls, cached_le) ?? ""
+                cached_segs = compute_wrap_segments(ltxt, wrap_cols, tw, 0)
+            } else {
+                cached_segs = []
             }
         }
-        out.push(move_sel_head_visual(sel, new_head, 0))
+        let new_head = if to_end { cached_le } else { cached_ls }
+        let new_aff = false
+        if !cached_segs.is_empty() {
+            let rel = if sel.head > cached_ls { sel.head - cached_ls } else { 0 }
+            let sub = find_wrap_sub_row_for_sel(cached_segs, rel, sel.wrap_end_affinity)
+            let seg = cached_segs[sub]
+            let is_last = sub + 1 == cached_segs.len()
+            if to_end {
+                new_head = cached_ls + seg.end_byte
+                new_aff = seg_is_hard_wrap_end(seg, is_last)
+            } else {
+                new_head = cached_ls + seg.start_byte
+                new_aff = false
+            }
+        }
+        out.push(move_sel_head_visual(sel, new_head, 0, new_aff))
     }
     typo.core.Selections.normalize(move out, sels.primary)
+}
+
+priv fn add_cursor_visual_vertical(
+    s: Session,
+    pidx: u64,
+    bidx: u64,
+    sels: typo.core.Selections,
+    delta: i64,
+) -> typo.core.Selections {
+    if sels.items.is_empty() || delta == 0 {
+        return sels.clone_sels()
+    }
+    let seed = if delta < 0 { sels.items[0] } else { sels.items[sels.items.len() - 1] }
+    let seed_caret = typo.core.Selection {
+        anchor: seed.head
+        head: seed.head
+        active: false
+        sticky_col: seed.sticky_col
+        wrap_end_affinity: seed.wrap_end_affinity
+    }
+    let single_items: Vec<typo.core.Selection> = []
+    single_items.push(seed_caret)
+    let moved = move_visual_line_delta(
+        s,
+        pidx,
+        bidx,
+        typo.core.Selections { items: move single_items, primary: 0 },
+        delta,
+    )
+    let target = moved.primary_sel()
+    if target.head == seed.head && target.wrap_end_affinity == seed.wrap_end_affinity {
+        return sels.clone_sels()
+    }
+    sels.add_selection(target)
+}
+
+priv fn kill_visual_line(
+    mut s: Session,
+    pidx: u64,
+    bidx: u64,
+    sels: typo.core.Selections,
+) -> (typo.core.Selections, Vec<str>) {
+    if s.buffers[bidx].read_only {
+        return (sels.clone_sels(), [])
+    }
+    let rope = s.buffers[bidx].rope
+    let doc_len = rope.byte_len()
+    let eff = s.buffer_config(bidx)
+    let tw = if eff.tab_width == 0 { 4 } else { eff.tab_width }
+    let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
+
+    let cached_line: Option<u64> = .None
+    let cached_ls: u64 = 0
+    let cached_le: u64 = 0
+    let cached_segs: Vec<WrapSegment> = []
+
+    let ranges: Vec<(u64, u64)> = []
+    for sel in sels.items {
+        let cur_line = rope.byte_to_line(sel.head) ?? 0
+        if cached_line != .Some(cur_line) {
+            cached_line = .Some(cur_line)
+            cached_ls = rope.line_to_byte(cur_line) ?? 0
+            cached_le = rope.line_end_byte(cur_line) ?? cached_ls
+            let len = cached_le - cached_ls
+            if len > 0 && len <= MAX_SOFT_WRAP_LINE_BYTES {
+                let ltxt = rope.slice(cached_ls, cached_le) ?? ""
+                cached_segs = compute_wrap_segments(ltxt, wrap_cols, tw, 0)
+            } else {
+                cached_segs = []
+            }
+        }
+        let kill_end = if !cached_segs.is_empty() {
+            let rel = if sel.head > cached_ls { sel.head - cached_ls } else { 0 }
+            let sub = find_wrap_sub_row_for_sel(cached_segs, rel, sel.wrap_end_affinity)
+            let seg = cached_segs[sub]
+            let is_last = sub + 1 == cached_segs.len()
+            if !is_last {
+                if sel.head < cached_ls + seg.next_byte {
+                    cached_ls + seg.next_byte
+                } else if sub + 1 < cached_segs.len() {
+                    cached_ls + cached_segs[sub + 1].next_byte
+                } else {
+                    cached_le
+                }
+            } else if sel.head < cached_le {
+                cached_le
+            } else if sel.head < doc_len {
+                rope.next_grapheme_boundary(sel.head)
+            } else {
+                sel.head
+            }
+        } else if sel.head < cached_le {
+            cached_le
+        } else if sel.head < doc_len {
+            rope.next_grapheme_boundary(sel.head)
+        } else {
+            sel.head
+        }
+        ranges.push((sel.head, kill_end))
+    }
+    s.buffers[bidx].kill_ranges(sels, ranges) ?? (sels.clone_sels(), [])
+}
+
+priv fn step_visual_row_backward(
+    rope: typo.core.Rope,
+    start_line: u64,
+    start_sub: u64,
+    steps: u64,
+    wrap_cols: u64,
+    tw: u64,
+    row_cap: u64,
+) -> (u64, u64) {
+    let line = start_line
+    let sub = start_sub
+    let rem = steps
+    while rem > 0 {
+        if sub >= rem {
+            return (line, sub - rem)
+        }
+        rem = rem - sub
+        if line == 0 {
+            return (0, 0)
+        }
+        line = line - 1
+        let prev_r = wrapped_row_count(rope, line, wrap_cols, tw, row_cap)
+        let last_sub = if prev_r > 0 { prev_r - 1 } else { 0 }
+        rem = rem - 1
+        sub = last_sub
+    }
+    (line, sub)
+}
+
+priv fn step_visual_row_forward(
+    rope: typo.core.Rope,
+    start_line: u64,
+    start_sub: u64,
+    steps: u64,
+    wrap_cols: u64,
+    tw: u64,
+    row_cap: u64,
+) -> (u64, u64) {
+    let lc = rope.line_count()
+    if lc == 0 {
+        return (0, 0)
+    }
+    let line = if start_line < lc { start_line } else { lc - 1 }
+    let sub = start_sub
+    let rem = steps
+    while rem > 0 {
+        let rows = wrapped_row_count(rope, line, wrap_cols, tw, row_cap)
+        let clamped_sub = if sub < rows { sub } else if rows > 0 { rows - 1 } else { 0 }
+        let rem_in_line = if rows > clamped_sub + 1 { rows - (clamped_sub + 1) } else { 0 }
+        if rem <= rem_in_line {
+            return (line, clamped_sub + rem)
+        }
+        if line + 1 >= lc {
+            return (line, if rows > 0 { rows - 1 } else { 0 })
+        }
+        rem = rem - (rem_in_line + 1)
+        line = line + 1
+        sub = 0
+    }
+    (line, sub)
+}
+
+priv fn max_visual_scroll_for_pane(
+    rope: typo.core.Rope,
+    vh: u64,
+    wrap_cols: u64,
+    tw: u64,
+) -> (u64, u64) {
+    let lc = rope.line_count()
+    if lc == 0 {
+        return (0, 0)
+    }
+    let last_line = lc - 1
+    let last_rows = wrapped_row_count(rope, last_line, wrap_cols, tw, 0)
+    let last_sub = if last_rows > 0 { last_rows - 1 } else { 0 }
+    if vh <= 1 {
+        return (last_line, last_sub)
+    }
+    step_visual_row_backward(rope, last_line, last_sub, vh - 1, wrap_cols, tw, 0)
+}
+
+priv fn scroll_pane_visual_rows(mut s: Session, pidx: u64, bidx: u64, delta_rows: i64) {
+    if delta_rows == 0 {
+        return
+    }
+    let eff = s.buffer_config(bidx)
+    if !eff.soft_wrap {
+        let max_scroll = max_scroll_line_for_pane(s, pidx, bidx)
+        let cur_scroll = s.layout.panes[pidx].scroll_line.to_i64()
+        let next_raw = cur_scroll + delta_rows
+        s.layout.panes[pidx].scroll_line = if next_raw < 0 {
+            0u64
+        } else if next_raw.to_u64() > max_scroll {
+            max_scroll
+        } else {
+            next_raw.to_u64()
+        }
+        s.layout.panes[pidx].scroll_sub_row = 0
+        return
+    }
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
+    if lc == 0 {
+        s.layout.panes[pidx].scroll_line = 0
+        s.layout.panes[pidx].scroll_sub_row = 0
+        return
+    }
+    let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
+    let tw = eff.tab_width
+    let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
+    let cur_l = if s.layout.panes[pidx].scroll_line < lc { s.layout.panes[pidx].scroll_line } else { lc - 1 }
+    let cur_sub = s.layout.panes[pidx].scroll_sub_row
+    let (next_l, next_sub) = if delta_rows < 0 {
+        step_visual_row_backward(rope, cur_l, cur_sub, (-delta_rows).to_u64(), wrap_cols, tw, 0)
+    } else {
+        let (cand_l, cand_sub) = step_visual_row_forward(rope, cur_l, cur_sub, delta_rows.to_u64(), wrap_cols, tw, 0)
+        let (max_l, max_sub) = max_visual_scroll_for_pane(rope, vh, wrap_cols, tw)
+        if cand_l > max_l || (cand_l == max_l && cand_sub > max_sub) {
+            (max_l, max_sub)
+        } else {
+            (cand_l, cand_sub)
+        }
+    }
+    s.layout.panes[pidx].scroll_line = next_l
+    s.layout.panes[pidx].scroll_sub_row = next_sub
 }
 
 priv fn resolve_wrapped_mouse_target(
@@ -641,19 +906,20 @@ priv fn resolve_wrapped_mouse_target(
     bidx: u64,
     line_in_view: u64,
     col_in_text: u64,
-) -> (u64, u64) {
+) -> (u64, u64, bool) {
     let rope = s.buffers[bidx].rope
     let lc = rope.line_count()
     if lc == 0 {
-        return (0, 0)
+        return (0, 0, false)
     }
     let eff = s.buffer_config(bidx)
     let tw = if eff.tab_width == 0 { 4 } else { eff.tab_width }
     let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
-    let line_idx = s.layout.panes[pidx].scroll_line
-    if line_idx >= lc {
-        line_idx = lc - 1
+    let start_line = s.layout.panes[pidx].scroll_line
+    if start_line >= lc {
+        start_line = lc - 1
     }
+    let line_idx = start_line
     let vrow: u64 = 0
     while line_idx < lc {
         let ls = rope.line_to_byte(line_idx) ?? 0
@@ -662,54 +928,45 @@ priv fn resolve_wrapped_mouse_target(
         if len > MAX_SOFT_WRAP_LINE_BYTES {
             if line_in_view == vrow {
                 let off = rope.display_col_to_byte(line_idx, s.layout.panes[pidx].scroll_col + col_in_text, tw) ?? ls
-                return (line_idx, off)
+                return (line_idx, off, false)
             }
             vrow = vrow + 1
         } else {
             let ltxt = rope.slice(ls, le) ?? ""
-            let need = line_in_view - vrow + 1
+            let start_sub = if line_idx == start_line { s.layout.panes[pidx].scroll_sub_row } else { 0 }
+            let need = start_sub + (line_in_view - vrow) + 2
             let segs = compute_wrap_segments(ltxt, wrap_cols, tw, need)
             let seg_count = if segs.is_empty() { 1 } else { segs.len() }
-            if line_in_view < vrow + seg_count {
-                let sub = line_in_view - vrow
+            let skip_sub = if start_sub < seg_count { start_sub } else { seg_count - 1 }
+            let vis_count = seg_count - skip_sub
+            if line_in_view < vrow + vis_count {
+                let sub = skip_sub + (line_in_view - vrow)
+                if segs.is_empty() {
+                    return (line_idx, ls, false)
+                }
                 let seg = segs[sub]
+                let is_last = sub + 1 == segs.len()
                 let pos = seg.start_byte
                 let vcol: u64 = 0
                 let dcol = seg.start_col
                 while pos < seg.end_byte {
-                    let b = ltxt.byte(pos)
-                    let is_plain_ascii = b >= 32u8 && b < 127u8 && (pos + 1 == seg.end_byte || ltxt.byte(pos + 1) < 128u8)
-                    let is_tab = !is_plain_ascii && b == 9u8
-                    let next = if is_plain_ascii || is_tab {
-                        pos + 1
-                    } else {
-                        let ng = std.text.next_grapheme(ltxt, pos)
-                        if ng <= pos || ng > seg.end_byte { seg.end_byte } else { ng }
-                    }
-                    let w = if is_plain_ascii {
-                        1u64
-                    } else if is_tab {
-                        tw - (dcol % tw)
-                    } else {
-                        let g: view str = ltxt[pos..next]
-                        std.text.grapheme_width(g)
-                    }
+                    let (next, w) = next_seg_grapheme(ltxt, pos, seg.end_byte, dcol, tw)
                     if col_in_text < vcol + w {
-                        return (line_idx, ls + pos)
+                        return (line_idx, ls + pos, false)
                     }
                     vcol = vcol + w
                     dcol = dcol + w
                     pos = next
                 }
-                return (line_idx, ls + seg.end_byte)
+                return (line_idx, ls + seg.end_byte, seg_is_hard_wrap_end(seg, is_last))
             }
-            vrow = vrow + seg_count
+            vrow = vrow + vis_count
         }
         line_idx = line_idx + 1
     }
     let last_line = lc - 1
     let last_end = rope.line_end_byte(last_line) ?? 0
-    (last_line, last_end)
+    (last_line, last_end, false)
 }
 
 priv fn max_scroll_line_for_pane(s: Session, pidx: u64, bidx: u64) -> u64 {
@@ -724,21 +981,8 @@ priv fn max_scroll_line_for_pane(s: Session, pidx: u64, bidx: u64) -> u64 {
         return if lc > vh { lc - vh } else { 0 }
     }
     let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
-    let tw = eff.tab_width
-    let acc: u64 = 0
-    let line = lc
-    while line > 0 {
-        let r = wrapped_row_count(rope, line - 1, wrap_cols, tw, vh + 1)
-        if acc + r > vh && line < lc {
-            return line
-        }
-        acc = acc + r
-        line = line - 1
-        if acc >= vh {
-            return line
-        }
-    }
-    0
+    let (max_l, _) = max_visual_scroll_for_pane(rope, vh, wrap_cols, eff.tab_width)
+    max_l
 }
 
 priv fn ensure_cursor_visible(mut s: Session) {
@@ -753,62 +997,70 @@ priv fn ensure_cursor_visible(mut s: Session) {
     let eff = s.buffer_config(bidx)
     if eff.soft_wrap {
         let rope = s.buffers[bidx].rope
+        let lc = rope.line_count()
         let tw = eff.tab_width
         let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
-        let (cursor_sub, _) = cursor_wrap_sub_row(rope, cursor_line, primary.head, wrap_cols, tw)
+        let (cursor_sub, _) = cursor_wrap_sub_row(rope, cursor_line, primary.head, primary.wrap_end_affinity, wrap_cols, tw)
         let sc = s.layout.panes[pidx].scroll_line
-        let row_cap = vh + margin + 2
+        let sc_sub = s.layout.panes[pidx].scroll_sub_row
+        if lc > 0 && sc >= lc {
+            sc = lc - 1
+            sc_sub = 0
+        }
+        let sc_rows = wrapped_row_count(rope, sc, wrap_cols, tw, 0)
+        if sc_sub >= sc_rows {
+            sc_sub = if sc_rows > 0 { sc_rows - 1 } else { 0 }
+        }
 
-        if cursor_line < sc {
-            sc = cursor_line
-            let before_rows: u64 = 0
-            while sc > 0 && before_rows < margin {
-                let prev_r = wrapped_row_count(rope, sc - 1, wrap_cols, tw, row_cap)
-                if before_rows + prev_r + cursor_sub + 1 <= vh {
-                    sc = sc - 1
-                    before_rows = before_rows + prev_r
-                } else {
-                    break
-                }
-            }
+        if cursor_line < sc || (cursor_line == sc && cursor_sub < sc_sub) {
+            let (next_l, next_sub) = step_visual_row_backward(rope, cursor_line, cursor_sub, margin, wrap_cols, tw, 0)
+            sc = next_l
+            sc_sub = next_sub
         } else {
             // Fast-forward `sc` on large jumps (each logical line takes at least 1 visual row)
             if cursor_line > sc + vh + margin {
                 sc = cursor_line - vh - margin
+                sc_sub = 0
             }
-            // Compute visual row of cursor relative to `sc`
-            let cursor_vrow: u64 = 0
-            let l = sc
-            while l < cursor_line {
-                cursor_vrow = cursor_vrow + wrapped_row_count(rope, l, wrap_cols, tw, row_cap)
-                l = l + 1
-            }
-            cursor_vrow = cursor_vrow + cursor_sub
-
-            // Respect top scrolloff margin when cursor is near top of viewport
-            while sc > 0 && cursor_vrow < margin {
-                let prev_r = wrapped_row_count(rope, sc - 1, wrap_cols, tw, row_cap)
-                if cursor_vrow + prev_r + 1 <= vh {
-                    sc = sc - 1
-                    cursor_vrow = cursor_vrow + prev_r
-                } else {
-                    break
+            // Compute visual row of cursor relative to `(sc, sc_sub)`
+            let cursor_vrow: u64 = if sc == cursor_line {
+                if cursor_sub >= sc_sub { cursor_sub - sc_sub } else { 0 }
+            } else {
+                let first_r = wrapped_row_count(rope, sc, wrap_cols, tw, 0)
+                let first_vis = if first_r > sc_sub { first_r - sc_sub } else { 1 }
+                let acc = first_vis
+                let l = sc + 1
+                while l < cursor_line {
+                    acc = acc + wrapped_row_count(rope, l, wrap_cols, tw, 0)
+                    l = l + 1
                 }
+                acc + cursor_sub
             }
 
-            // Advance `scroll_line` so cursor (including wrapped continuation row + bottom margin) stays visible
-            while sc < cursor_line && cursor_vrow + margin >= vh {
-                let top_r = wrapped_row_count(rope, sc, wrap_cols, tw, row_cap)
-                sc = sc + 1
-                cursor_vrow = if cursor_vrow >= top_r { cursor_vrow - top_r } else { 0 }
+            if cursor_vrow < margin {
+                let (next_l, next_sub) = step_visual_row_backward(rope, sc, sc_sub, margin - cursor_vrow, wrap_cols, tw, 0)
+                sc = next_l
+                sc_sub = next_sub
+            } else if cursor_vrow + margin >= vh {
+                let advance = cursor_vrow + margin + 1 - vh
+                let (next_l, next_sub) = step_visual_row_forward(rope, sc, sc_sub, advance, wrap_cols, tw, 0)
+                if next_l > cursor_line || (next_l == cursor_line && next_sub > cursor_sub) {
+                    sc = cursor_line
+                    sc_sub = cursor_sub
+                } else {
+                    sc = next_l
+                    sc_sub = next_sub
+                }
             }
         }
 
         s.layout.panes[pidx].scroll_line = sc
+        s.layout.panes[pidx].scroll_sub_row = sc_sub
         s.layout.panes[pidx].scroll_col = 0
         return
     }
 
+    s.layout.panes[pidx].scroll_sub_row = 0
     let sc = s.layout.panes[pidx].scroll_line
     if cursor_line < sc + margin {
         s.layout.panes[pidx].scroll_line = if cursor_line > margin { cursor_line - margin } else { 0 }
@@ -838,6 +1090,28 @@ priv fn recenter_viewport(mut s: Session) {
     let primary = s.layout.panes[pidx].selections.primary_sel()
     let cursor_line = s.buffers[bidx].rope.byte_to_line(primary.head) ?? 0
     let phase = s.layout.panes[pidx].recenter_phase
+    let eff = s.buffer_config(bidx)
+    if eff.soft_wrap {
+        let rope = s.buffers[bidx].rope
+        let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
+        let (cursor_sub, _) = cursor_wrap_sub_row(rope, cursor_line, primary.head, primary.wrap_end_affinity, wrap_cols, eff.tab_width)
+        let (next_l, next_sub) = if phase == 0u8 {
+            s.layout.panes[pidx].recenter_phase = 1u8
+            step_visual_row_backward(rope, cursor_line, cursor_sub, vh / 2, wrap_cols, eff.tab_width, 0)
+        } else if phase == 1u8 {
+            s.layout.panes[pidx].recenter_phase = 2u8
+            (cursor_line, cursor_sub)
+        } else {
+            s.layout.panes[pidx].recenter_phase = 0u8
+            let back = if vh > 1 { vh - 1 } else { 0 }
+            step_visual_row_backward(rope, cursor_line, cursor_sub, back, wrap_cols, eff.tab_width, 0)
+        }
+        s.layout.panes[pidx].scroll_line = next_l
+        s.layout.panes[pidx].scroll_sub_row = next_sub
+        s.layout.panes[pidx].scroll_col = 0
+        return
+    }
+    s.layout.panes[pidx].scroll_sub_row = 0
     if phase == 0u8 {
         let half = vh / 2
         s.layout.panes[pidx].scroll_line = if cursor_line > half { cursor_line - half } else { 0 }
@@ -856,10 +1130,67 @@ priv fn move_to_window_line_cycle(mut s: Session) {
     let pidx = s.layout.active_index()
     let bidx = s.active_buffer_index()
     let vh = if s.layout.panes[pidx].last_rows > 0 { s.layout.panes[pidx].last_rows } else { 1 }
-    let lc = s.buffers[bidx].rope.line_count()
+    let rope = s.buffers[bidx].rope
+    let lc = rope.line_count()
     let max_line = if lc > 0 { lc - 1 } else { 0 }
     let sc = s.layout.panes[pidx].scroll_line
     let top_line = if sc <= max_line { sc } else { max_line }
+    let eff = s.buffer_config(bidx)
+
+    if eff.soft_wrap && lc > 0 {
+        let tw = eff.tab_width
+        let wrap_cols = pane_wrap_cols_for(pane_text_cols(s, pidx, bidx), eff)
+        let row_starts: Vec<u64> = []
+        let line_idx = top_line
+        while row_starts.len() < vh && line_idx < lc {
+            let ls = rope.line_to_byte(line_idx) ?? 0
+            let le = rope.line_end_byte(line_idx) ?? ls
+            let len = le - ls
+            if len == 0 || len > MAX_SOFT_WRAP_LINE_BYTES {
+                row_starts.push(ls)
+            } else {
+                let ltxt = rope.slice(ls, le) ?? ""
+                let start_sub = if line_idx == top_line { s.layout.panes[pidx].scroll_sub_row } else { 0 }
+                let rem = vh - row_starts.len()
+                let segs = compute_wrap_segments(ltxt, wrap_cols, tw, start_sub + rem)
+                if segs.is_empty() {
+                    row_starts.push(ls)
+                } else {
+                    let skip = if start_sub < segs.len() { start_sub } else { segs.len() - 1 }
+                    let idx = skip
+                    while idx < segs.len() && row_starts.len() < vh {
+                        row_starts.push(ls + segs[idx].start_byte)
+                        idx = idx + 1
+                    }
+                }
+            }
+            line_idx = line_idx + 1
+        }
+        let phase = s.layout.panes[pidx].window_line_phase
+        let pick_idx: u64 = if row_starts.is_empty() {
+            0
+        } else if phase == 0u8 {
+            s.layout.panes[pidx].window_line_phase = 1u8
+            (row_starts.len() - 1) / 2
+        } else if phase == 1u8 {
+            s.layout.panes[pidx].window_line_phase = 2u8
+            0
+        } else {
+            s.layout.panes[pidx].window_line_phase = 0u8
+            row_starts.len() - 1
+        }
+        let target_off = if pick_idx < row_starts.len() { row_starts[pick_idx] } else { 0 }
+        let sels = s.layout.panes[pidx].selections.clone_sels()
+        let next_items: Vec<typo.core.Selection> = []
+        for sel in sels.items {
+            next_items.push(move_sel_head_visual(sel, target_off, 0, false))
+        }
+        s.layout.panes[pidx].selections = typo.core.Selections.normalize(move next_items, sels.primary)
+        s.layout.panes[pidx].scroll_col = 0
+        s.message = ""
+        return
+    }
+
     let vis_end = if top_line + vh - 1 <= max_line { top_line + vh - 1 } else { max_line }
     let center_line = top_line + (vis_end - top_line) / 2
 
@@ -875,7 +1206,7 @@ priv fn move_to_window_line_cycle(mut s: Session) {
         vis_end
     }
     let sels = s.layout.panes[pidx].selections.clone_sels()
-    s.layout.panes[pidx].selections = typo.core.move_to_line(sels, s.buffers[bidx].rope, target_line)
+    s.layout.panes[pidx].selections = typo.core.move_to_line(sels, rope, target_line)
     s.layout.panes[pidx].scroll_col = 0
     s.message = ""
 }
@@ -1000,10 +1331,15 @@ priv fn style_at_cluster(
     highlight_ranges: Vec<(u64, u64)>,
     cluster_start: u64,
     cluster_end: u64,
+    skip_affinity_byte: Option<u64>,
 ) -> typo.proto.SpanKind {
     let i: u64 = 0
     for sel in pane.selections.items {
         if sel.head >= cluster_start && (sel.head < cluster_end || (cluster_start == cluster_end && sel.head == cluster_start)) {
+            if sel.wrap_end_affinity && skip_affinity_byte == .Some(sel.head) {
+                i = i + 1
+                continue
+            }
             if !is_active_pane {
                 return .InactiveCursor
             }
@@ -1126,6 +1462,7 @@ priv struct PaneRenderCfg {
     jump_active: bool
     tab_width: u64
     whitespace: typo.proto.WhitespaceMode
+    skip_affinity_byte: Option<u64> = .None
 }
 
 priv struct LineRenderMeta {
@@ -1222,6 +1559,7 @@ priv fn emit_line_cluster(
         meta.highlight_ranges,
         abs_byte,
         abs_next_byte,
+        cfg.skip_affinity_byte,
     )
     let kind = if cfg.jump_active && raw_kind == .Normal { typo.proto.SpanKind.JumpDim } else { raw_kind }
     let show_ws = !cfg.jump_active
@@ -1372,6 +1710,7 @@ priv fn build_visible_line_slice(
                     meta.highlight_ranges,
                     abs_byte,
                     abs_byte + 1,
+                    .None,
                 )
                 let kind = if cfg.jump_active && raw_kind == .Normal {
                     typo.proto.SpanKind.JumpDim
@@ -1476,7 +1815,7 @@ priv fn build_visible_line_slice(
         pos = next
     }
 
-    let eol_kind = style_at_cluster(pane, cfg.is_active, search, cfg.bracket_pair, meta.diag_ranges, meta.highlight_ranges, meta.line_end, meta.line_end)
+    let eol_kind = style_at_cluster(pane, cfg.is_active, search, cfg.bracket_pair, meta.diag_ranges, meta.highlight_ranges, meta.line_end, meta.line_end, .None)
     let emitted_eol_cursor = (eol_kind == .PrimaryCursor || eol_kind == .SecondaryCursor || eol_kind == .InactiveCursor)
         && slice_start_byte + pos >= meta.line_end
         && col >= win_start && col < win_end
@@ -1529,6 +1868,27 @@ priv fn cursor_kind_in_range(
     .Normal
 }
 
+priv fn cursor_kind_hard_wrap_end(
+    pane: typo.core.Pane,
+    is_active_pane: bool,
+    byte_pos: u64,
+) -> typo.proto.SpanKind {
+    let i: u64 = 0
+    for sel in pane.selections.items {
+        if sel.head == byte_pos && sel.wrap_end_affinity {
+            if !is_active_pane {
+                return .InactiveCursor
+            }
+            if i == pane.selections.primary {
+                return .PrimaryCursor
+            }
+            return .SecondaryCursor
+        }
+        i = i + 1
+    }
+    .Normal
+}
+
 priv fn build_wrapped_visible_line(
     pane: typo.core.Pane,
     search: Option<SearchState>,
@@ -1550,6 +1910,10 @@ priv fn build_wrapped_visible_line(
     let pos = seg.start_byte
     let end_b = if seg.end_byte <= ltxt.len() { seg.end_byte } else { ltxt.len() }
     let skip_cols: u64 = 0
+    let row_cfg = cfg
+    if is_continuation {
+        row_cfg.skip_affinity_byte = .Some(line_start + seg.start_byte)
+    }
 
     while pos < end_b {
         let b = ltxt.byte(pos)
@@ -1573,7 +1937,7 @@ priv fn build_wrapped_visible_line(
             mut spans,
             pane,
             search,
-            cfg,
+            row_cfg,
             meta,
             tones,
             mut tone_idx,
@@ -1602,6 +1966,11 @@ priv fn build_wrapped_visible_line(
         let break_kind = cursor_kind_in_range(pane, cfg.is_active, line_start + end_b, line_start + seg.next_byte, false)
         if break_kind == .PrimaryCursor || break_kind == .SecondaryCursor || break_kind == .InactiveCursor {
             push_styled_piece(mut spans, " ", break_kind, .Plain)
+        }
+    } else if end_b > seg.start_byte {
+        let hard_kind = cursor_kind_hard_wrap_end(pane, cfg.is_active, line_start + end_b)
+        if hard_kind == .PrimaryCursor || hard_kind == .SecondaryCursor || hard_kind == .InactiveCursor {
+            push_styled_piece(mut spans, " ", hard_kind, .Plain)
         }
     }
 
@@ -1782,11 +2151,23 @@ priv fn build_pane_view(
             hl.step_line(ltxt, true, mut tones)
             if eff.soft_wrap {
                 let rem_rows = pane_rows - lines.len()
-                let segs = compute_wrap_segments(ltxt, wrap_cols, tw, rem_rows)
+                let start_sub = if line_idx == pane.scroll_line { pane.scroll_sub_row } else { 0 }
+                let segs = compute_wrap_segments(ltxt, wrap_cols, tw, start_sub + rem_rows)
+                let skip_sub = if start_sub < segs.len() {
+                    start_sub
+                } else if segs.is_empty() {
+                    0
+                } else {
+                    segs.len() - 1
+                }
                 let seg_idx: u64 = 0
                 let wrap_tone_idx: u64 = 0
                 let wrap_jump_idx: u64 = 0
                 for seg in segs {
+                    if seg_idx < skip_sub {
+                        seg_idx = seg_idx + 1
+                        continue
+                    }
                     if lines.len() >= pane_rows {
                         break
                     }

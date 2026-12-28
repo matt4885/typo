@@ -193,6 +193,7 @@ priv fn open_or_replace_readonly_buffer(
     let pidx = s.layout.active_index()
     s.layout.panes[pidx].selections = typo.core.Selections.single(0)
     s.layout.panes[pidx].scroll_line = 0
+    s.layout.panes[pidx].scroll_sub_row = 0
     sync_pane_dimensions(mut s)
 }
 

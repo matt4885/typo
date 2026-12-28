@@ -49,6 +49,7 @@ pub struct Selection {
     pub head: u64
     pub active: bool
     pub sticky_col: u32
+    pub wrap_end_affinity: bool = false
 }
 
 pub fn Selection.caret(offset: u64) -> Selection {

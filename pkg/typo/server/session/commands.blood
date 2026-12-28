@@ -35,6 +35,7 @@ priv fn kill_current_buffer(mut s: Session) {
             s.layout.panes[i].buffer_id = fallback_id
             s.layout.panes[i].selections = typo.core.Selections.single(0)
             s.layout.panes[i].scroll_line = 0
+            s.layout.panes[i].scroll_sub_row = 0
             s.layout.panes[i].scroll_col = 0
             clear_pane_ast_stack(mut s, s.layout.panes[i].id)
         }
@@ -833,11 +834,19 @@ priv fn dispatch_view_and_motion_command(
         s.message = "${s.layout.panes[pidx].selections.len()} selection(s)"
         return .CursorMoved
     } else if name == "cursor.add-above" {
-        s.layout.panes[pidx].selections = s.buffers[bidx].add_cursor_vertical(sels, -1, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            add_cursor_visual_vertical(s, pidx, bidx, sels, -1)
+        } else {
+            s.buffers[bidx].add_cursor_vertical(sels, -1, tw)
+        }
         s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
         return .CursorMoved
     } else if name == "cursor.add-below" {
-        s.layout.panes[pidx].selections = s.buffers[bidx].add_cursor_vertical(sels, 1, tw)
+        s.layout.panes[pidx].selections = if visual_wrap {
+            add_cursor_visual_vertical(s, pidx, bidx, sels, 1)
+        } else {
+            s.buffers[bidx].add_cursor_vertical(sels, 1, tw)
+        }
         s.message = "${s.layout.panes[pidx].selections.len()} cursor(s)"
         return .CursorMoved
     } else if name == "cursor.remove-primary" {
@@ -1147,7 +1156,12 @@ priv fn dispatch_edit_and_selection_command(
         s.message = ""
         return .BufferMutated
     } else if name == "edit.kill-line" {
-        let pair = s.buffers[bidx].kill_line(sels) ?? (sels, [])
+        let eff = s.buffer_config(bidx)
+        let pair = if eff.soft_wrap && eff.soft_wrap_visual_lines {
+            kill_visual_line(mut s, pidx, bidx, sels)
+        } else {
+            s.buffers[bidx].kill_line(sels) ?? (sels, [])
+        }
         s.layout.panes[pidx].selections = move pair.0
         s.kill_ring.push_mode(move pair.1, .Append)
         queue_clipboard_from_kill_ring(mut s)
