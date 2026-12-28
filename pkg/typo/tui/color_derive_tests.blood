@@ -1,35 +1,35 @@
 namespace typo.tui
 
 test "WCAG contrast ratio and Oklab perceptual surface tinting primitives" {
-    let black = tui.Color.rgb(0u8, 0u8, 0u8)
-    let white = tui.Color.rgb(255u8, 255u8, 255u8)
-    let bw = typo.core.packed_contrast_ratio(black.raw, white.raw) ?? 0.0
+    let black = ui.tokens.PackedColor.rgb(0u8, 0u8, 0u8)
+    let white = ui.tokens.PackedColor.rgb(255u8, 255u8, 255u8)
+    let bw = typo.core.packed_contrast_ratio(black.raw(), white.raw()) ?? 0.0
     assert bw > 20.9 && bw <= 21.01
 
     // Transparent / default color stays untouched
-    let def_col = tui.Color.from_raw(0u32)
-    assert typo.core.packed_relative_luminance(def_col.raw).is_none()
-    assert typo.core.packed_tint_surface_oklab(def_col.raw, 0.1f32) == def_col.raw
+    let def_col = ui.tokens.PackedColor.from_raw(0u32)
+    assert typo.core.packed_relative_luminance(def_col.raw()).is_none()
+    assert typo.core.packed_tint_surface_oklab(def_col.raw(), 0.1f32) == def_col.raw()
 
     // Dark surface tinted lighter in Oklab strictly increases relative luminance
-    let dark_bg = tui.Color.rgb(26u8, 27u8, 38u8)
-    let elevated = typo.core.packed_tint_surface_oklab(dark_bg.raw, 0.06f32)
-    assert (typo.core.packed_relative_luminance(elevated) ?? 0.0) > (typo.core.packed_relative_luminance(dark_bg.raw) ?? 1.0)
+    let dark_bg = ui.tokens.PackedColor.rgb(26u8, 27u8, 38u8)
+    let elevated = typo.core.packed_tint_surface_oklab(dark_bg.raw(), 0.06f32)
+    assert (typo.core.packed_relative_luminance(elevated) ?? 0.0) > (typo.core.packed_relative_luminance(dark_bg.raw()) ?? 1.0)
 
     // Light surface tinted darker in Oklab strictly decreases relative luminance
-    let light_bg = tui.Color.rgb(248u8, 248u8, 245u8)
-    let light_elev = typo.core.packed_tint_surface_oklab(light_bg.raw, -0.05f32)
-    assert (typo.core.packed_relative_luminance(light_elev) ?? 1.0) < (typo.core.packed_relative_luminance(light_bg.raw) ?? 0.0)
+    let light_bg = ui.tokens.PackedColor.rgb(248u8, 248u8, 245u8)
+    let light_elev = typo.core.packed_tint_surface_oklab(light_bg.raw(), -0.05f32)
+    assert (typo.core.packed_relative_luminance(light_elev) ?? 1.0) < (typo.core.packed_relative_luminance(light_bg.raw()) ?? 0.0)
 
     // Low-contrast foreground gets perceptually lifted to meet WCAG AA (>= 4.5:1)
-    let low_fg = tui.Color.rgb(42u8, 46u8, 62u8)
-    assert (typo.core.packed_contrast_ratio(low_fg.raw, dark_bg.raw) ?? 0.0) < 2.0
-    let fixed_fg = typo.core.packed_ensure_min_contrast(low_fg.raw, dark_bg.raw, 4.5)
-    assert (typo.core.packed_contrast_ratio(fixed_fg, dark_bg.raw) ?? 0.0) >= 4.5
+    let low_fg = ui.tokens.PackedColor.rgb(42u8, 46u8, 62u8)
+    assert (typo.core.packed_contrast_ratio(low_fg.raw(), dark_bg.raw()) ?? 0.0) < 2.0
+    let fixed_fg = typo.core.packed_ensure_min_contrast(low_fg.raw(), dark_bg.raw(), 4.5)
+    assert (typo.core.packed_contrast_ratio(fixed_fg, dark_bg.raw()) ?? 0.0) >= 4.5
 
     // Already-accessible foreground is preserved verbatim!
-    let crisp_fg = tui.Color.rgb(192u8, 202u8, 245u8)
-    assert typo.core.packed_ensure_min_contrast(crisp_fg.raw, dark_bg.raw, 4.5) == crisp_fg.raw
+    let crisp_fg = ui.tokens.PackedColor.rgb(192u8, 202u8, 245u8)
+    assert typo.core.packed_ensure_min_contrast(crisp_fg.raw(), dark_bg.raw(), 4.5) == crisp_fg.raw()
 }
 
 test "All 223 built-in themes pass WCAG AA contrast and surface separation after derivation" {
@@ -37,31 +37,31 @@ test "All 223 built-in themes pass WCAG AA contrast and surface separation after
     assert names.len() >= 200
     for name in names {
         let p = theme_palette(name)
-        if typo.core.packed_contrast_ratio(p.fg.raw, p.bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.fg.raw(), p.bg.raw()) is .Some(r) {
             assert r >= 4.5
         }
-        if typo.core.packed_contrast_ratio(p.fg.raw, p.surface.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.fg.raw(), p.surface.raw()) is .Some(r) {
             assert r >= 4.5
         }
-        if typo.core.packed_contrast_ratio(p.status_fg.raw, p.status_bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.status_fg.raw(), p.status_bg.raw()) is .Some(r) {
             assert r >= 4.5
         }
-        if typo.core.packed_contrast_ratio(p.tab_active_fg.raw, p.tab_active_bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.tab_active_fg.raw(), p.tab_active_bg.raw()) is .Some(r) {
             assert r >= 4.5
         }
-        if typo.core.packed_contrast_ratio(p.search_fg.raw, p.search_bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.search_fg.raw(), p.search_bg.raw()) is .Some(r) {
             assert r >= 4.5
         }
-        if typo.core.packed_contrast_ratio(p.cursor_fg.raw, p.cursor_bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.cursor_fg.raw(), p.cursor_bg.raw()) is .Some(r) {
             assert r >= 4.5
         }
-        if typo.core.packed_contrast_ratio(p.gutter_fg.raw, p.bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.gutter_fg.raw(), p.bg.raw()) is .Some(r) {
             assert r >= 2.4
         }
-        if typo.core.packed_contrast_ratio(p.border.raw, p.surface.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.border.raw(), p.surface.raw()) is .Some(r) {
             assert r >= 1.45
         }
-        if typo.core.packed_contrast_ratio(p.surface.raw, p.bg.raw) is .Some(r) {
+        if typo.core.packed_contrast_ratio(p.surface.raw(), p.bg.raw()) is .Some(r) {
             assert r >= 1.05
         }
     }

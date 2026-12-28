@@ -22,8 +22,8 @@ Follow this exact checklist for every Typo release so version strings, changelog
 
 Update every version reference (verify none are missed with `grep -rn "<prev-version>" app/ pkg/ docs/ README.md`):
 
-1. `app/typo/main.blood` — update `banner()` (`"typo X.Y.Z (Emacs ergonomics, Helix glass — built in Blood)\n"`).
-2. `app/typo/app_tests.blood` — update `assert banner().contains("typo X.Y.Z")`.
+1. `pkg/typo/cli/cli.blood` — update `banner()` (`"typo X.Y.Z (Emacs ergonomics, Helix glass — built in Blood)\n"`).
+2. `pkg/typo/cli/cli_tests.blood` — update `assert banner().contains("typo X.Y.Z")`.
 3. `pkg/typo/server/config.blood` — update `format_health_report` (`"typo X.Y.Z health check\n\n"`).
 4. `CHANGELOG.md` — promote `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, leaving a fresh empty `## [Unreleased]` section at the top.
 5. `README.md` — for minor/major releases (or toolchain version changes), ensure highlights, keybinding cheat sheet, and Blood version requirement match the release, since `.github/workflows/release.yml` packages `README.md` and `CHANGELOG.md` into every release tarball.
@@ -34,7 +34,7 @@ Run the full validation suite matching `AGENTS.md` and `.github/workflows/releas
 
 ```sh
 blood check
-blood lint typo.core typo.proto typo.std typo.server typo.tui typo custom_typo custom_typo.plugins
+blood lint typo.core typo.proto typo.std typo.server typo.tui typo.cli typo custom_typo custom_typo.plugins
 blood test
 blood build typo.main --release -o ./typo
 ./typo --version

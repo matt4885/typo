@@ -1,4 +1,4 @@
-namespace typo
+namespace typo.cli
 
 priv const MAX_STDIN_BYTES: u64 = 33554432
 

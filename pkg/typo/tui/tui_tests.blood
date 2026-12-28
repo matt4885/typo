@@ -260,10 +260,10 @@ test "TestApp sanitizes untrusted escape sequences in buffer text" {
 
 test "all built-in color themes resolve distinct palettes" {
     // Verify packed color tag parity with typo.core.RawThemePalette wire encoding
-    assert tui.Color.default().raw() == 0x0000_0000u32
-    assert tui.Color.ansi(5u8).raw() == 0x0100_0005u32
-    assert tui.Color.palette(42u8).raw() == 0x0200_002au32
-    assert tui.Color.hex(0x1a1b26u32).raw() == 0x031a_1b26u32
+    assert ui.tokens.PackedColor.default().raw() == 0x0000_0000u32
+    assert ui.tokens.PackedColor.ansi(5u8).raw() == 0x0100_0005u32
+    assert ui.tokens.PackedColor.palette(42u8).raw() == 0x0200_002au32
+    assert ui.tokens.PackedColor.hex(0x1a1b26u32).raw() == 0x031a_1b26u32
 
     let names = builtin_theme_names()
     assert names.len() == 223
@@ -275,17 +275,17 @@ test "all built-in color themes resolve distinct palettes" {
 
     // Verify Helix dark, light, transparent, and ANSI themes resolve faithfully
     let hx_default = theme_palette("default")
-    assert hx_default.bg == tui.Color.hex(0x3b224cu32)
+    assert hx_default.bg == ui.tokens.PackedColor.hex(0x3b224cu32)
     let dracula = theme_palette("dracula")
-    assert dracula.bg == tui.Color.hex(0x282a36u32)
-    assert dracula.keyword == tui.Color.hex(0xff79c6u32)
+    assert dracula.bg == ui.tokens.PackedColor.hex(0x282a36u32)
+    assert dracula.keyword == ui.tokens.PackedColor.hex(0xff79c6u32)
     let sol_light = theme_palette("solarized-light")
-    assert sol_light.bg == tui.Color.hex(0xfdf6e3u32)
+    assert sol_light.bg == ui.tokens.PackedColor.hex(0xfdf6e3u32)
     let eldritch_tr = theme_palette("eldritch-transparent")
     assert eldritch_tr.bg.is_default()
     let b16 = theme_palette("base16-default")
     assert b16.bg.is_default()
-    assert b16.keyword == tui.Color.ansi(5u8)
+    assert b16.keyword == ui.tokens.PackedColor.ansi(5u8)
 }
 
 test "translate_event maps Ctrl, Meta, arrows, and ignores key release" {

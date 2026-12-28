@@ -1,0 +1,16 @@
+Package {
+    name: "typo.cli"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Env, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "typo.core" }
+        Dep { name: "typo.proto" }
+        Dep { name: "typo.std" }
+        Dep { name: "typo.server", caps: [.Clock, .Fs, .Env, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "typo.tui", caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

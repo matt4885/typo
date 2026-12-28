@@ -16,8 +16,8 @@ pub fn main() -> u8 {
         std.os.Libc,
         std.os.ExitCleanup,
     } {
-        let reg = typo.default_extensions()
+        let reg = typo.cli.default_extensions()
         custom_typo.plugins.register_all(mut reg)
-        typo.run_cli_with_extensions(std.os.args(), move reg)
+        typo.cli.run_cli_with_extensions(std.os.args(), move reg)
     }
 }

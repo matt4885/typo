@@ -54,7 +54,7 @@ install -m 755 ./typo ~/.local/bin/typo
 
 ### Build from Source
 
-Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.25+`) and Clang 16+ (Linux x86_64/ARM64 or macOS 15+ Apple Silicon):
+Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.26+`) and Clang 16+ (Linux x86_64/ARM64 or macOS 15+ Apple Silicon):
 
 ```sh
 # Install Blood (if not already installed)
@@ -161,7 +161,8 @@ pkg/typo/proto   Versioned @derive(bind.Pack) ClientEvent / ServerMsg / ViewFram
 pkg/typo/std     Capability-sandboxed Blood extension SDK (Milestone 4.4; caps: [])
 pkg/typo/server  Authoritative Session, DaemonHub, lazy LSP supervisor, Git, watcher, compile, PTY/VT term, kv memory
 pkg/typo/tui     Full-screen terminal client on Blood's tui + terminal + color packages
-app/typo         Native CLI entrypoint (standalone, --daemon, attach, --stop, --health)
+pkg/typo/cli     Reusable CLI & TUI/daemon runtime library shared by `typo` and `custom_typo`
+app/typo         Native binary entrypoint (`typo.main`: standalone, --daemon, attach, --stop, --health)
 ```
 
 ---

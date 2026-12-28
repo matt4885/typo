@@ -12,7 +12,7 @@ This example is intentionally split into two packages:
    - The Blood compiler guarantees at compile time that no plugin function can read/write arbitrary files, spawn processes, access environment variables, or open sockets — it can only interact with the editor through `typo.std.CmdCtx`.
 
 2. **`custom_typo`** (`examples/custom_typo/package.blood`)
-   - Composes `typo.default_extensions()` with `custom_typo.plugins.register_all(mut reg)` and calls `typo.run_cli_with_extensions(std.os.args(), move reg)`.
+   - Composes `typo.cli.default_extensions()` with `custom_typo.plugins.register_all(mut reg)` and calls `typo.cli.run_cli_with_extensions(std.os.args(), move reg)`.
    - Grants host capabilities exclusively to the core `typo` editor runtime inside `main()`.
 
 ## What's Included

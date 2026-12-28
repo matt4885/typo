@@ -1,4 +1,4 @@
-namespace typo
+namespace typo.cli
 
 /// Shared terminal UI client state used identically by standalone TUI (`typo [FILES]`)
 /// and daemon-attached TUI (`typo attach`).

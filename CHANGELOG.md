@@ -4,6 +4,16 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-28
+
+### Changed
+- **Blood `0.0.26` Toolchain Upgrade & `typo.cli` Library Split (`package.lock`, `pkg/typo/tui/`, `pkg/typo/cli/`, `app/typo/`, `examples/custom_typo/`, `workspace.blood`, `README.md`)**:
+  - Upgraded the workspace toolchain and all 21 `.Blood` dependencies in `package.lock` from `v0.0.25` to `v0.0.26`, migrating `pkg/typo/tui` from `tui.Color` to `ui.tokens.PackedColor` (with `.raw()` accessors) and extracting the reusable CLI/TUI/daemon runtime into `pkg/typo/cli` (`typo.cli`) so both `app/typo` (`typo.main`) and `examples/custom_typo` (`custom_typo.main`) are clean leaf binary roots under Blood `0.0.26`'s program-root capability rules.
+
+### Fixed
+- **Version-Pinned Blood Toolchain Installation in CI & Release Workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**:
+  - Updated CI and Release workflows to extract the exact Blood toolchain version (`vX.Y.Z`) from `package.lock` and pass `--version` to Blood's `install.sh`, preventing mid-release or historical tag builds from breaking when a newer Blood toolchain is published upstream.
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

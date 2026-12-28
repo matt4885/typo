@@ -1,4 +1,4 @@
-namespace typo
+namespace typo.cli
 
 /// Resolve the current working directory to a canonical absolute path when available.
 priv fn resolve_cli_cwd() -> str needs { std.sys.Env, std.sys.Fs } {

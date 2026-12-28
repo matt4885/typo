@@ -37,8 +37,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          BLOOD_VER=$(sed -n 's/^[[:space:]]*ref: "refs\/tags\/v\([0-9][0-9.]*\)"/\1/p' package.lock | head -n 1)
+          if [ -z "$BLOOD_VER" ]; then
+            echo "Failed to determine Blood toolchain version from package.lock" >&2
+            exit 1
+          fi
+          echo "Installing pinned Blood toolchain v${BLOOD_VER} (from package.lock)"
           for attempt in 1 2 3; do
-            if curl --retry 3 --retry-delay 2 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh; then
+            if curl --retry 3 --retry-delay 2 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version "$BLOOD_VER"; then
               rm -f install.sh
               break
             fi
@@ -65,7 +71,7 @@ jobs:
         run: blood check
 
       - name: Lint workspace
-        run: blood lint typo.core typo.proto typo.std typo.server typo.tui typo custom_typo custom_typo.plugins
+        run: blood lint typo.core typo.proto typo.std typo.server typo.tui typo.cli typo custom_typo custom_typo.plugins
 
       - name: Run tests
         run: blood test

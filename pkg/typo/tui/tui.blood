@@ -70,7 +70,7 @@ priv fn span_style_with_bg(
     kind: typo.proto.SpanKind,
     tone: typo.proto.SyntaxTone,
     palette: ThemePalette,
-    row_bg: tui.Color,
+    row_bg: ui.tokens.PackedColor,
 ) -> tui.Style {
     let fg = syntax_tone_color(palette, tone)
     let is_bold = tone == .Keyword || tone == .Heading || tone == .Emphasis
@@ -150,7 +150,7 @@ priv fn span_style_with_bg(
 }
 
 priv fn span_style(kind: typo.proto.SpanKind, tone: typo.proto.SyntaxTone, palette: ThemePalette) -> tui.Style {
-    span_style_with_bg(kind, tone, palette, tui.Color.default())
+    span_style_with_bg(kind, tone, palette, ui.tokens.PackedColor.default())
 }
 
 priv fn display_line_number(line_number: u64, cursor_line: u64, mode: typo.proto.LineNumbers) -> u64 {
@@ -164,17 +164,17 @@ priv fn display_line_number(line_number: u64, cursor_line: u64, mode: typo.proto
     }
 }
 
-priv fn term_color_to_tui(c: typo.proto.TermColor, fallback: tui.Color) -> tui.Color {
+priv fn term_color_to_tui(c: typo.proto.TermColor, fallback: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
     match c {
         typo.proto.TermColor.Default => fallback
         typo.proto.TermColor.Indexed(idx) => {
             if idx < 16u8 {
-                tui.Color.ansi(idx)
+                ui.tokens.PackedColor.ansi(idx)
             } else {
-                tui.Color.palette(idx)
+                ui.tokens.PackedColor.palette(idx)
             }
         }
-        typo.proto.TermColor.Rgb { r, g, b } => tui.Color.rgb(r, g, b)
+        typo.proto.TermColor.Rgb { r, g, b } => ui.tokens.PackedColor.rgb(r, g, b)
     }
 }
 
@@ -219,7 +219,7 @@ priv fn draw_visible_line_spans(
     pane: typo.proto.PaneView,
     text_avail_cols: u64,
     palette: ThemePalette,
-    row_bg: tui.Color,
+    row_bg: ui.tokens.PackedColor,
     mut v: tui.View<UiMsg>,
 ) {
     let tw = if pane.tab_width == 0 { 4 } else { pane.tab_width }
@@ -326,7 +326,7 @@ priv fn pane_header_drag_style(
     active: bool,
     visual: MouseVisualState,
     palette: ThemePalette,
-) -> (str, tui.Color, tui.Color) {
+) -> (str, ui.tokens.PackedColor, ui.tokens.PackedColor) {
     if visual.active_header is .Some(hd) {
         if hd.moved {
             if hd.source_pane == pane_id {
@@ -1175,7 +1175,7 @@ priv fn draw_picker(
     }
 }
 
-priv fn completion_badge_color(badge: str, palette: ThemePalette) -> tui.Color {
+priv fn completion_badge_color(badge: str, palette: ThemePalette) -> ui.tokens.PackedColor {
     if badge == "method" || badge == "fn" || badge == "ctor" {
         return palette.function
     }
@@ -1579,7 +1579,7 @@ pub fn draw_frame_with_mouse(
     hit_map.clear()
     let palette = theme_palette(frame.theme_name)
     if frame.transparent_bg {
-        palette.bg = tui.Color.default()
+        palette.bg = ui.tokens.PackedColor.default()
     }
     let is_split = match frame.layout {
         typo.proto.LayoutView.Leaf(_) => false

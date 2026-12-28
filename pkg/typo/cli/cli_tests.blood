@@ -1,4 +1,4 @@
-namespace typo
+namespace typo.cli
 
 test "app wires server session, M-x picker, and prefix popups to tui rendering" {
     provide { std.sys.MemFs } {
@@ -15,7 +15,7 @@ test "app wires server session, M-x picker, and prefix popups to tui rendering" 
         assert app.contains("namespace hello")
         assert app.contains("Global (C-x)")
         assert app.contains("+Project")
-        assert banner().contains("typo 0.7.0")
+        assert banner().contains("typo 0.7.1")
     }
 }
 
