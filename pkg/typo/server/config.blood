@@ -1041,7 +1041,7 @@ pub fn format_health_report_with_options(
     }
 
     let out = std.bytes.Bytes.with_capacity(1024)
-    out.push_str("typo 0.7.2 health check\n\n")
+    out.push_str("typo 0.7.3 health check\n\n")
     out.push_str("Config:\n")
     if no_config {
         out.push_str("  User config : (disabled via --no-config)\n")

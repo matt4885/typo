@@ -4,6 +4,8 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-29
+
 ### Added
 - **CLI Options & End-of-Options Support (`-v`, `--attach`, `--config`/`-c`, `--no-config`/`-Q`, `--read-only`/`-R`, `--working-dir`/`-w`, `--`)** (`pkg/typo/cli/`, `pkg/typo/server/config.blood`, `pkg/typo/server/daemon.blood`):
   - Added `-v` alongside `-V` / `--version`, `--attach` alongside `attach` (now accepted before or after `-s`/`--session`), `--flag=value` forms (`--session=`, `--config=`, `--working-dir=`), short boolean clusters (`-QR`), and `--` end-of-options separator so dash/plus/subcommand-named files (e.g. `typo -- -v` or `typo -- attach`) can be opened literally.
