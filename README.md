@@ -74,8 +74,11 @@ blood build typo.main --release -o ./typo
 ## Quick Start
 
 ```sh
-# Run standalone
-./typo [FILES...]
+# Run standalone (with optional flags: -c/--config, -Q/--no-config, -R/--read-only, -w/--working-dir)
+./typo [OPTIONS] [FILES...]
+
+# Print version (-v, -V, or --version) or full CLI help (-h / --help)
+./typo -v
 
 # Check config, terminal capabilities, and LSP servers on PATH
 ./typo --health

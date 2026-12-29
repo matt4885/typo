@@ -1016,26 +1016,51 @@ priv fn pad_right(s: str, width: u64) -> str {
 
 /// Format a Helix-style `--health [LANG]` system & LSP readiness report.
 pub fn format_health_report(filter_lang: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } {
-    let user_cfg = user_config_path()
-    let user_exists = std.sys.Fs.exists(user_cfg) ?? false
-    let local_exists = std.sys.Fs.exists(".typo.toml") ?? false
-    let loaded = load_layered_config(user_cfg, ".")
+    format_health_report_with_options(filter_lang, .None, false, ".")
+}
+
+/// Format a `--health [LANG]` report using optional `--config`, `--no-config`, and `--working-dir` overrides.
+pub fn format_health_report_with_options(
+    filter_lang: Option<str>,
+    config_path: Option<str>,
+    no_config: bool,
+    workspace_root: str,
+) -> str needs { std.sys.Fs, std.sys.Env } {
+    let ws = if workspace_root.is_empty() { "." } else { workspace_root }
+    let local_cfg_path = if ws == "." { ".typo.toml" } else { std.path.join(ws, ".typo.toml") }
+    let user_cfg = match config_path {
+        .Some(p) => p.clone()
+        .None => user_config_path()
+    }
+    let user_exists = !no_config && (std.sys.Fs.exists(user_cfg) ?? false)
+    let local_exists = !no_config && (std.sys.Fs.exists(local_cfg_path) ?? false)
+    let loaded = if no_config {
+        ConfigLoadResult { config: EditorConfig.default_config(), loaded_count: 0, warning: .None }
+    } else {
+        load_layered_config(user_cfg, ws)
+    }
 
     let out = std.bytes.Bytes.with_capacity(1024)
     out.push_str("typo 0.7.2 health check\n\n")
     out.push_str("Config:\n")
-    out.push_str("  User config : ")
-    out.push_str(user_cfg)
-    if user_exists {
-        out.push_str(" (found)\n")
+    if no_config {
+        out.push_str("  User config : (disabled via --no-config)\n")
+        out.push_str("  Local config: (disabled via --no-config)\n")
     } else {
-        out.push_str(" (not created yet — open with C-x ,)\n")
-    }
-    out.push_str("  Local config: .typo.toml ")
-    if local_exists {
-        out.push_str("(found)\n")
-    } else {
-        out.push_str("(not present)\n")
+        out.push_str("  User config : ")
+        out.push_str(user_cfg)
+        if user_exists {
+            out.push_str(" (found)\n")
+        } else {
+            out.push_str(" (not created yet — open with C-x ,)\n")
+        }
+        out.push_str("  Local config: ")
+        out.push_str(local_cfg_path)
+        if local_exists {
+            out.push_str(" (found)\n")
+        } else {
+            out.push_str(" (not present)\n")
+        }
     }
     if loaded.warning is .Some(warn) {
         out.push_str("  Warning     : ")

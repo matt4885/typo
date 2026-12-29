@@ -42,10 +42,178 @@ test "parse_cli handles +line[:col], file:line:col, directory, and stdin '-' fla
     args.push("src/main.blood")
     args.push("-")
     let parsed = parse_cli(args)
-    assert parsed.mode == "standalone"
+    assert parsed.error.is_none()
+    assert parsed.mode == .Standalone
     assert parsed.read_stdin
     assert parsed.files.len() == 1
     assert parsed.files[0] == "src/main.blood:42:5"
+}
+
+test "parse_cli supports -v/-V/--version, -h/--help, --, --flag=value, short clusters, and attach ordering" {
+    let v1 = parse_cli(["-v"])
+    assert v1.error.is_none()
+    assert v1.mode == .Version
+
+    let v2 = parse_cli(["-V"])
+    assert v2.error.is_none()
+    assert v2.mode == .Version
+
+    let v3 = parse_cli(["--version"])
+    assert v3.error.is_none()
+    assert v3.mode == .Version
+
+    let h1 = parse_cli(["--daemon", "-h"])
+    assert h1.error.is_none()
+    assert h1.mode == .Help
+
+    // `--` stops option parsing so dash/plus/subcommand names can be opened literally
+    let lit = parse_cli(["+12", "--", "-v", "attach", "--daemon"])
+    assert lit.error.is_none()
+    assert lit.mode == .Standalone
+    assert lit.files.len() == 3
+    assert lit.files[0] == "-v:12"
+    assert lit.files[1] == "attach"
+    assert lit.files[2] == "--daemon"
+
+    // `attach` works before or after `-s`/`--session`, plus `--attach` alias
+    let a1 = parse_cli(["-s", "work", "attach", "foo.blood"])
+    assert a1.error.is_none()
+    assert a1.mode == .Attach
+    assert a1.session_name == "work"
+    assert a1.files.len() == 1
+    assert a1.files[0] == "foo.blood"
+
+    let a2 = parse_cli(["--attach", "--session=dev", "attach"])
+    assert a2.error.is_none()
+    assert a2.mode == .Attach
+    assert a2.session_name == "dev"
+    assert a2.files.len() == 1
+    assert a2.files[0] == "attach"
+
+    // `attach` after a file is treated as a file, not a subcommand
+    let a3 = parse_cli(["readme.md", "attach"])
+    assert a3.error.is_none()
+    assert a3.mode == .Standalone
+    assert a3.files.len() == 2
+    assert a3.files[1] == "attach"
+
+    // `--config=`, `--working-dir=`, `-QR` cluster, and daemon options
+    let st = parse_cli(["-QR", "--working-dir=/tmp/repo", "a.blood"])
+    assert st.error.is_none()
+    assert st.mode == .Standalone
+    assert st.no_config
+    assert st.read_only
+    assert st.working_dir == .Some("/tmp/repo")
+    assert st.files.len() == 1
+
+    let dm = parse_cli(["--daemon", "--session=work", "--config=custom.toml", "-w", "/tmp/ws"])
+    assert dm.error.is_none()
+    assert dm.mode == .Daemon
+    assert dm.session_name == "work"
+    assert dm.config_path == .Some("custom.toml")
+    assert dm.working_dir == .Some("/tmp/ws")
+}
+
+test "parse_cli rejects unknown options, missing values, conflicting modes, bad combinations, and malformed +line" {
+    // Unknown options must never silently open as files
+    let bad1 = parse_cli(["-x"])
+    assert bad1.error is .Some(m) && m.contains("unknown option '-x'")
+
+    let bad2 = parse_cli(["--bogus"])
+    assert bad2.error is .Some(m) && m.contains("unknown option '--bogus'")
+
+    let bad3 = parse_cli(["-stop"])
+    assert bad3.error is .Some(m) && m.contains("unknown option '-stop'")
+
+    // Missing option values
+    let mv1 = parse_cli(["--daemon", "-s"])
+    assert mv1.error is .Some(m) && m.contains("requires a session name")
+
+    let mv2 = parse_cli(["--daemon", "-s", "--stop"])
+    assert mv2.error is .Some(m) && m.contains("requires a session name")
+
+    let mv3 = parse_cli(["--daemon", "--session="])
+    assert mv3.error is .Some(m) && m.contains("requires a valid session name")
+
+    let mv4 = parse_cli(["-c"])
+    assert mv4.error is .Some(m) && m.contains("requires a file path")
+
+    let mv5 = parse_cli(["--working-dir="])
+    assert mv5.error is .Some(m) && m.contains("requires a directory path")
+
+    // Conflicting modes
+    let cm1 = parse_cli(["--daemon", "--stop"])
+    assert cm1.error is .Some(m) && m.contains("conflicting mode options")
+
+    let cm2 = parse_cli(["--health", "--attach"])
+    assert cm2.error is .Some(m) && m.contains("conflicting mode options")
+
+    // Invalid option/mode combinations
+    let ic1 = parse_cli(["-c", "a.toml", "-Q"])
+    assert ic1.error is .Some(m) && m.contains("cannot combine --config with --no-config")
+
+    let ic2 = parse_cli(["-s", "work", "file.blood"])
+    assert ic2.error is .Some(m) && m.contains("--session can only be used")
+
+    let ic3 = parse_cli(["--daemon", "extra.blood"])
+    assert ic3.error is .Some(m) && m.contains("unexpected argument 'extra.blood'")
+
+    let ic4 = parse_cli(["--stop", "extra.blood"])
+    assert ic4.error is .Some(m) && m.contains("unexpected argument 'extra.blood'")
+
+    let ic5 = parse_cli(["--health", "blood", "rust"])
+    assert ic5.error is .Some(m) && m.contains("at most one language argument")
+
+    let ic6 = parse_cli(["attach", "-"])
+    assert ic6.error is .Some(m) && m.contains("stdin")
+
+    let ic7 = parse_cli(["attach", "-R", "a.blood"])
+    assert ic7.error is .Some(m) && m.contains("--read-only")
+
+    let ic8 = parse_cli(["--stop", "-w", "/tmp"])
+    assert ic8.error is .Some(m) && m.contains("--working-dir")
+
+    // Strict +LINE[:COL] validation & dangling +LINE rejection
+    assert is_plus_line_arg("+42")
+    assert is_plus_line_arg("+42:7")
+    assert !is_plus_line_arg("+")
+    assert !is_plus_line_arg("+42:")
+    assert !is_plus_line_arg("+42::7")
+    assert !is_plus_line_arg("+1:2:3")
+    assert !is_plus_line_arg("+foo")
+
+    let dl1 = parse_cli(["foo.blood", "+42"])
+    assert dl1.error is .Some(m) && m.contains("must be followed by a file argument")
+
+    let dl2 = parse_cli(["+10", "+20", "foo.blood"])
+    assert dl2.error is .Some(m) && m.contains("already have '+10'")
+
+    let dl3 = parse_cli(["+10", "-"])
+    assert dl3.error is .Some(m) && m.contains("must be followed by a file argument")
+}
+
+test "resolve_cli_working_dir and resolve_cli_config_path validate paths cleanly on MemFs" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        std.sys.Fs.make_dir_all("/repo/sub")?
+        std.sys.write_text("/repo/custom.toml", "[editor]\ntheme = \"nord\"\n")?
+
+        assert resolve_cli_working_dir(.None, "/repo") == .Ok(.None)
+        assert resolve_cli_working_dir(.Some("sub"), "/repo") == .Ok(.Some("/repo/sub"))
+        assert resolve_cli_working_dir(.Some("missing"), "/repo").is_err()
+        assert resolve_cli_working_dir(.Some("custom.toml"), "/repo").is_err()
+
+        assert resolve_cli_config_path(.None, "/repo") == .Ok(.None)
+        assert resolve_cli_config_path(.Some("custom.toml"), "/repo") == .Ok(.Some("/repo/custom.toml"))
+        assert resolve_cli_config_path(.Some("missing.toml"), "/repo").is_err()
+        assert resolve_cli_config_path(.Some("sub"), "/repo").is_err()
+
+        let report = typo.server.format_health_report_with_options(.Some("blood"), .Some("/repo/custom.toml"), false, "/repo")
+        assert report.contains("/repo/custom.toml (found)")
+        assert report.contains("Theme       : nord")
+
+        let no_cfg_report = typo.server.format_health_report_with_options(.Some("blood"), .None, true, "/repo")
+        assert no_cfg_report.contains("(disabled via --no-config)")
+    }
 }
 
 test "TUI renders LSP SignatureHelpOverlay cleanly above cursor" {
@@ -145,9 +313,14 @@ test "help_text documents current CLI subcommands, flags, and keybindings" {
     let h = help_text()
     assert h.contains("--health")
     assert h.contains("--daemon")
-    assert h.contains("attach")
+    assert h.contains("attach | --attach")
     assert h.contains("--stop")
     assert h.contains("-s | --session")
+    assert h.contains("-v | -V | --version")
+    assert h.contains("-c, --config PATH")
+    assert h.contains("-Q, --no-config")
+    assert h.contains("-R, --read-only")
+    assert h.contains("-w, --working-dir DIR")
     assert h.contains("+LINE[:COL]")
     assert h.contains("C-u, M-0..9, M--")
     assert h.contains("M-z zap-to-char")

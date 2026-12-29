@@ -4,6 +4,16 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **CLI Options & End-of-Options Support (`-v`, `--attach`, `--config`/`-c`, `--no-config`/`-Q`, `--read-only`/`-R`, `--working-dir`/`-w`, `--`)** (`pkg/typo/cli/`, `pkg/typo/server/config.blood`, `pkg/typo/server/daemon.blood`):
+  - Added `-v` alongside `-V` / `--version`, `--attach` alongside `attach` (now accepted before or after `-s`/`--session`), `--flag=value` forms (`--session=`, `--config=`, `--working-dir=`), short boolean clusters (`-QR`), and `--` end-of-options separator so dash/plus/subcommand-named files (e.g. `typo -- -v` or `typo -- attach`) can be opened literally.
+  - Added `-c`/`--config PATH`, `-Q`/`--no-config`, `-R`/`--read-only`, and `-w`/`--working-dir DIR` across standalone, `--daemon`, and `--health` modes (with upfront path validation).
+
+### Fixed
+- **Strict CLI Argument Validation (`pkg/typo/cli/cli.blood`, `pkg/typo/cli/cli_tests.blood`)**:
+  - Unknown `-...` / `--...` options now print a clear error to `stderr` and exit with code `2` instead of silently opening a buffer named after the flag (e.g. `-v`).
+  - Missing option values (such as trailing `-s`/`--session`), conflicting mode flags (`--daemon --stop`), invalid option/mode combinations, extra positional args on `--daemon`/`--stop`/`--health`, and malformed or dangling `+LINE[:COL]` specs now fail fast with clear error messages.
+
 ## [0.7.2] - 2026-12-28
 
 ### Fixed

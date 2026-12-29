@@ -13,6 +13,7 @@ pub struct SessionEndpoint {
 pub struct DaemonOptions {
     pub workspace_root: str = "."
     pub user_cfg_path: str = ""
+    pub no_config: bool = false
     pub home_dir: str = ""
     pub shell_program: str = ""
     pub auth_token: str = ""
@@ -1209,6 +1210,7 @@ pub fn run_tcp_daemon_with_options(
     let DaemonOptions {
         workspace_root: opt_workspace_root,
         user_cfg_path: opt_user_cfg_path,
+        no_config: opt_no_config,
         home_dir: opt_home_dir,
         shell_program: opt_shell_program,
         auth_token: opt_auth_token,
@@ -1231,7 +1233,11 @@ pub fn run_tcp_daemon_with_options(
     }
 
     let ws_root = if opt_workspace_root.is_empty() { "." } else { move opt_workspace_root }
-    let cfg_res = load_layered_config(opt_user_cfg_path, ws_root)
+    let cfg_res = if opt_no_config {
+        ConfigLoadResult { config: EditorConfig.default_config(), loaded_count: 0, warning: .None }
+    } else {
+        load_layered_config(opt_user_cfg_path, ws_root)
+    }
     let state_dir_str = match move opt_state_dir {
         .Some(sd) => sd
         .None => ""
@@ -1248,8 +1254,9 @@ pub fn run_tcp_daemon_with_options(
         .Some(ext_reg) => hub.session.set_extensions(move ext_reg)
         .None => {}
     }
-    let user_cfg_for_watch = opt_user_cfg_path.clone()
-    hub.session.user_config_path = move opt_user_cfg_path
+    let effective_user_cfg = if opt_no_config { "" } else { move opt_user_cfg_path }
+    let user_cfg_for_watch = effective_user_cfg.clone()
+    hub.session.user_config_path = move effective_user_cfg
     hub.session.home_dir = opt_home_dir.clone()
     hub.session.shell_program = move opt_shell_program
     hub.session.watch_root = ws_root.clone()

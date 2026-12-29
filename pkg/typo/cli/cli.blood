@@ -15,66 +15,258 @@ priv fn write_out_quiet(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 
-priv struct ParsedCli {
-    mode: str
-    session_name: str
-    files: Vec<str>
-    read_stdin: bool = false
+@derive(Copy, Eq)
+priv enum CliMode {
+    Standalone
+    Version
+    Help
+    Health
+    Daemon
+    Attach
+    Stop
 }
 
+priv struct ParsedCli {
+    mode: CliMode
+    session_name: str
+    session_explicit: bool = false
+    config_path: Option<str> = .None
+    no_config: bool = false
+    read_only: bool = false
+    working_dir: Option<str> = .None
+    files: Vec<str>
+    read_stdin: bool = false
+    error: Option<str> = .None
+}
+
+priv fn cli_err(msg: str) -> ParsedCli {
+    ParsedCli {
+        mode: .Standalone
+        session_name: "default"
+        files: []
+        error: .Some(msg.clone())
+    }
+}
+
+priv fn mode_label(mode: CliMode) -> str {
+    match mode {
+        .Standalone => "standalone"
+        .Version => "--version"
+        .Help => "--help"
+        .Health => "--health"
+        .Daemon => "--daemon"
+        .Attach => "attach/--attach"
+        .Stop => "--stop"
+    }
+}
+
+priv fn set_cli_mode(
+    mut mode: CliMode,
+    mut mode_explicit: bool,
+    next: CliMode,
+    flag_name: str,
+) -> Option<str> {
+    if mode_explicit && mode != next {
+        return .Some("conflicting mode options: cannot combine ${mode_label(mode)} with ${flag_name}")
+    }
+    mode = next
+    mode_explicit = true
+    .None
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Strictly match `+<digits>` or `+<digits>:<digits>` line/column jump specs.
 priv fn is_plus_line_arg(s: str) -> bool {
     if !s.starts_with("+") || s.len() <= 1 {
         return false
     }
     let i: u64 = 1
-    let digits: u64 = 0
+    let line_digits: u64 = 0
+    while i < s.len() && is_ascii_digit(s.byte(i)) {
+        line_digits = line_digits + 1
+        i = i + 1
+    }
+    if line_digits == 0 {
+        return false
+    }
+    if i == s.len() {
+        return true
+    }
+    if s.byte(i) != 58u8 {
+        return false
+    }
+    i = i + 1
+    let col_digits: u64 = 0
+    while i < s.len() && is_ascii_digit(s.byte(i)) {
+        col_digits = col_digits + 1
+        i = i + 1
+    }
+    col_digits > 0 && i == s.len()
+}
+
+/// Match single or clustered boolean short flags (`-Q`, `-R`, `-QR`, `-RQ`).
+priv fn is_boolean_short_cluster(s: str) -> bool {
+    if !s.starts_with("-") || s.len() < 2 || s.byte(1) == 45u8 {
+        return false
+    }
+    let i: u64 = 1
     while i < s.len() {
         let b = s.byte(i)
-        if b >= 48u8 && b <= 57u8 {
-            digits = digits + 1
-        } else if b == 58u8 && digits > 0 {
-            // allow +line:col
-        } else {
+        if b != 81u8 && b != 82u8 {
             return false
         }
         i = i + 1
     }
-    digits > 0
+    true
 }
 
 priv fn parse_cli(args: Vec<str>) -> ParsedCli {
-    let mode = "standalone"
+    let mode = CliMode.Standalone
+    let mode_explicit = false
     let session_name = "default"
+    let session_explicit = false
+    let config_path: Option<str> = .None
+    let no_config = false
+    let read_only = false
+    let working_dir: Option<str> = .None
     let files: Vec<str> = []
     let read_stdin = false
     let pending_pos: Option<str> = .None
+    let after_double_dash = false
+
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
-        if a == "--version" || a == "-V" {
-            mode = "version"
-            break
-        } else if a == "--help" || a == "-h" {
-            mode = "help"
-            break
-        } else if a == "--daemon" {
-            mode = "daemon"
-        } else if a == "--stop" {
-            mode = "stop"
-        } else if a == "--health" {
-            mode = "health"
-        } else if a == "attach" && i == 0 {
-            mode = "attach"
-        } else if (a == "--session" || a == "-s") && i + 1 < args.len() {
-            session_name = args[i + 1].clone()
+        if after_double_dash {
+            if std.mem.take(mut pending_pos) is .Some(pos) {
+                files.push("${a}:${pos}")
+            } else {
+                files.push(a.clone())
+            }
             i = i + 1
+            continue
+        }
+        if a == "--" {
+            after_double_dash = true
+            i = i + 1
+            continue
+        }
+        if a == "--version" || a == "-v" || a == "-V" {
+            return ParsedCli {
+                mode: .Version
+                session_name: move session_name
+                files: []
+            }
+        }
+        if a == "--help" || a == "-h" {
+            return ParsedCli {
+                mode: .Help
+                session_name: move session_name
+                files: []
+            }
+        }
+        if a == "--daemon" {
+            if set_cli_mode(mut mode, mut mode_explicit, .Daemon, "--daemon") is .Some(err) {
+                return cli_err(err)
+            }
+        } else if a == "--stop" {
+            if set_cli_mode(mut mode, mut mode_explicit, .Stop, "--stop") is .Some(err) {
+                return cli_err(err)
+            }
+        } else if a == "--health" {
+            if set_cli_mode(mut mode, mut mode_explicit, .Health, "--health") is .Some(err) {
+                return cli_err(err)
+            }
+        } else if a == "--attach" {
+            if set_cli_mode(mut mode, mut mode_explicit, .Attach, "--attach") is .Some(err) {
+                return cli_err(err)
+            }
+        } else if a == "--session" || a == "-s" {
+            if i + 1 >= args.len() {
+                return cli_err("option '${a}' requires a session name")
+            }
+            let val = args[i + 1]
+            if val.is_empty() || val.starts_with("-") {
+                return cli_err("option '${a}' requires a session name (got '${val}')")
+            }
+            session_name = val.clone()
+            session_explicit = true
+            i = i + 1
+        } else if a.starts_with("--session=") {
+            let val = a.strip_prefix("--session=") ?? ""
+            if val.is_empty() || val.starts_with("-") {
+                return cli_err("option '--session' requires a valid session name")
+            }
+            session_name = move val
+            session_explicit = true
+        } else if a == "--config" || a == "-c" {
+            if i + 1 >= args.len() {
+                return cli_err("option '${a}' requires a file path")
+            }
+            let val = args[i + 1]
+            if val.is_empty() || val == "--" {
+                return cli_err("option '${a}' requires a file path")
+            }
+            config_path = .Some(val.clone())
+            i = i + 1
+        } else if a.starts_with("--config=") {
+            let val = a.strip_prefix("--config=") ?? ""
+            if val.is_empty() {
+                return cli_err("option '--config' requires a file path")
+            }
+            config_path = .Some(move val)
+        } else if a == "--working-dir" || a == "-w" {
+            if i + 1 >= args.len() {
+                return cli_err("option '${a}' requires a directory path")
+            }
+            let val = args[i + 1]
+            if val.is_empty() || val == "--" {
+                return cli_err("option '${a}' requires a directory path")
+            }
+            working_dir = .Some(val.clone())
+            i = i + 1
+        } else if a.starts_with("--working-dir=") {
+            let val = a.strip_prefix("--working-dir=") ?? ""
+            if val.is_empty() {
+                return cli_err("option '--working-dir' requires a directory path")
+            }
+            working_dir = .Some(move val)
+        } else if a == "--no-config" {
+            no_config = true
+        } else if a == "--read-only" {
+            read_only = true
+        } else if is_boolean_short_cluster(a) {
+            let j: u64 = 1
+            while j < a.len() {
+                let b = a.byte(j)
+                if b == 81u8 {
+                    no_config = true
+                } else if b == 82u8 {
+                    read_only = true
+                }
+                j = j + 1
+            }
         } else if a == "-" {
+            if pending_pos is .Some(pos) {
+                return cli_err("'+${pos}' must be followed by a file argument, not '-'")
+            }
             read_stdin = true
+        } else if a.starts_with("-") {
+            return cli_err("unknown option '${a}'")
         } else if is_plus_line_arg(a) {
+            if pending_pos is .Some(prev) {
+                return cli_err("unexpected '${a}' before a file argument (already have '+${prev}')")
+            }
             let suffix = a.strip_prefix("+") ?? ""
             if !suffix.is_empty() {
                 pending_pos = .Some(move suffix)
             }
+        } else if a == "attach" && !mode_explicit && files.is_empty() && !read_stdin && pending_pos.is_none() {
+            mode = .Attach
+            mode_explicit = true
         } else {
             if std.mem.take(mut pending_pos) is .Some(pos) {
                 files.push("${a}:${pos}")
@@ -84,7 +276,99 @@ priv fn parse_cli(args: Vec<str>) -> ParsedCli {
         }
         i = i + 1
     }
-    ParsedCli { mode: move mode, session_name: move session_name, files: move files, read_stdin: read_stdin }
+
+    if pending_pos is .Some(pos) {
+        return cli_err("'+${pos}' must be followed by a file argument")
+    }
+    if config_path.is_some() && no_config {
+        return cli_err("cannot combine --config with --no-config")
+    }
+    if session_explicit && (mode == .Standalone || mode == .Health) {
+        return cli_err("--session can only be used with --daemon, attach, or --stop")
+    }
+    if read_only && mode != .Standalone {
+        return cli_err("--read-only can only be used in standalone mode")
+    }
+    if (config_path.is_some() || no_config) && (mode == .Stop || mode == .Attach) {
+        return cli_err("--config and --no-config cannot be used with ${mode_label(mode)}")
+    }
+    if working_dir.is_some() && (mode == .Stop || mode == .Attach) {
+        return cli_err("--working-dir cannot be used with ${mode_label(mode)}")
+    }
+    if read_stdin && mode != .Standalone {
+        return cli_err("reading from stdin ('-') is only supported in standalone mode")
+    }
+    if mode == .Daemon && !files.is_empty() {
+        return cli_err("unexpected argument '${files[0]}' for --daemon")
+    }
+    if mode == .Stop && !files.is_empty() {
+        return cli_err("unexpected argument '${files[0]}' for --stop")
+    }
+    if mode == .Health && files.len() > 1 {
+        return cli_err("--health accepts at most one language argument (unexpected '${files[1]}')")
+    }
+
+    ParsedCli {
+        mode: mode
+        session_name: move session_name
+        session_explicit: session_explicit
+        config_path: move config_path
+        no_config: no_config
+        read_only: read_only
+        working_dir: move working_dir
+        files: move files
+        read_stdin: read_stdin
+    }
+}
+
+priv fn resolve_cli_working_dir(raw_opt: Option<str>, base_pwd: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    match raw_opt {
+        .None => .Ok(.None)
+        .Some(raw) => {
+            let abs = if raw.starts_with("/") {
+                std.path.normalize(raw)
+            } else if base_pwd.is_empty() || base_pwd == "." {
+                std.path.normalize(raw)
+            } else {
+                std.path.normalize(std.path.join(base_pwd, raw))
+            }
+            let kind_opt: Option<std.sys.FileKind> = try {
+                .Some(std.sys.Fs.stat(abs)?.kind)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            match kind_opt {
+                .Some(.Dir) => .Ok(.Some(move abs))
+                .Some(_) => .Err("working directory is not a directory: ${raw}")
+                .None => .Err("working directory not found: ${raw}")
+            }
+        }
+    }
+}
+
+priv fn resolve_cli_config_path(raw_opt: Option<str>, base_pwd: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    match raw_opt {
+        .None => .Ok(.None)
+        .Some(raw) => {
+            let abs = if raw.starts_with("/") {
+                std.path.normalize(raw)
+            } else if base_pwd.is_empty() || base_pwd == "." {
+                std.path.normalize(raw)
+            } else {
+                std.path.normalize(std.path.join(base_pwd, raw))
+            }
+            let kind_opt: Option<std.sys.FileKind> = try {
+                .Some(std.sys.Fs.stat(abs)?.kind)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            match kind_opt {
+                .Some(.Dir) => .Err("config path is a directory, not a file: ${raw}")
+                .Some(_) => .Ok(.Some(move abs))
+                .None => .Err("config file not found: ${raw}")
+            }
+        }
+    }
 }
 
 /// Return the default built-in extension registry (including the `M-x hello-world` proof of concept).
@@ -95,10 +379,10 @@ pub fn default_extensions() -> typo.std.ExtensionRegistry {
 }
 
 priv fn help_text() -> str {
-    "${banner()}Usage:\n  typo [FILES | DIR | FILE:LINE[:COL] | +LINE[:COL] FILE | -]   Standalone TUI editor\n  typo --health [LANG]                                          Check config, terminal & LSP servers on PATH\n  typo --daemon [-s | --session NAME]                           Start background multi-client daemon\n  typo attach [-s | --session NAME] [FILES...]                  Attach TUI client to running daemon\n  typo --stop [-s | --session NAME]                             Stop running daemon\n  typo -h | --help                                              Show this help\n  typo -V | --version                                           Show version\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion (M-{/} paragraphs, M-m indent, M-r window line, M-] bracket, Shift+Arrows select)\n  C-u, M-0..9, M--            Universal & numeric prefix arguments (repeat motions, edits, macros, M-z, C-c +/-)\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  M-;  M-q  M-^  M-l/u/c      Comment DWIM, fill paragraph, join line, case transforms (M-z zap-to-char, C-t/M-t transpose, C-o open line, M-Up/Down move lines, M-/ complete, M-|/! shell pipe/insert)\n  C-/  M-_ / C-M-/  C-x U     Persistent Zstd undo / redo / undo-tree branch picker\n  C-s  C-r  M-%  C-M-%        Incremental search & interactive query-replace (or M-s r / M-s R)\n  M-x                         Floating command palette (all commands + live set.* settings with current values)\n  C-h                         Help prefix (k describe key, f describe command, b all keybindings, m manual page; fallback C-c ?)\n  C-x                         Global prefix (C-x C-f file, C-x d/C-j dired, C-x C-s/C-w/s save/as/all, C-x b/k buffer, C-x C-q read-only/wdired, C-x ' repeat picker, C-x = inspect char, C-x t theme, C-x ,/. config/settings, C-x 2/3/4/0/1/o/}/{/^/-/+ splits, C-x U undo tree, C-x r registers, C-x ` next error, C-x (/)/e macros)\n  C-x p                       Project menu (f files, o recent files, g grep, R replace, p switch project, b buffers, c/d/r/k/e/s compile, t/T/m/K terminal)\n  C-x r                       Registers & bookmarks (Space/m save point, j jump, s copy text, i insert text, l picker)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, l commit log + patches, b blame, p preview hunk, u revert hunk, m 3-way merge, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP, Code & Toggles (c complete, h hover, H highlights, s sig-help, d diagnostics, a actions, f format, r rename, m surround/text-objects, t live toggles, e/E AST, L language, C cycle case, +/- inc/dec number, D duplicate, >/< indent, k kill compile, l restart LSP, ? help)\n  C-c t                       Live toggles & settings (w wrap, l line-numbers, b tab-bar, B transparent-bg, s whitespace, c cursorline, i indent-guides, r ruler, d inline-diags, D diag-gutter, p auto-pairs, g git-gutter, a auto-complete, h prefix-hints, Tab tabs/spaces, t/T theme/mode, , all settings, R reload)\n  M-.  M-,  M-g f             Goto definition / jump back / jump forward (bidirectional xref stack)\n  M-j                         Amp-like jump to word across all split panes (M-g j, M-s j add cursor)\n  M-s                         Search & multi-cursor (g grep, G project replace, o occur, r/R query-replace, n next, s skip, u/d above/below, x remove, (/)/k/K cycle/filter, m regex, l lines, j jump add)\n  M-g                         Goto menu (g line, F file at point, j jump word, d def, t type-def, i impl, D decl, b back, f fwd, r refs, s doc symbols, w workspace symbols, n/p diagnostics, e/E compile errors)\n  C-g                         Cancel popup/macro / collapse multi-cursors\n"
+    "${banner()}Usage:\n  typo [OPTIONS] [FILES | DIR | FILE:LINE[:COL] | +LINE[:COL] FILE | -]   Standalone TUI editor\n  typo --health [OPTIONS] [LANG]                                          Check config, terminal & LSP servers on PATH\n  typo --daemon [-s | --session NAME] [OPTIONS]                           Start background multi-client daemon\n  typo [attach | --attach] [-s | --session NAME] [FILES...]               Attach TUI client to running daemon\n  typo --stop [-s | --session NAME]                                       Stop running daemon\n  typo -h | --help                                                        Show this help\n  typo -v | -V | --version                                                Show version\n\nOptions:\n  -s, --session NAME       Daemon session name (with --daemon, attach, --stop; default: default)\n  -c, --config PATH        Load config from PATH instead of ~/.config/typo/config.toml\n  -Q, --no-config          Start with default config (ignore user and project config files)\n  -R, --read-only          Open initial files/stdin in read-only mode (standalone)\n  -w, --working-dir DIR    Set initial working directory / workspace root\n  --                       End of options (treat remaining arguments as file paths)\n\nKeys:\n  C-f/b/n/p, C-a/e, M-f/b/a/e Emacs motion (M-{/} paragraphs, M-m indent, M-r window line, M-] bracket, Shift+Arrows select)\n  C-u, M-0..9, M--            Universal & numeric prefix arguments (repeat motions, edits, macros, M-z, C-c +/-)\n  C-Space, C-w, M-w, C-k/y    Mark, region & kill ring (M-y kill-ring picker)\n  M-;  M-q  M-^  M-l/u/c      Comment DWIM, fill paragraph, join line, case transforms (M-z zap-to-char, C-t/M-t transpose, C-o open line, M-Up/Down move lines, M-/ complete, M-|/! shell pipe/insert)\n  C-/  M-_ / C-M-/  C-x U     Persistent Zstd undo / redo / undo-tree branch picker\n  C-s  C-r  M-%  C-M-%        Incremental search & interactive query-replace (or M-s r / M-s R)\n  M-x                         Floating command palette (all commands + live set.* settings with current values)\n  C-h                         Help prefix (k describe key, f describe command, b all keybindings, m manual page; fallback C-c ?)\n  C-x                         Global prefix (C-x C-f file, C-x d/C-j dired, C-x C-s/C-w/s save/as/all, C-x b/k buffer, C-x C-q read-only/wdired, C-x ' repeat picker, C-x = inspect char, C-x t theme, C-x ,/. config/settings, C-x 2/3/4/0/1/o/}/{/^/-/+ splits, C-x U undo tree, C-x r registers, C-x ` next error, C-x (/)/e macros)\n  C-x p                       Project menu (f files, o recent files, g grep, R replace, p switch project, b buffers, c/d/r/k/e/s compile, t/T/m/K terminal)\n  C-x r                       Registers & bookmarks (Space/m save point, j jump, s copy text, i insert text, l picker)\n  C-x v                       Git menu (s changed files + diff preview, d buffer diff, l commit log + patches, b blame, p preview hunk, u revert hunk, m 3-way merge, ]/[ next/prev hunk, r refresh)\n  C-c                         LSP, Code & Toggles (c complete, h hover, H highlights, s sig-help, d diagnostics, a actions, f format, r rename, m surround/text-objects, t live toggles, e/E AST, L language, C cycle case, +/- inc/dec number, D duplicate, >/< indent, k kill compile, l restart LSP, ? help)\n  C-c t                       Live toggles & settings (w wrap, l line-numbers, b tab-bar, B transparent-bg, s whitespace, c cursorline, i indent-guides, r ruler, d inline-diags, D diag-gutter, p auto-pairs, g git-gutter, a auto-complete, h prefix-hints, Tab tabs/spaces, t/T theme/mode, , all settings, R reload)\n  M-.  M-,  M-g f             Goto definition / jump back / jump forward (bidirectional xref stack)\n  M-j                         Amp-like jump to word across all split panes (M-g j, M-s j add cursor)\n  M-s                         Search & multi-cursor (g grep, G project replace, o occur, r/R query-replace, n next, s skip, u/d above/below, x remove, (/)/k/K cycle/filter, m regex, l lines, j jump add)\n  M-g                         Goto menu (g line, F file at point, j jump word, d def, t type-def, i impl, D decl, b back, f fwd, r refs, s doc symbols, w workspace symbols, n/p diagnostics, e/E compile errors)\n  C-g                         Cancel popup/macro / collapse multi-cursors\n"
 }
 
-/// Launch the full Typo CLI (standalone TUI, `--daemon`, `attach`, `--stop`, `--health`)
+/// Launch the full Typo CLI (standalone TUI, `--daemon`, `attach`/`--attach`, `--stop`, `--health`)
 /// with a custom `typo.std.ExtensionRegistry` compiled directly into the binary.
 pub fn run_cli_with_extensions(
     args: Vec<str>,
@@ -120,25 +404,70 @@ pub fn run_cli_with_extensions(
     std.os.ExitCleanup,
 } {
     let parsed = parse_cli(args)
-    if parsed.mode == "version" {
+    if parsed.error is .Some(err_msg) {
+        std.sys.Stdio.eprintln("typo: ${err_msg}")
+        std.sys.Stdio.eprintln("Try 'typo --help' for more information.")
+        return 2u8
+    }
+    if parsed.mode == .Version {
         return write_out_quiet(banner())
     }
-    if parsed.mode == "help" {
+    if parsed.mode == .Help {
         return write_out_quiet(help_text())
     }
-    if parsed.mode == "health" {
-        let filter: Option<str> = if !parsed.files.is_empty() { .Some(parsed.files[0].clone()) } else { .None }
-        return write_out_quiet(typo.server.format_health_report(filter))
-    }
-    if parsed.mode == "daemon" {
-        return run_daemon_cli(parsed.session_name, move extensions)
-    }
-    if parsed.mode == "stop" {
+    if parsed.mode == .Stop {
         return run_stop_cli(parsed.session_name)
     }
-    if parsed.mode == "attach" {
+    if parsed.mode == .Attach {
         return run_attach_tui(parsed.session_name, parsed.files)
     }
-    let code = run_live_tui(parsed.files, parsed.read_stdin, move extensions)
+
+    let base_pwd = resolve_cli_cwd()
+    let resolved_wd = match resolve_cli_working_dir(parsed.working_dir, base_pwd) {
+        .Ok(d) => d
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("typo: ${msg}")
+            return 2u8
+        }
+    }
+    let resolved_cfg = match resolve_cli_config_path(parsed.config_path, base_pwd) {
+        .Ok(c) => c
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("typo: ${msg}")
+            return 2u8
+        }
+    }
+
+    if parsed.mode == .Health {
+        let filter: Option<str> = if !parsed.files.is_empty() { .Some(parsed.files[0].clone()) } else { .None }
+        let health_ws = match resolved_wd {
+            .Some(d) => d.clone()
+            .None => "."
+        }
+        return write_out_quiet(typo.server.format_health_report_with_options(
+            filter,
+            resolved_cfg,
+            parsed.no_config,
+            health_ws,
+        ))
+    }
+    if parsed.mode == .Daemon {
+        return run_daemon_cli(
+            parsed.session_name,
+            move resolved_cfg,
+            parsed.no_config,
+            move resolved_wd,
+            move extensions,
+        )
+    }
+    let code = run_live_tui(
+        parsed.files,
+        parsed.read_stdin,
+        move resolved_cfg,
+        parsed.no_config,
+        parsed.read_only,
+        move resolved_wd,
+        move extensions,
+    )
     if code == 0i32 { 0u8 } else { 1u8 }
 }
