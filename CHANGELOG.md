@@ -4,6 +4,8 @@ All notable changes to Typo are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-30
+
 ### Changed
 - **Blood `0.0.28` Toolchain & Dependency Upgrade (`package.lock`, `README.md`)**:
   - Upgraded the workspace toolchain and all 21 `.Blood` dependencies in `package.lock` from `v0.0.26` to `v0.0.28` (picking up Blood `0.0.27`–`0.0.28` fixes, including `terminal` legacy `0x0A` decoding as `C-j` instead of `Enter`, settled `Screen` BCE clearing, and compiler/ownership/performance improvements).
